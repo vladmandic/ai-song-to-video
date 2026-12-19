@@ -2740,9 +2740,11 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "echonos-universalclient" },
+    { name = "fastapi" },
     { name = "lyrics" },
     { name = "openai" },
     { name = "rich" },
+    { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
@@ -2752,6 +2754,7 @@ asr = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "httpx" },
     { name = "pyrefly" },
     { name = "pytest" },
     { name = "ruff" },
@@ -2761,15 +2764,18 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "echonos-universalclient", editable = "client" },
+    { name = "fastapi", specifier = ">=0.168.3" },
     { name = "lyrics", editable = "lyrics" },
     { name = "lyrics", extras = ["asr"], marker = "extra == 'asr'", editable = "lyrics" },
     { name = "openai", specifier = ">=2.0.0" },
     { name = "rich", specifier = ">=15.0.0" },
+    { name = "uvicorn", specifier = ">=0.58.0" },
 ]
 provides-extras = ["asr"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "pyrefly", specifier = ">=1.5.3" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.8" },

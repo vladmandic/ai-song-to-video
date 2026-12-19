@@ -1,0 +1,534 @@
+"""Workflow 7 - generate video (docs/PLAN-4.md phases B + C).
+
+Per episode: one pixverse v7 reference-to-video call (character image as
+subject reference; base64 data URI first, upload fallback once on provider
+error), then post-processing - 7b reattach the original song segment audio,
+7c AV1-compress. Progress lives in video/manifest.json: completed entries are
+skipped while their prompt_sha256 matches; failed/stale entries retry; a
+compress-only failure retries without re-spending credits. --preview generates
+only e01 at 480p. Run: `python -m app.video` or `socials video`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from app import config
+from app import ffmpeg as ffmpeg_tools
+from app import llm as llm_tools
+from app.analyze_image import find_char_images
+from app.config import ConfigError, load_season_config, season_dirs
+from app.logger import log
+
+PREVIEW_EPISODE = "e01"
+PREVIEW_QUALITY = "480p"
+DURATION_MIN = 3
+DURATION_MAX = 15
+MANIFEST_NAME = "manifest.json"
+RAW_DIR = "raw"
+REF_STRATEGY = "data-uri"  # set once any episode succeeds with it (logged)
+
+
+@dataclass
+class EpisodeEntry:
+    """One episode line of video/manifest.json (PLAN-4 step 10)."""
+
+    id: str
+    provider: str = ""
+    model: str = ""
+    status: str = "pending"  # pending | completed | failed
+    prompt_file: str = ""
+    prompt_sha256: str = ""
+    music_segment: str = ""
+    request_id: str | None = None
+    credits: float | None = None
+    url: str | None = None
+    file: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    error: str = ""
+    compress: str = "pending"  # pending | done | failed | skipped
+    compress_error: str = ""
+    preview: bool = False
+    wire_request: str = ""  # JSON file with the provider request (base64 stubbed)
+
+
+@dataclass
+class Manifest:
+    """video/manifest.json; entries keyed by episode id."""
+
+    version: int = config.CONFIG_VERSION
+    entries: dict[str, EpisodeEntry] = field(default_factory=dict)
+
+    def entry(self, episode: str) -> EpisodeEntry:
+        if episode not in self.entries:
+            self.entries[episode] = EpisodeEntry(id=episode)
+        return self.entries[episode]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "entries": {key: asdict(value) for key, value in self.entries.items()},
+        }
+
+    @staticmethod
+    def from_dict(data: dict[str, Any]) -> Manifest:
+        version = data.get("version", config.CONFIG_VERSION)
+        if version != config.CONFIG_VERSION:
+            msg = f"manifest version {version!r} unsupported (expected {config.CONFIG_VERSION})"
+            raise ConfigError(msg)
+        manifest = Manifest(version=version)
+        for key, value in (data.get("entries") or {}).items():
+            known = {f for f in EpisodeEntry.__dataclass_fields__}
+            manifest.entries[key] = EpisodeEntry(**{k: v for k, v in value.items() if k in known})
+        return manifest
+
+
+def manifest_path(dirs: dict[str, Path]) -> Path:
+    return dirs["video"] / MANIFEST_NAME
+
+
+def load_manifest(dirs: dict[str, Path]) -> Manifest:
+    path = manifest_path(dirs)
+    if not path.is_file():
+        return Manifest()
+    return Manifest.from_dict(config.load_json(path))
+
+
+def save_manifest(dirs: dict[str, Path], manifest: Manifest) -> None:
+    config.save_json(manifest_path(dirs), manifest.to_dict())
+
+
+def clamp_duration(episode_duration: float) -> int:
+    """Episode video length: one clamped model call (PLAN-4 step 8)."""
+    return min(DURATION_MAX, max(DURATION_MIN, round(episode_duration)))
+
+
+def parse_episodes_filter(text: str) -> list[str]:
+    """'e01,e03' -> ['e01', 'e03']; empty/blank yields []."""
+    ids = [config.validate_episode(part.strip()) for part in text.split(",") if part.strip()]
+    if len(set(ids)) != len(ids):
+        msg = f"duplicate episode ids in filter: {text}"
+        raise ConfigError(msg)
+    return ids
+
+
+def video_name(cfg: Any, episode: str) -> str:
+    stem = Path(cfg.song_file).stem if cfg.song_file else cfg.song
+    return f"{cfg.season}-{episode}-{cfg.account}-{stem}.mp4"
+
+
+def prompt_sha256(prompt_file: Path) -> str:
+    """sha256 of the full prompt file bytes (stale detection key)."""
+    return hashlib.sha256(prompt_file.read_bytes()).hexdigest()
+
+
+def entry_is_current(entry: EpisodeEntry, sha: str, dirs: dict[str, Path]) -> bool:
+    """Skip an entry only when completed, video exists, and prompt is unchanged."""
+    if entry.status != "completed" or entry.prompt_sha256 != sha or not entry.file:
+        return False
+    return (dirs["video"] / entry.file).is_file()
+
+
+def needs_generation(entry: EpisodeEntry, sha: str) -> bool:
+    """True when the entry must (re)generate: new, failed, or prompt changed."""
+    return entry.prompt_sha256 != sha
+
+
+def needs_compress(entry: EpisodeEntry) -> bool:
+    return entry.compress in ("pending", "failed") and bool(entry.file)
+
+
+def build_references(char_image: Path, strategy: str) -> list[dict[str, Any]]:
+    """Character subject reference; data URI inline (preferred) or uploaded img_id."""
+    if strategy == "img-id":
+        return [{"type": "subject", "ref_name": "character", "img_id": _upload_img_id(char_image)}]
+    return [
+        {
+            "type": "subject",
+            "ref_name": "character",
+            "image_url": llm_tools.image_data_uri(char_image),
+        }
+    ]
+
+
+_UPLOADER: Any = None
+
+
+def _upload_img_id(char_image: Path) -> int:
+    global _UPLOADER
+    from cli.pixverse import Pixverse  # local import: pixverse-only fallback path
+
+    if _UPLOADER is None:
+        _UPLOADER = Pixverse()
+    return _UPLOADER.upload_image_file(str(char_image))
+
+
+def capture_wire_request(
+    dirs: dict[str, Path],
+    episode: str,
+    cfg: Any,
+    prompt_body: str,
+    char_image: Path,
+    duration: int,
+    quality: str,
+) -> str:
+    """Write the exact provider request as JSON next to the manifest.
+
+    Base64 payloads (character data URIs) are replaced with a byte-count note
+    so the file stays readable. Returns the file name for the manifest entry.
+    """
+    name = f"s{cfg.season[1:]}-{episode}.request.json"
+    references: list[dict[str, Any]] = []
+    for ref in build_references(char_image, REF_STRATEGY):
+        entry: dict[str, Any] = {"type": ref["type"], "ref_name": ref["ref_name"]}
+        if "img_id" in ref:
+            entry["img_id"] = ref["img_id"]
+        if "image_url" in ref:
+            entry["image_url"] = llm_tools.stub_data_uri(ref["image_url"])
+        references.append(entry)
+    payload = {
+        "endpoint": f"{cfg.provider}.submit",
+        "model": cfg.provider_model,
+        "workflow": "reference-to-video",
+        "prompt": prompt_body,
+        "image_references": references,
+        **request_kwargs(cfg, duration, quality),
+    }
+    path = dirs["video"] / name
+    config.save_json(path, payload)
+    return name
+
+
+def request_kwargs(cfg: Any, duration: int, quality: str) -> dict[str, Any]:
+    """Kwargs merged into the provider submit body (single source of truth)."""
+    return {
+        "duration": duration,
+        "quality": quality,
+        "aspect_ratio": cfg.aspect_ratio,
+        "generate_audio": False,  # song audio is reattached in 7b, never generated
+    }
+
+
+def submit_episode(
+    adapter: Any,
+    cfg: Any,
+    prompt_body: str,
+    char_image: Path,
+    duration: int,
+    quality: str,
+) -> Any:
+    """One v7 r2v submit; data URI first, upload fallback once on provider error."""
+    base_kwargs = request_kwargs(cfg, duration, quality)
+    try:
+        return adapter.submit(
+            model=cfg.provider_model,
+            prompt=prompt_body,
+            workflow="reference-to-video",
+            image_references=build_references(char_image, "data-uri"),
+            **base_kwargs,
+        )
+    except Exception as exc:  # provider rejects data URI refs -> upload once
+        log.warning("data-URI reference rejected (%s); retrying with uploaded img_id", exc)
+        global REF_STRATEGY
+        REF_STRATEGY = "img-id"
+        return adapter.submit(
+            model=cfg.provider_model,
+            prompt=prompt_body,
+            workflow="reference-to-video",
+            image_references=build_references(char_image, "img-id"),
+            **base_kwargs,
+        )
+
+
+def finalize(
+    cfg: Any,
+    dirs: dict[str, Path],
+    entry: EpisodeEntry,
+    episode: str,
+    episodes: list[dict[str, Any]],
+    no_compress: bool,
+) -> None:
+    """7b mux the song segment, 7c compress; updates the manifest entry state."""
+    raw = dirs[RAW_DIR] / entry.file if entry.file else dirs[RAW_DIR] / video_name(cfg, episode)
+    segment_audio = find_segment(dirs["audio"], episode, episodes)
+    if segment_audio is None:
+        entry.compress = "skipped"
+        entry.compress_error = f"no audio segment for {episode}"
+        log.warning("%s: %s (skipping compress; video stays raw)", episode, entry.compress_error)
+        return
+    name = video_name(cfg, episode)
+    muxed = dirs["video"] / name
+    ffmpeg_tools.mux_audio(raw, segment_audio, muxed)
+    entry.file = name
+    if no_compress:
+        entry.compress = "skipped"
+        return
+    final_tmp = dirs[RAW_DIR] / (name + ".compressed.mp4")
+    try:
+        ffmpeg_tools.compress_av1(muxed, final_tmp)
+        final_tmp.replace(muxed)
+        entry.compress = "done"
+        entry.compress_error = ""
+    except ffmpeg_tools.FfmpegError as exc:
+        entry.compress = "failed"
+        entry.compress_error = str(exc)
+        log.error("%s: compression failed: %s", episode, exc)
+
+
+def find_segment(audio_dir: Path, episode: str, episodes: list[dict[str, Any]]) -> Path | None:
+    """Locate the episode's extracted mp3 segment from episodes.json."""
+    for entry in episodes:
+        if entry.get("id") != episode:
+            continue
+        name = str(entry.get("file", ""))
+        if name:
+            candidate = audio_dir / name
+            if candidate.is_file():
+                return candidate
+            log.warning("segment missing for %s: %s", episode, candidate)
+            return None
+    # fall back to the eNN- prefix glob when episodes.json lacks the file
+    matches = sorted(audio_dir.glob(f"{episode}-*.mp3"))
+    return matches[0] if matches else None
+
+
+def _iso_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+
+
+def run_episode(
+    adapter: Any,
+    cfg: Any,
+    dirs: dict[str, Path],
+    manifest: Manifest,
+    episode: str,
+    prompt_file: Path,
+    char_image: Path,
+    episodes: list[dict[str, Any]],
+    preview: bool,
+    no_compress: bool,
+    force: bool,
+) -> bool:
+    """Generate + finalize one episode; returns True on success."""
+    entry = manifest.entry(episode)
+    sha = prompt_sha256(prompt_file)
+    stale = entry.prompt_sha256 != sha
+    entry.provider = cfg.provider
+    entry.model = cfg.provider_model
+    entry.prompt_file = prompt_file.name
+    entry.prompt_sha256 = sha
+    segment = find_segment(dirs["audio"], episode, episodes)
+    entry.music_segment = segment.name if segment else ""
+    entry.started_at = _iso_now()
+    entry.error = ""
+
+    from app.prompts import prompt_body_text
+
+    body = prompt_body_text(prompt_file)
+    source = [e for e in episodes if e.get("id") == episode]
+    duration = (
+        clamp_duration(source[0]["end"] - source[0]["start"])
+        if source
+        else clamp_duration(cfg.episode_duration)
+    )
+    quality = PREVIEW_QUALITY if preview else cfg.resolution
+
+    if force or stale:
+        entry.status = "pending"
+        entry.wire_request = capture_wire_request(
+            dirs, episode, cfg, body, char_image, duration, quality
+        )
+        try:
+            response = submit_episode(adapter, cfg, body, char_image, duration, quality)
+        except Exception as exc:  # provider exceptions are per-episode failures
+            entry.status = "failed"
+            entry.error = str(exc)
+            log.error("%s: generation failed: %s", episode, exc)
+            save_manifest(dirs, manifest)
+            return False
+        entry.request_id = response.request_id
+        urls = response.media_urls
+        entry.url = urls[0] if urls else None
+        credits = _extract_credits(response)
+        if credits is not None:
+            entry.credits = credits
+        if response.status != "completed" or not response.bytes:
+            entry.status = "failed"
+            entry.error = (
+                response.error_summary()
+                if not response.bytes
+                else "provider status: " + str(response.status)
+            )
+            log.error("%s: %s", episode, entry.error)
+            save_manifest(dirs, manifest)
+            return False
+        raw_name = video_name(cfg, episode)
+        (dirs[RAW_DIR] / raw_name).write_bytes(response.bytes[0])
+        entry.file = raw_name
+        entry.status = "completed"
+        entry.finished_at = _iso_now()
+        entry.preview = entry.preview or preview
+        log.info(
+            "%s: generated (id=%s credits=%s estimate=%.0f); ref strategy=%s",
+            episode,
+            entry.request_id,
+            entry.credits,
+            1.0 if credits is None else credits,
+            REF_STRATEGY,
+        )
+        save_manifest(dirs, manifest)
+
+    if needs_compress(entry):
+        finalize(cfg, dirs, entry, episode, episodes, no_compress)
+        save_manifest(dirs, manifest)
+    return entry.status == "completed" and not needs_compress(entry)
+
+
+def _extract_credits(response: Any) -> float | None:
+    for payload in (response.result, response.raw_response):
+        if isinstance(payload, dict):
+            for key in ("credits", "creditsUsed", "cost"):
+                value = payload.get(key)
+                if isinstance(value, (int, float)):
+                    return float(value)
+    return None
+
+
+def video(
+    root: Path,
+    account: str,
+    season: str,
+    force: bool,
+    preview: bool,
+    episodes_filter: str,
+    no_compress: bool,
+) -> int:
+    cfg = load_season_config(root, account, config.validate_season(season))
+    dirs = season_dirs(root, account, cfg.season)
+    episodes_path = dirs["analysis"] / "episodes.json"
+    if not episodes_path.is_file():
+        msg = f"{episodes_path}: not found (run analyze first)"
+        raise ConfigError(msg)
+    episodes = json.loads(episodes_path.read_text(encoding="utf-8"))["episodes"]
+
+    prompt_dir = dirs["prompt"]
+    prompt_files = sorted(prompt_dir.glob(f"{cfg.season}-e*.txt"))
+    prompt_files = [p for p in prompt_files if not p.name.endswith(".caption.txt")]
+    if not prompt_files:
+        msg = f"no prompt files in {prompt_dir} (run prompts first)"
+        raise ConfigError(msg)
+    if len(prompt_files) > cfg.episode_count:
+        msg = (
+            f"{len(prompt_files)} prompt files exceed episode_count "
+            f"{cfg.episode_count} (partially deleted season?)"
+        )
+        raise ConfigError(msg)
+
+    selected = parse_episodes_filter(episodes_filter) if episodes_filter else None
+    ids = [str(entry.get("id")) for entry in episodes]
+    targets = selected or ids
+    unknown = [ep for ep in targets if ep not in ids]
+    if unknown:
+        msg = f"episodes {', '.join(unknown)} not in episodes.json"
+        raise ConfigError(msg)
+    if preview:
+        log.info("preview mode: %s only at %s", PREVIEW_EPISODE, PREVIEW_QUALITY)
+        targets = [PREVIEW_EPISODE]
+
+    dirs[RAW_DIR].mkdir(parents=True, exist_ok=True)
+    char_image = find_char_images(dirs["image"])[0]
+    manifest = load_manifest(dirs)
+
+    import cli as client_pkg
+
+    adapter = client_pkg.Client(cfg.provider)
+    failures = 0
+    for episode in targets:
+        entry = manifest.entry(episode)
+        sha_source = prompt_dir / f"{cfg.season}-{episode}.txt"
+        if not sha_source.is_file():
+            failures += 1
+            log.error("%s: no prompt file %s", episode, sha_source.name)
+            continue
+        sha = prompt_sha256(sha_source)
+        if not force and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha)):
+            if needs_compress(entry):
+                ok = run_episode(
+                    adapter,
+                    cfg,
+                    dirs,
+                    manifest,
+                    episode,
+                    sha_source,
+                    char_image,
+                    episodes,
+                    preview,
+                    no_compress,
+                    force=False,
+                )
+                if not ok:
+                    failures += 1
+                continue
+            log.info("%s: up to date (skip; --force to redo)", episode)
+            continue
+        ok = run_episode(
+            adapter,
+            cfg,
+            dirs,
+            manifest,
+            episode,
+            sha_source,
+            char_image,
+            episodes,
+            preview,
+            no_compress,
+            force=force,
+        )
+        if not ok:
+            failures += 1
+    adapter.close()
+    client_pkg.Client.close_all()
+    if failures:
+        log.error("%d episode(s) failed", failures)
+        return 1
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="socials video", description="Generate episode videos")
+    parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
+    parser.add_argument("--account", required=True)
+    parser.add_argument("--season", required=True)
+    parser.add_argument("--preview", action="store_true", help="e01 only at 480p")
+    parser.add_argument("--episodes", default="", help="comma-separated episode filter (e01,e03)")
+    parser.add_argument("--force", action="store_true", help="redo completed entries")
+    parser.add_argument("--no-compress", action="store_true", help="skip the AV1 compression step")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return video(
+            Path(args.project_root),
+            args.account,
+            args.season,
+            bool(args.force),
+            bool(args.preview),
+            str(args.episodes),
+            bool(args.no_compress),
+        )
+    except (ConfigError, ffmpeg_tools.FfmpegError, ValueError) as exc:
+        log.error("%s", exc)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

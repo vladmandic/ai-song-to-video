@@ -232,6 +232,7 @@ def season_dirs(root: Path, account: str, season: str) -> dict[str, Path]:
         "image": base / "image",
         "image_analysis": base / "image" / "analysis",
         "video": base / "video",
+        "raw": base / "video" / "raw",
     }
 
 

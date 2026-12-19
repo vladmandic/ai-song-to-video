@@ -1,6 +1,8 @@
 # Plan 4 - generate caption and video
 
-status: planned
+status: done - implemented in app/caption.py + app/video.py (7b mux of original
+audio segment, 7c AV1 compress via nvenc/svtav1, manifest resume); live-verified
+(captions; video e2e in progress on testacc/s01).
 scope: TASK.md workflow 6 (generate caption) and 7 (generate video); depends on
 PLAN-1 + PLAN-2 (done) and PLAN-3 (prompts)
 
@@ -104,9 +106,13 @@ facts verified in repo (client submodule):
 10. `video/manifest.json` (versioned like configs): per episode
     `{id, provider, model, status: pending|completed|failed, prompt_file,
     prompt_sha256, music_segment, request_id, credits, url, file,
-    started_at, finished_at, error, preview}`; written after EVERY episode so
-    a crash mid-run leaves a consistent manifest; reruns skip completed
-    entries whose `prompt_sha256` still matches and retry failed or stale ones
+    started_at, finished_at, error, preview, wire_request}`; written after
+    EVERY episode so a crash mid-run leaves a consistent manifest; reruns skip
+    completed entries whose `prompt_sha256` still matches and retry failed or
+    stale ones. `wire_request` names `<video>/<season>-<episode>.request.json`
+    (added 2026-12-19): the exact provider submit payload - prompt body,
+    image references, model, duration/quality/aspect_ratio/generate_audio -
+    with base64 data URIs replaced by a `<N bytes - b64 omitted>` note
 11. credits: recorded from the response payload when present (pixverse webhook
     shape carries `credits`; poll results may not) - otherwise null, plus an
     estimated-credits log line from client/PRICING.md rates; cost column is

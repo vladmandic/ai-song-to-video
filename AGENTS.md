@@ -13,7 +13,18 @@ Structure:
 
 - `app/` - all application code (single `app` package built with uv_build, `module-root = "."`).
   - `app/logger.py` - the only logging module. Use its `log` object everywhere.
-  - `app/__init__.py` - package root; `main()` is the `socials` script entrypoint (orchestrator planned).
+  - `app/cli.py` - `socials` dispatcher: `init`, `analyze`, `analyze-image`, `asr`,
+    `prompts`, `caption`, `video`, `serve` subcommands; each workflow module also
+    runs standalone as `python -m app.<name>`.
+  - `app/server.py` + `app/api_models.py` - FastAPI REST server under `/api/v1`
+    (run registry mirrored to `project/runs.json`; optional bearer auth via
+    `SOCIALS_API_KEY`; mounts `web/dist` at `/` when present).
+  - `app/prompts.py`, `app/caption.py`, `app/video.py` - prompt generation,
+    per-episode captions, and video generation + 7b audio re-mux + 7c AV1
+    compression (manifest at `<season>/video/manifest.json`).
+- `web/` - web client: Vite + Preact + TypeScript (signals), plain-CSS neumorphism.
+  Not part of the uv workspace; own `package.json` (`npm install`, `npm run dev`,
+  `npm run build`, `npm test`). Dev mode proxies `/api` to `:8000`.
 - `client/` - git submodule: unified media-generation client (providers: kie, fal, luma, pixverse, byteplus, vidlab, higgsfield, runware, seeapi). Package name is `cli`. Has its own `AGENTS.md`, `pyproject.toml`, and `venv/` conventions.
 - `lyrics/` - git submodule: voice separation (demucs) and lyrics extraction (qwen3-asr, gemini). Has its own `AGENTS.md` and venv conventions.
 - `samples/` - example audio and character/background images for testing.
@@ -47,10 +58,14 @@ linting and are excluded via `extend-exclude`, `[tool.ty.src]`, and
 
 ```bash
 uv run ruff check
-uv run ruff format --check app
+uv run ruff format --check app tests
+uv run pytest -q
 uv run ty check
 uv run pyrefly check
 ```
+
+Web client checks (from `web/`): `npm test` (vitest) and `npm run build`
+(type-checks with tsc + bundles to `web/dist`).
 
 Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format app`.
 
@@ -71,7 +86,9 @@ Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format ap
 - LLM access: OpenAI-compatible API, default base URL `http://localhost:8080`.
   Settings resolve from project `config.json` first, then env overrides
   (`SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY`, `SOCIALS_LLM_MODEL`).
-- Default video provider/model: kie.ai `muse-video-2` (use the `client` submodule).
+- Video generation uses the `client` submodule; the test project uses pixverse
+  (`v7`, 1080p, 9:16). Song audio is never uploaded to the provider - the
+  original mp3 segment is re-muxed onto generated video after the fact (7b).
 
 ## Project data layout
 

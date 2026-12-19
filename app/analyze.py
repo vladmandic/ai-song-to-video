@@ -147,6 +147,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
             prompt,
             validate=validate_insights,
             images=[dirs["analysis"] / "spec_full.png"],
+            capture=dirs["analysis"],
         )
         config.save_json(insights_path, insights)
         log.info("insights: %s", insights_path)
@@ -185,6 +186,7 @@ def _load_or_request_episodes(
         validate=lambda data: validate_episodes(
             data, total, cfg.episode_count, cfg.episode_duration
         ),
+        capture=dirs["analysis"],
     )
     entries: list[dict[str, Any]] = []
     for index, (start, end) in enumerate(spans, start=1):

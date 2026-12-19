@@ -18,21 +18,29 @@ usage: socials <command> [options]
 commands:
   init           initialize a season project (workflow 1)
   analyze        analyze season audio (workflow 2)
-  analyze-image  analyze character/style images (workflow 4, needs LLM vision)
   asr            extract vocals + lyrics (workflow 3, needs: uv sync --extra asr)
+  analyze-image  analyze character/style images (workflow 4, needs LLM vision)
+  prompts        generate per-episode video prompts (workflow 5)
+  caption        generate per-episode post captions (workflow 6)
+  video          generate episode videos + manifest (workflow 7)
+  serve          run the REST API server (workflow 8)
 
 run `socials <command> --help` for per-command options.
 """
 
 
 def _dispatch() -> dict[str, Callable[[list[str] | None], int]]:
-    from app import analyze, analyze_image, asr, init
+    from app import analyze, analyze_image, asr, caption, init, prompts, server, video
 
     return {
         "init": init.main,
         "analyze": analyze.main,
         "analyze-image": analyze_image.main,
         "asr": asr.main,
+        "prompts": prompts.main,
+        "caption": caption.main,
+        "video": video.main,
+        "serve": server.main,
     }
 
 

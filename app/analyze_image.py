@@ -96,7 +96,12 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     else:
         prompt = "Analyze the attached character image(s) and build the series bible."
         character = llm_tools.chat_json(
-            project.llm, CHARACTER_SYSTEM, prompt, validate=validate_character, images=char_images
+            project.llm,
+            CHARACTER_SYSTEM,
+            prompt,
+            validate=validate_character,
+            images=char_images,
+            capture=dirs["image_analysis"],
         )
         config.save_json(character_path, character)
         log.info("character: %s", character_path)
@@ -119,6 +124,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
         "Analyze the attached image(s) as the season's visual style.",
         validate=validate_style,
         images=style_images,
+        capture=dirs["image_analysis"],
     )
     config.save_json(style_path, style)
     log.info("style: %s", style_path)

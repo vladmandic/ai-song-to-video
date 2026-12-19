@@ -1,0 +1,87 @@
+"""Pydantic request/response models for the REST API (docs/PLAN-5.md step 2).
+
+Hand-synced with the API surface and the web client's api.ts. Kept free of
+app/config imports so request validation stays standalone.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+RUN_WORKFLOWS = ("analyze", "asr", "analyze-image", "prompts", "caption", "video")
+RUN_STATUSES = ("queued", "running", "succeeded", "failed", "lost")
+
+
+class InitRequest(BaseModel):
+    """Workflow 1: create project + season (files referenced server-side)."""
+
+    account: str = Field(pattern=r"^[a-z0-9_-]+$")
+    season: str = Field(pattern=r"^s(0[1-9]|[1-9][0-9])$")
+    audio: str  # path to the source song on the server's filesystem
+    image: str  # path to the character image
+    style_image: str = ""
+    episodes: int = Field(default=8, ge=1, le=99)
+    episode_duration: float = Field(default=15.0, gt=0, le=60)
+    provider: str = "pixverse"
+    provider_model: str = "v7"
+    resolution: str = "1080p"
+    aspect_ratio: str = "9:16"
+    theme: str = ""
+
+
+class RunRequest(BaseModel):
+    """Trigger a workflow run for one season."""
+
+    workflow: Literal["analyze", "asr", "analyze-image", "prompts", "caption", "video"]
+    force: bool = False
+    episodes: str = ""  # comma filter (video)
+    preview: bool = False
+    device: str = ""  # asr device override
+    align: bool = False  # asr alignment pass
+    no_compress: bool = False  # video: skip 7c compression
+
+
+class RunStatus(BaseModel):
+    id: str
+    workflow: str
+    account: str
+    season: str
+    status: str
+    started_at: str = ""
+    finished_at: str = ""
+    error: str = ""
+
+
+class EpisodeStatus(BaseModel):
+    id: str
+    start: float
+    end: float
+    prompt_exists: bool = False
+    caption_exists: bool = False
+    video: dict[str, Any] | None = None
+
+
+class SeasonStatus(BaseModel):
+    """Aggregated season status (PLAN-5 aggregated /status endpoint)."""
+
+    account: str
+    season: str
+    config_exists: bool
+    analysis_exists: bool
+    episodes: list[EpisodeStatus] = Field(default_factory=list)
+    image_analysis: dict[str, bool] = Field(default_factory=dict)
+    captions_exist: bool = False
+    prompts_exist: bool = False
+    videos: list[dict[str, Any]] = Field(default_factory=list)
+    runs: list[RunStatus] = Field(default_factory=list)
+
+
+class HealthResponse(BaseModel):
+    status: str = "ok"
+    llm_reachable: bool = False
+
+
+class MessageResponse(BaseModel):
+    message: str

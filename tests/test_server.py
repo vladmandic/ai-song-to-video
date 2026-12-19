@@ -1,0 +1,174 @@
+"""Unit tests for app/server.py + app/api_models.py (docs/PLAN-5.md step 8).
+
+No ffmpeg/LLM/network: workflow functions are monkeypatched.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from app import config
+from app.api_models import RunRequest
+from app.server import RunRegistry, create_app
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def project(tmp_path: Path) -> Path:
+    (tmp_path / "config.json").write_text(json.dumps({"version": 1, "llm": {}}), encoding="utf-8")
+    (tmp_path / "acc").mkdir()
+    (tmp_path / "acc" / "config.json").write_text(
+        json.dumps({"version": 1, "account": "acc"}), encoding="utf-8"
+    )
+    dirs = config.season_dirs(tmp_path, "acc", "s01")
+    for path in dirs.values():
+        path.mkdir(parents=True, exist_ok=True)
+    (dirs["base"] / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+    (dirs["analysis"] / "episodes.json").write_text(
+        json.dumps(
+            {"version": 1, "episodes": [{"id": "e01", "start": 0, "end": 15, "file": "e01-x.mp3"}]}
+        ),
+        encoding="utf-8",
+    )
+    (dirs["prompt"] / "s01-e01.txt").write_text("prompt body", encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture()
+def client(project: Path) -> TestClient:
+    return TestClient(create_app(project))
+
+
+class TestRunRegistry:
+    def test_state_transitions_and_persistence(self, tmp_path: Path):
+        registry = RunRegistry(tmp_path)
+        run = registry.create("caption", "acc", "s01")
+        assert run.status == "queued"
+        registry.update(run.id, "running")
+        registry.update(run.id, "succeeded")
+        assert run.finished_at
+        # reload: finished runs keep their status
+        reloaded = RunRegistry(tmp_path)
+        assert reloaded.runs[run.id].status == "succeeded"
+
+    def test_in_flight_marked_lost_on_load(self, tmp_path: Path):
+        registry = RunRegistry(tmp_path)
+        registry.create("video", "acc", "s01")
+        reloaded = RunRegistry(tmp_path)
+        run = next(iter(reloaded.runs.values()))
+        assert run.status == "lost"
+        assert "restarted" in run.error
+
+    def test_list_for_filters(self, tmp_path: Path):
+        registry = RunRegistry(tmp_path)
+        registry.create("caption", "acc", "s01")
+        registry.create("video", "acc", "s02")
+        assert len(registry.list_for("acc")) == 2
+        assert len(registry.list_for("acc", "s02")) == 1
+
+
+class TestEndpoints:
+    def test_health(self, client: TestClient):
+        response = client.get("/api/v1/health")
+        assert response.status_code == 200
+        assert response.json()["status"] == "ok"
+
+    def test_season_status(self, client: TestClient):
+        response = client.get("/api/v1/projects/acc/seasons/s01/status")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["analysis_exists"] is True
+        assert data["episodes"][0]["id"] == "e01"
+        assert data["episodes"][0]["prompt_exists"] is True
+        assert data["prompts_exist"] is True
+
+    def test_unknown_season_404(self, client: TestClient):
+        response = client.get("/api/v1/projects/acc/seasons/s09/status")
+        assert response.status_code == 404
+
+    def test_prompt_text(self, client: TestClient):
+        response = client.get("/api/v1/projects/acc/seasons/s01/prompts/e01")
+        assert response.status_code == 200
+        assert response.text == "prompt body"
+
+    def test_prompt_traversal(self, client: TestClient):
+        response = client.get("/api/v1/projects/acc/seasons/s01/prompts/..%2F..%2Fconfig")
+        assert response.status_code in (400, 404, 422)
+
+    def test_path_escape_rejected(self):
+        from app.server import _safe_child
+        from fastapi import HTTPException
+
+        base = Path("/tmp/base-x")
+        base.mkdir(exist_ok=True)
+        with pytest.raises(HTTPException):
+            _safe_child(base, "..", "..", "etc", "passwd")
+
+
+class TestRunTrigger:
+    def test_run_completes(
+        self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        from app import caption
+
+        seen: list[str] = []
+
+        def fake_captions(root: Path, account: str, season: str, force: bool) -> int:
+            seen.append(f"{account}/{season}:{force}")
+            return 0
+
+        monkeypatch.setattr(caption, "captions", fake_captions)
+        response = client.post(
+            "/api/v1/projects/acc/seasons/s01/runs",
+            json={"workflow": "caption", "force": True},
+        )
+        assert response.status_code == 200
+        run_id = response.json()["id"]
+        final = _wait_run(client, run_id)
+        assert final["status"] == "succeeded"
+        assert seen == ["acc/s01:True"]
+
+    def test_run_failure_surfaces(
+        self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        from app import caption
+
+        def boom(root: Path, account: str, season: str, force: bool) -> int:
+            msg = "deliberate failure"
+            raise RuntimeError(msg)
+
+        monkeypatch.setattr(caption, "captions", boom)
+        response = client.post(
+            "/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"}
+        )
+        final = _wait_run(client, response.json()["id"])
+        assert final["status"] == "failed"
+        assert "deliberate failure" in final["error"]
+
+
+def _wait_run(client: TestClient, run_id: str, attempts: int = 50) -> dict:
+    for _ in range(attempts):
+        data = client.get(f"/api/v1/runs/{run_id}").json()
+        if data["status"] in ("succeeded", "failed", "lost"):
+            return data
+        import time
+
+        time.sleep(0.05)
+    msg = "run did not finish in time"
+    raise AssertionError(msg)
+
+
+class TestApiModels:
+    def test_run_request_defaults(self):
+        body = RunRequest(workflow="video")
+        assert body.force is False
+        assert body.preview is False
+
+    def test_init_request_validation(self):
+        from app.api_models import InitRequest
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            InitRequest(account="BAD NAME!", season="s01", audio="a", image="b")

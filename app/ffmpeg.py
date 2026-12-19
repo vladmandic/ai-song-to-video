@@ -195,3 +195,99 @@ def extract_segment(src: Path, out: Path, start: float, end: float) -> Path:
         ]
     )
     return out
+
+
+def av1_encoder() -> str:
+    """Best available AV1 encoder: av1_nvenc when present, else libsvtav1.
+
+    Probed once per process; raises FfmpegError when neither exists.
+    """
+    global _AV1_ENCODER
+    if _AV1_ENCODER:
+        return _AV1_ENCODER
+    ensure_available()
+    encoders = run(["ffmpeg", "-hide_banner", "-encoders"])
+    for candidate in ("av1_nvenc", "libsvtav1"):
+        if re.search(rf"^ V[^ ]* {candidate}", encoders, re.MULTILINE):
+            _AV1_ENCODER = candidate
+            log.info("av1 encoder: %s", candidate)
+            return candidate
+    msg = "no AV1 encoder found (neither av1_nvenc nor libsvtav1)"
+    raise FfmpegError(msg)
+
+
+def mux_audio(video: Path, audio: Path, out: Path) -> Path:
+    """Workflow 7b: provider video + original song segment audio -> out.
+
+    Video stream is copied; audio encoded aac; -shortest guards against
+    segment drift.
+    """
+    ensure_available()
+    run(
+        [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(video),
+            "-i",
+            str(audio),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(out),
+        ]
+    )
+    return out
+
+
+_AV1_ENCODER = ""
+
+
+def compress_args(src: Path, out: Path, encoder: str) -> list[str]:
+    """AV1 re-encode command (TASK.md 7c defaults; audio stream copied)."""
+    if encoder == "av1_nvenc":
+        codec = [
+            "-c:v",
+            "av1_nvenc",
+            "-preset",
+            "p7",
+            "-tune",
+            "hq",
+            "-multipass",
+            "fullres",
+            "-rc",
+            "vbr",
+            "-cq",
+            "35",
+            "-b:v",
+            "0",
+            "-pix_fmt",
+            "p010le",
+            "-spatial-aq",
+            "1",
+            "-temporal-aq",
+            "1",
+            "-aq-strength",
+            "10",
+            "-rc-lookahead",
+            "32",
+        ]
+    elif encoder == "libsvtav1":
+        codec = ["-c:v", "libsvtav1", "-preset", "6", "-crf", "32", "-pix_fmt", "yuv420p10le"]
+    else:
+        msg = f"unsupported AV1 encoder {encoder!r}"
+        raise FfmpegError(msg)
+    return ["ffmpeg", "-y", "-i", str(src), *codec, "-c:a", "copy", str(out)]
+
+
+def compress_av1(src: Path, out: Path, encoder: str = "") -> Path:
+    """Workflow 7c: re-encode to AV1 (defaults from TASK.md 7c)."""
+    ensure_available()
+    run(compress_args(src, out, encoder or av1_encoder()))
+    return out

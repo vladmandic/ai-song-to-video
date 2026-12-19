@@ -2,14 +2,18 @@
 
 Used by analyze (insights + timecodes) and analyze_image (vision). JSON calls
 retry up to 3 times on invalid JSON/schema failures, then raise LlmError.
+When a capture directory is given, every request payload written to the LLM is
+also saved as JSON next to the workflow outputs (base64 images stubbed).
 """
 
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import mimetypes
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -22,6 +26,7 @@ from app.logger import log
 
 MAX_RETRIES = 3
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
+_LLM_SEQ = itertools.count(1)
 
 
 class LlmError(Exception):
@@ -48,8 +53,18 @@ def build_client(llm: LlmConfig) -> OpenAI:
     return OpenAI(base_url=base, api_key=llm.api_key)
 
 
-def chat(llm: LlmConfig, system: str, prompt: str, images: list[Path] | None = None) -> str:
-    """Single chat completion; images (if given) become vision content parts."""
+def chat(
+    llm: LlmConfig,
+    system: str,
+    prompt: str,
+    images: list[Path] | None = None,
+    capture: Path | None = None,
+) -> str:
+    """Single chat completion; images (if given) become vision content parts.
+
+    `capture` is a directory for the request-payload JSON audit trail; base64
+    image payloads are stubbed with a byte count instead of being stored.
+    """
     client = build_client(llm)
     user_content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
     for img in images or []:
@@ -65,15 +80,83 @@ def chat(llm: LlmConfig, system: str, prompt: str, images: list[Path] | None = N
         {"role": "system", "content": system},
         {"role": "user", "content": user_content},
     ]
+    if capture is not None:
+        write_request_capture(capture, llm, messages)
     response = client.chat.completions.create(
         model=llm.model,
         messages=cast(Any, messages),  # openai TypedDict params vs dynamic dicts
     )
     text = response.choices[0].message.content
+    if capture is not None:
+        write_response_capture(capture, llm, text)
     if not text:
         msg = "LLM returned an empty response"
         raise LlmError(msg)
     return text
+
+
+def stub_data_uri(uri: str) -> str:
+    """'data:image/png;base64,...' -> 'data:image/png;base64,<N bytes - b64 omitted>'."""
+    if not uri.startswith("data:"):
+        return uri
+    head, _, data = uri.partition(",")
+    return f"{head},<{len(base64.b64decode(data))} bytes - b64 omitted>"
+
+
+def write_request_capture(
+    directory: Path, llm: LlmConfig, messages: list[dict[str, Any]]
+) -> Path | None:
+    """Save one request payload as JSON; returns the path (best effort, never raises)."""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+        path = directory / f"llm-request-{stamp}-{next(_LLM_SEQ):03d}.json"
+        payload: dict[str, Any] = {
+            "model": llm.model,
+            "base_url": llm.base_url,
+            "messages": [
+                {
+                    "role": message["role"],
+                    "content": [
+                        _stub_part(cast(Any, part)) for part in _as_parts(message["content"])
+                    ],
+                }
+                for message in messages
+            ],
+        }
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        log.debug("llm capture: %s", path.name)
+        return path
+    except (OSError, KeyError, TypeError) as exc:
+        log.warning("llm capture failed (%s); continuing without it", exc)
+    return None
+
+
+def write_response_capture(directory: Path, llm: LlmConfig, text: str | None) -> Path | None:
+    """Save the raw response text as JSON before any fence/JSON parsing."""
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+        path = directory / f"llm-response-{stamp}-{next(_LLM_SEQ):03d}.json"
+        payload: dict[str, Any] = {"model": llm.model, "raw_text": text}
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        log.debug("llm capture: %s", path.name)
+        return path
+    except (OSError, TypeError) as exc:
+        log.warning("llm capture failed (%s); continuing without it", exc)
+    return None
+
+
+def _as_parts(content: Any) -> list[dict[str, Any]]:
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return cast(list[dict[str, Any]], content)
+
+
+def _stub_part(part: dict[str, Any]) -> dict[str, Any]:
+    if part["type"] == "image_url" and "image_url" in part:
+        return {"type": "image_url", "image_url": {"url": stub_data_uri(part["image_url"]["url"])}}
+    return dict(part)
 
 
 def strip_code_fence(text: str) -> str:
@@ -92,13 +175,14 @@ def chat_json(
     prompt: str,
     validate: Callable[[Any], Any] | None = None,
     images: list[Path] | None = None,
+    capture: Path | None = None,
 ) -> Any:
     """Chat and parse JSON; validate, retrying up to MAX_RETRIES then failing loudly."""
     last_error = ""
     full_prompt = prompt
     for attempt in range(1, MAX_RETRIES + 1):
         log.debug("llm json: attempt %d/%d", attempt, MAX_RETRIES)
-        text = chat(llm, system, full_prompt, images)
+        text = chat(llm, system, full_prompt, images, capture=capture)
         try:
             data = parse_json(text)
             result = validate(data) if validate is not None else data

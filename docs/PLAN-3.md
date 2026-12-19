@@ -1,6 +1,7 @@
 # Plan 3 - generate prompts
 
-status: planned
+status: done - implemented in app/prompts.py (--force/--dry-run, sha-verified
+prompt files); live-verified on project/testacc/s01.
 scope: TASK.md workflow 5 (generate prompts); depends on PLAN-1 + PLAN-2 (done)
 
 decisions carried over from PLAN-1/PLAN-2:

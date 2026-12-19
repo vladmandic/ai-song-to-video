@@ -1,6 +1,8 @@
 # Plan 5 - api server and web client
 
-status: planned
+status: done - implemented in app/server.py + app/api_models.py (/api/v1, run
+registry with runs.json mirror, bearer auth) and web/ (Vite+Preact+TS signals,
+neumorphism CSS, vitest); single-process serving of web/dist verified.
 scope: TASK.md workflow 8 (create api server) and 9 (create client interface);
 depends on PLAN-1 + PLAN-2 (done) and PLAN-3 + PLAN-4 (prompts, caption, video)
 

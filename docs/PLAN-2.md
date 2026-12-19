@@ -106,6 +106,13 @@ additional decisions:
     reference image
 12. style analysis reuses the same llm helper as analyze (extract shared
     `app/llm.py` chat helper in this plan)
+    - request/response audit trail (added 2026-12-19): when a capture
+      directory is passed (analyze -> `audio/analysis`, analyze-image ->
+      `image/analysis`, prompts/caption -> `prompt/`), every LLM call writes
+      `llm-request-<stamp>-<n>.json` (payload before sending, base64 images
+      stubbed as `<N bytes - b64 omitted>`) and `llm-response-<stamp>-<n>.json`
+      (raw text before fence/JSON parsing) into that directory; best effort,
+      never fails the workflow
 13. runs standalone (`python -m app.analyze_image`) and as `socials analyze-image`
 
 ### D. docs
