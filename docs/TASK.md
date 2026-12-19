@@ -99,7 +99,11 @@ notes:
 - character does not have to appear in each sequence
 - you can (but dont have to) use lyrics for a) lip-sync guidance, b) visual storytelling cues, or c) enhancing the narrative of the music video
 
-### 6. generate video
+### 6. generate caption
+
+use llm to generate suggest short post text (for example instagram post with caption and hashtags)
+
+### 7. generate video
 
 using client submodule
 
@@ -110,7 +114,31 @@ use video model to generate video for each episode (single model call per episod
 - track per-episode generation status in video/manifest.json (job id, model,
   credits, timestamp, status) and only retry failed episodes on rerun
 - a --preview option generates one episode at low resolution to validate the pipeline cheaply
+- one season = one song; the song audio is never uploaded to the provider
 
-### 7. generate caption
+### 7b. reattach music
 
-use llm to generate suggest short post text (for example instagram post with caption and hashtags)
+the provider returns silent video; reattach the episode's original mp3 segment
+(from audio/ episode segments) as the audio track of the generated clip
+(ffmpeg: video from provider, audio from segment, -c:v copy)
+
+### 7c. compress
+
+compressed provider output may be low quality; re-encode the result with
+hardware AV1 (av1_nvenc, tune hq, vbr cq 35, spatial+temporal aq) and copy
+the audio stream:
+> ffmpeg -n -i input.mp4 -c:v av1_nvenc -preset p7 -tune hq -multipass fullres
+  -rc vbr -cq 35 -b:v 0 -pix_fmt p010le -spatial-aq 1 -temporal-aq 1
+  -aq-strength 10 -rc-lookahead 32 -c:a copy output.mp4
+
+### 8. create api server
+
+should cover all functions so all workflows can be accessed and executed using REST client
+use fastapi and pydantic for request validation and response modeling
+
+### 9. create client interface
+
+design and develop a web client that can be used end-to-end!
+spend time and make it look modern and user-friendly.
+note that i like neumorphism design style for the web client.
+use vite with typescript for the web client setup and development.

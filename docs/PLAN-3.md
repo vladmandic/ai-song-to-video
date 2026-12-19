@@ -1,0 +1,95 @@
+# Plan 3 - generate prompts
+
+status: planned
+scope: TASK.md workflow 5 (generate prompts); depends on PLAN-1 + PLAN-2 (done)
+
+decisions carried over from PLAN-1/PLAN-2:
+
+- all code in `app/`; logging via `app/logger.py`; no asserts or prints
+- standalone module (`python -m app.prompts`) plus a `socials prompts` subcommand
+- LLM via the shared `app/llm.py` chat_json helper (retry x3, fail loudly)
+- prompts are reviewable artifacts: this workflow NEVER rewrites an existing
+  prompt file without `--force` (PLAN-1 decision)
+- idempotent reruns skip episodes whose prompt file already exists
+
+facts verified in repo:
+
+- `app/analyze.py` writes `audio/analysis/insights.json` (validated: genre,
+  mood, tempo_bpm, key, energy, sections[{label,start,end}]) and
+  `audio/analysis/episodes.json`
+  (`{"version":1,"episodes":[{id,start,end,file,timecode}]}`; spans may exceed
+  the song duration if the file predates the song - treat start/end as truth)
+- `app/analyze_image.py` writes `image/analysis/character.json` (name,
+  description, appearance[], palette[], outfit?, camera-language,
+  character-description) and `image/analysis/style.json` (optional: style,
+  palette[], lighting, mood, rendering)
+- `app/asr.py` writes (when run) `audio/asr/<song>-lyrics.json` with a top-level
+  `lyrics` string and chunk offsets, plus `-lyrics-aligned.json`; both are
+  OPTIONAL inputs for prompts
+- season config (`app/config.py` `SeasonConfig`) carries `theme`,
+  `episode_count`, `episode_duration`, `song`; prompt output naming is
+  `<season>-<episode>.txt` per TASK.md (folder-scoped, no account/song)
+- episode count/durations are already fixed in episodes.json; the prompt step
+  only splits each episode span internally
+
+## steps
+
+### A. workflow 5 - generate prompts (`app/prompts.py`)
+
+1. load season config, `insights.json`, `episodes.json`, `character.json`,
+   optional `style.json`, optional lyrics/aligned lyrics, optional season theme
+2. for each episode entry, one LLM call produces a video prompt describing
+   3-5 internal sequences: the episode [start, end] is split into
+   sub-timecodes by the LLM; prompt text per sequence covers camera, action,
+   lighting, sync with music energy; character referenced by the series-bible
+   tokens; character need not appear in every sequence
+3. lyrics usage is optional: when aligned lyrics exist and the episode span
+   overlaps lyric chunks, include a lip-sync/visual-cue hint section; lyrics
+   are a hint, never mandatory
+4. **character reference name (confirmed 2026-12-19): prompts reference the
+   character as `@character`, exactly matching PLAN-4's r2v
+   `{type: "subject", ref_name: "character"}`**; the prompt generator emits
+   this literal token whenever the character appears, per the client's
+   `@ref_name` convention
+5. prompt header block (deterministic, not LLM-written): season, episode id,
+   episode source mp3 name, [start, end] timecode, target duration, provider +
+   model from season config - so a human can review before workflow 7 spends
+   credits; the header also gets a trailing `sha256:<self>` self-check line
+   (content hash of the prompt body) that PLAN-4 verifies
+6. output: `prompt/<season>-<episode>.txt` (e.g. `s01-e01.txt`); existing files
+   skipped unless `--force`; a failed LLM episode does not abort the season
+   (logged, continues, non-zero exit when any episode failed)
+6b. `--dry-run` (suggestion accepted 2026-12-19): log the rendered prompt
+   files to stdout without writing anything, so the 3-5 sequence structure can
+   be reviewed before workflow 7 spends credits
+7. validates the LLM payload: JSON `{sequences: [{timecode, prompt}]}` with
+   3-5 sequences, non-overlapping timecodes inside [start, end]; retries via
+   chat_json, fails loudly for that episode
+8. runs standalone (`python -m app.prompts`) and as `socials prompts`
+
+### B. shared changes
+
+9. register `prompts` in the `app/cli.py` dispatcher + HELP text
+10. pytest unit tests under `tests/` for the pure logic: sequence validation
+    (count, overlap, bounds), header rendering, lyrics-overlap matching; no
+    provider/LLM mocks
+
+### C. docs
+
+11. update `docs/README.md` index with PLAN-3; set this file's status when
+    started/done
+
+## verification
+
+- `uv run ruff check && uv run ruff format --check app && uv run pytest -q &&
+  uv run ty check && uv run pyrefly check` all pass
+- manual: on the existing testacc/s01 project, `socials prompts` produces one
+  prompt txt per episode with a valid header and 3-5 in-bounds sequences;
+  rerun is a no-op; `--force` regenerates
+- prompts reviewed manually for consistency (series bible tokens present,
+  style consistent across episodes)
+
+## out of scope (PLAN-4)
+
+- workflow 6: generate caption
+- workflow 7: generate video (manifest, --preview, failure isolation)

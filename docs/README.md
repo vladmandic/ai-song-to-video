@@ -6,6 +6,9 @@ project documentation. kept up to date with every change.
 - [TASK.md](TASK.md) - feature specification: episodic music video generator workflows
 - [PLAN-1.md](PLAN-1.md) - implementation plan for workflow 1 (initialize project) and 2 (analyze audio)
 - [PLAN-2.md](PLAN-2.md) - implementation plan for workflow 3 (audio asr) and 4 (analyze image)
+- [PLAN-3.md](PLAN-3.md) - implementation plan for workflow 5 (generate prompts)
+- [PLAN-4.md](PLAN-4.md) - implementation plan for workflows 6 (generate caption) and 7 (generate video)
+- [PLAN-5.md](PLAN-5.md) - implementation plan for workflows 8 (create api server) and 9 (create client interface)
 
 conventions:
 
