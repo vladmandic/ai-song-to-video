@@ -31,7 +31,7 @@ export interface InitRequest {
   theme?: string;
 }
 
-export type Workflow = "analyze" | "asr" | "analyze-image" | "prompts" | "caption" | "video";
+export type Workflow = "audio" | "image" | "asr" | "prompts" | "caption" | "video";
 
 export interface RunRequest {
   workflow: Workflow;

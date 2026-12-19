@@ -130,7 +130,7 @@ def _run_workflow(
 
 
 def _invoke(workflow: str, root: Path, account: str, season: str, body: models.RunRequest) -> int:
-    if workflow == "analyze":
+    if workflow == "audio":
         from app import analyze
 
         return analyze.analyze(root, account, season, body.force)
@@ -148,7 +148,7 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
             force=body.force,
         )
         return asr.run_asr(args)
-    if workflow == "analyze-image":
+    if workflow == "image":
         from app import analyze_image
 
         return analyze_image.analyze_image(root, account, season, body.force)

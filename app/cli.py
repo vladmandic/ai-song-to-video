@@ -17,9 +17,9 @@ usage: socials <command> [options]
 
 commands:
   init           initialize a season project (workflow 1)
-  analyze        analyze season audio (workflow 2)
+  audio          analyze season audio (workflow 2)
   asr            extract vocals + lyrics (workflow 3, needs: uv sync --extra asr)
-  analyze-image  analyze character/style images (workflow 4, needs LLM vision)
+  image          analyze character/style images (workflow 4, needs LLM vision)
   prompts        generate per-episode video prompts (workflow 5)
   caption        generate per-episode post captions (workflow 6)
   video          generate episode videos + manifest (workflow 7)
@@ -34,8 +34,8 @@ def _dispatch() -> dict[str, Callable[[list[str] | None], int]]:
 
     return {
         "init": init.main,
-        "analyze": analyze.main,
-        "analyze-image": analyze_image.main,
+        "audio": analyze.main,
+        "image": analyze_image.main,
         "asr": asr.main,
         "prompts": prompts.main,
         "caption": caption.main,

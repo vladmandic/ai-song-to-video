@@ -13,7 +13,7 @@ Structure:
 
 - `app/` - all application code (single `app` package built with uv_build, `module-root = "."`).
   - `app/logger.py` - the only logging module. Use its `log` object everywhere.
-  - `app/cli.py` - `socials` dispatcher: `init`, `analyze`, `analyze-image`, `asr`,
+  - `app/cli.py` - `socials` dispatcher: `init`, `audio`, `image`, `asr`,
     `prompts`, `caption`, `video`, `serve` subcommands; each workflow module also
     runs standalone as `python -m app.<name>`.
   - `app/server.py` + `app/api_models.py` - FastAPI REST server under `/api/v1`

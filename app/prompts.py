@@ -291,7 +291,7 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
     }
     character = _load_optional_json(dirs["image_analysis"] / "character.json")
     if character is None:
-        msg = f"no character.json in {dirs['image_analysis']}; run analyze-image first"
+        msg = f"no character.json in {dirs['image_analysis']}; run socials image first"
         raise ConfigError(msg)
     style = _load_optional_json(dirs["image_analysis"] / "style.json")
     song_stem = Path(cfg.song_file).stem if cfg.song_file else "song"

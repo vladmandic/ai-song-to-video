@@ -135,7 +135,7 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
           <CheckField label="align (asr)" checked={align} onChange={setAlign} />
         </div>
         <div class="row" style={{ marginTop: "12px" }}>
-          {(["analyze", "asr", "analyze-image", "prompts", "caption", "video"] as Workflow[]).map(
+          {(["audio", "asr", "image", "prompts", "caption", "video"] as Workflow[]).map(
             (w) => (
               <button key={w} disabled={Boolean(busy)} onClick={() => run(w)}>
                 {busy === w ? `${w}…` : `run ${w}`}
@@ -233,7 +233,7 @@ function EpisodesTab(props: { status: SeasonStatus; reload: () => void }) {
   return (
     <Card title="episodes">
       {s.episodes.length === 0 ? (
-        <p class="muted">no analysis yet — run “analyze” in the workspace tab.</p>
+        <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
       ) : (
         <>
           <div class="row">

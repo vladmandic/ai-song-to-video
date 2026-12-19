@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-RUN_WORKFLOWS = ("analyze", "asr", "analyze-image", "prompts", "caption", "video")
+RUN_WORKFLOWS = ("audio", "asr", "image", "prompts", "caption", "video")
 RUN_STATUSES = ("queued", "running", "succeeded", "failed", "lost")
 
 
@@ -34,7 +34,7 @@ class InitRequest(BaseModel):
 class RunRequest(BaseModel):
     """Trigger a workflow run for one season."""
 
-    workflow: Literal["analyze", "asr", "analyze-image", "prompts", "caption", "video"]
+    workflow: Literal["audio", "image", "asr", "prompts", "caption", "video"]
     force: bool = False
     episodes: str = ""  # comma filter (video)
     preview: bool = False

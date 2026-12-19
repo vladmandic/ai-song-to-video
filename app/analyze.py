@@ -3,7 +3,7 @@
 Generates spectrogram + loudness telemetry, asks the LLM for insights and
 per-episode timecodes, saves insights.json/episodes.json, and stream-copies
 each episode segment. Idempotent: reuse artifacts newer than the source audio,
-`--force` redoes everything. Run: `python -m app.analyze` or `socials analyze`.
+`--force` redoes everything. Run: `python -m app.analyze` or `socials audio`.
 """
 
 from __future__ import annotations
@@ -221,7 +221,7 @@ def _extract_episodes(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="socials analyze", description="Analyze season audio")
+    parser = argparse.ArgumentParser(prog="socials audio", description="Analyze season audio")
     parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
     parser.add_argument("--account", required=True)
     parser.add_argument("--season", required=True)

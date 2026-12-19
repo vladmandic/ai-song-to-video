@@ -3,7 +3,7 @@
 Feeds image/char-*.jpg (required) and image/style-*.jpg (optional) to the
 vision LLM; writes image/analysis/character.json (series bible + separate
 short character-description for PixVerse) and image/analysis/style.json.
-Run: `python -m app.analyze_image` or `socials analyze-image`.
+Usage: `python -m app.analyze_image` or `socials image`.
 """
 
 from __future__ import annotations
@@ -132,9 +132,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="socials analyze-image", description="Analyze season images"
-    )
+    parser = argparse.ArgumentParser(prog="socials image", description="Analyze season images")
     parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
     parser.add_argument("--account", required=True)
     parser.add_argument("--season", required=True)
