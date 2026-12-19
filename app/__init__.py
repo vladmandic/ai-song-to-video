@@ -1,7 +1,19 @@
-"""socials - episodic music video generator app package."""
+"""socials - episodic music video generator app package.
+
+The `socials` script entrypoint is `app.cli:main`; see docs/PLAN-1.md.
+"""
+
+from typing import Any
 
 
-def main() -> None:
-    """Entrypoint placeholder, replaced by the orchestrator (see docs/PLAN-1.md).
+def __getattr__(name: str) -> Any:
+    """Lazily expose app.cli.main so `python -m app.cli` avoids the runpy warning."""
+    if name == "main":
+        from app.cli import main
 
-    """
+        return main
+    msg = f"module 'app' has no attribute '{name}'"
+    raise AttributeError(msg)
+
+
+__all__ = ["main"]

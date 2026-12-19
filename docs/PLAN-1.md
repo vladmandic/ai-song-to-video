@@ -1,7 +1,20 @@
 # Plan 1 - project init and audio analysis
 
-status: in-progress
+status: done (2026-12-19: app/config.py, app/init.py, app/ffmpeg.py, app/llm.py,
+app/analyze.py, app/cli.py implemented; all checks + tests pass; verified e2e on
+samples/song-californication.mp3 - insights, timecodes, 3 episode mp3s extracted)
 scope: TASK.md workflows 1 (initialize project) and 2 (analyze audio)
+
+implementation deviations from plan:
+
+- loudnorm prints its JSON measurement to stderr (av_log), not stdout; the
+  ffmpeg wrapper parses stdout+stderr for the JSON block
+- ebur128: `ametadata=print:file=-` emits nothing in this ffmpeg build; the
+  wrapper instead parses the ebur128 filter's `M:` log lines from stderr
+- the openai client appends `/v1` to base URLs that lack a version path, so
+  `http://localhost:8080` and `http://localhost:8080/v1` both work
+- client submodule also needed real `[project.dependencies]`
+  (`urllib3`, `pillow`) - its `cli` package imports both at module level
 
 decisions (confirmed by owner):
 

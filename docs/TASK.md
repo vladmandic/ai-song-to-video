@@ -59,6 +59,10 @@ run ffmpeg to generate stereo / energy checks
 
 > ffmpeg -hide_banner -nostats -i song.mp3 -af "ebur128=peak=true,ametadata=print:key=lavfi.r128.M:file=-" -f null -
 
+implementation note: `ametadata=print:file=-` produced no output in current
+ffmpeg builds; `app/ffmpeg.py` instead parses the ebur128 filter's `M:` log
+lines from stderr and writes the parsed dump to `audio/analysis/ebur128.txt`.
+
 feed audio analysis results into llm for further insights: what's the genre, mood, tempo, key, energy, and any notable sections or transitions?
 
 based on the audio analysis results, create from-to timecodes that are recommended for each episode (note the earlier selected desired episode duration and number of episodes per season)

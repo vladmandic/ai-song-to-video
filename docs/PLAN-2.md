@@ -1,7 +1,17 @@
 # Plan 2 - audio asr and image analysis
 
-status: planned
+status: done (2026-12-19: lyrics pyproject added as workspace member, app/asr.py
+and app/analyze_image.py implemented; all checks + tests pass; verified e2e -
+vocals wav + qwen3-asr lyrics json + aligned json on samples, character.json
+and style.json from samples images; reruns are no-ops)
 scope: TASK.md workflows 3 (run audio asr) and 4 (analyze image); depends on PLAN-1
+
+implementation deviations from plan:
+
+- the asr extra also needs `torchcodec` (torchaudio save backend)
+- demucs/qwen/align are called with path strings (`str(path)`, not `Path`)
+- torch import sites carry dual `ty`/`pyrefly` ignore markers so the package
+  type-checks without the asr extra installed
 
 decisions carried over from PLAN-1:
 

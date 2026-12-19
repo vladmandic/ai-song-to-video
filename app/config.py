@@ -1,0 +1,249 @@
+"""Config model for project, account, and season levels (docs/PLAN-1.md phase B).
+
+Three config.json files are managed here:
+
+- `project/config.json` - main config (llm endpoint, model, api key source)
+- `project/<account>/config.json` - account config
+- `project/<account>/<season>/config.json` - season config
+
+All files carry `"version": 1`; loading validates the version. Provider API
+keys are env-only: configs store the env var name, never the secret.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+CONFIG_VERSION = 1
+DEFAULT_PROJECT_ROOT = "project"
+DEFAULT_LLM_BASE_URL = "http://localhost:8080"
+DEFAULT_LLM_API_KEY = "test"
+DEFAULT_LLM_MODEL = "local-model"
+DEFAULT_PROVIDER = "pixverse"
+DEFAULT_PROVIDER_MODEL = "v7"
+DEFAULT_RESOLUTION = "1080p"
+DEFAULT_ASPECT_RATIO = "9:16"
+
+NAME_RE = re.compile(r"^[a-z0-9_-]+$")
+SEASON_RE = re.compile(r"^s(0[1-9]|[1-9][0-9])$")
+EPISODE_RE = re.compile(r"^e(0[1-9]|[1-9][0-9])$")
+
+
+class ConfigError(Exception):
+    """Raised when a config file or identifier is invalid."""
+
+
+def validate_name(name: str, kind: str = "name") -> str:
+    """Validate an account/file name against [a-z0-9_-]+ and return it."""
+    if not NAME_RE.match(name):
+        msg = f"invalid {kind} '{name}': must match {NAME_RE.pattern}"
+        raise ConfigError(msg)
+    return name
+
+
+def validate_season(season: str) -> str:
+    """Validate a season id (s01-s99) and return it."""
+    if not SEASON_RE.match(season):
+        msg = f"invalid season '{season}': expected s01-s99 (e.g. s01)"
+        raise ConfigError(msg)
+    return season
+
+
+def validate_episode(episode: str) -> str:
+    """Validate an episode id (e01-e99) and return it."""
+    if not EPISODE_RE.match(episode):
+        msg = f"invalid episode '{episode}': expected e01-e99 (e.g. e01)"
+        raise ConfigError(msg)
+    return episode
+
+
+def episode_id(index: int) -> str:
+    """Format a 1-based episode index as an eNN episode id."""
+    if not 1 <= index <= 99:
+        msg = f"episode index {index} out of range 1..99"
+        raise ConfigError(msg)
+    return f"e{index:02d}"
+
+
+def _check_version(data: dict[str, Any], path: Path) -> None:
+    version = data.get("version")
+    if version != CONFIG_VERSION:
+        msg = f"{path}: unsupported config version {version!r} (expected {CONFIG_VERSION})"
+        raise ConfigError(msg)
+
+
+def load_json(path: Path) -> dict[str, Any]:
+    """Load a JSON dict from disk, failing clearly when absent/invalid."""
+    if not path.is_file():
+        msg = f"config file not found: {path}"
+        raise ConfigError(msg)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        msg = f"invalid JSON in {path}: {exc}"
+        raise ConfigError(msg) from exc
+    if not isinstance(data, dict):
+        msg = f"{path}: expected a JSON object"
+        raise ConfigError(msg)
+    return data
+
+
+def save_json(path: Path, data: dict[str, Any]) -> None:
+    """Write a JSON dict to disk atomically-ish (parent must exist)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+@dataclass
+class LlmConfig:
+    """OpenAI-compatible LLM settings; secrets resolved from env only."""
+
+    model: str = DEFAULT_LLM_MODEL
+    base_url: str = DEFAULT_LLM_BASE_URL
+    api_key_env: str = "SOCIALS_LLM_API_KEY"
+
+    @property
+    def api_key(self) -> str:
+        return os.environ.get(self.api_key_env, DEFAULT_LLM_API_KEY)
+
+    def apply_env_overrides(self) -> LlmConfig:
+        """Env vars override file settings: SOCIALS_LLM_* (docs/PLAN-1.md)."""
+        base_url = os.environ.get("SOCIALS_LLM_BASE_URL")
+        model = os.environ.get("SOCIALS_LLM_MODEL")
+        return LlmConfig(
+            model=model or self.model,
+            base_url=base_url or self.base_url,
+            api_key_env=self.api_key_env,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @staticmethod
+    def from_dict(data: dict[str, Any]) -> LlmConfig:
+        known = {f for f in LlmConfig.__dataclass_fields__}
+        return LlmConfig(**{k: v for k, v in data.items() if k in known})
+
+
+@dataclass
+class ProjectConfig:
+    """project/config.json."""
+
+    version: int = CONFIG_VERSION
+    llm: LlmConfig = field(default_factory=LlmConfig)
+    path: Path | None = None
+
+    @property
+    def config_path(self) -> Path | None:
+        return self.path
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"version": self.version, "llm": self.llm.to_dict()}
+
+
+@dataclass
+class AccountConfig:
+    """project/<account>/config.json."""
+
+    account: str = ""
+    version: int = CONFIG_VERSION
+    path: Path | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"version": self.version, "account": self.account}
+
+
+@dataclass
+class SeasonConfig:
+    """project/<account>/<season>/config.json."""
+
+    account: str = ""
+    season: str = ""
+    version: int = CONFIG_VERSION
+    provider: str = DEFAULT_PROVIDER
+    provider_model: str = DEFAULT_PROVIDER_MODEL
+    resolution: str = DEFAULT_RESOLUTION
+    aspect_ratio: str = DEFAULT_ASPECT_RATIO
+    episode_count: int = 8
+    episode_duration: float = 15.0
+    theme: str = ""
+    song: str = ""
+    song_file: str = ""
+    path: Path | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data.pop("path", None)
+        return data
+
+
+def load_project_config(root: Path) -> ProjectConfig:
+    path = root / "config.json"
+    data = load_json(path)
+    _check_version(data, path)
+    llm = LlmConfig.from_dict(data.get("llm", {})).apply_env_overrides()
+    return ProjectConfig(version=CONFIG_VERSION, llm=llm, path=path)
+
+
+def load_account_config(root: Path, account: str) -> AccountConfig:
+    path = root / account / "config.json"
+    data = load_json(path)
+    _check_version(data, path)
+    return AccountConfig(account=account, version=CONFIG_VERSION, path=path)
+
+
+def load_season_config(root: Path, account: str, season: str) -> SeasonConfig:
+    path = root / account / season / "config.json"
+    data = load_json(path)
+    _check_version(data, path)
+    reserved = {"account", "season", "version", "path"}
+    extra = {
+        k: v
+        for k, v in data.items()
+        if k in SeasonConfig.__dataclass_fields__ and k not in reserved
+    }
+    return SeasonConfig(
+        account=account,
+        season=season,
+        version=CONFIG_VERSION,
+        path=path,
+        **extra,
+    )
+
+
+def save_config(path: Path, data: dict[str, Any]) -> None:
+    save_json(path, data)
+
+
+def season_dirs(root: Path, account: str, season: str) -> dict[str, Path]:
+    """Standard folder layout for a season (docs/TASK.md project layout)."""
+    base = root / account / season
+    return {
+        "base": base,
+        "audio": base / "audio",
+        "analysis": base / "audio" / "analysis",
+        "asr": base / "audio" / "asr",
+        "prompt": base / "prompt",
+        "image": base / "image",
+        "image_analysis": base / "image" / "analysis",
+        "video": base / "video",
+    }
+
+
+def new_episode_file(dir_: Path, episode: str, start: float, end: float) -> tuple[Path, str]:
+    """Episode output path + timecode string: e01-000123-000145.mp3 (HHMMSS)."""
+    tc = f"{timecode(start)}-{timecode(end)}"
+    return dir_ / f"{episode}-{tc}.mp3", tc
+
+
+def timecode(seconds: float) -> str:
+    """Zero-padded HHMMSS timecode string, sortable lexicographically."""
+    total = max(0, round(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    return f"{hours:02d}{minutes:02d}{secs:02d}"
