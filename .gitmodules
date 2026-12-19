@@ -1,0 +1,6 @@
+[submodule "client"]
+	path = client
+	url = https://github.com/vladmandic/ai-client-lib
+[submodule "lyrics"]
+	path = lyrics
+	url = https://github.com/Echonos-AI/Echonos-Lyrics
