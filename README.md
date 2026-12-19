@@ -15,15 +15,15 @@ web client manage the whole pipeline.
   vision support for workflow 4
 - A media provider account (pixverse is what the test project uses; other
   providers are available through the `client/` submodule)
-- For lyric extraction (`asr`): demucs + qwen3-asr extra deps (`--extra asr`)
+- For lyric extraction (`asr`): demucs + qwen3-asr (installed with `uv sync`;
+  torch is only imported when an asr step actually runs)
 - For the web client: Node.js + npm
 
 ## setup
 
 ```bash
-uv sync                       # create .venv and install dependencies
+uv sync                       # create .venv and install all dependencies
 git submodule update --init   # client/ and lyrics/ submodules
-uv sync --extra asr           # only if you want the ASR workflow
 ```
 
 ## quick start
@@ -54,7 +54,7 @@ and aligned lyrics so prompts can include lip-sync hints.
 | --- | --- |
 | `init` | create project + season layout, copy song/images |
 | `audio` | loudness/spectrogram analysis + LLM-picked episode segments |
-| `asr` | voice separation + transcription (needs `--extra asr`) |
+| `asr` | voice separation + transcription (vocals + lyrics) |
 | `image` | character "series bible" + style analysis from images |
 | `prompts` | per-episode video prompts (sha-verified, `--force` to redo) |
 | `caption` | platform-ready post captions per episode |

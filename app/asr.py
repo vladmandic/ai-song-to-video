@@ -2,7 +2,10 @@
 
 demucs separates vocals to a downsampled 16 kHz mono wav, qwen3-asr transcribes
 with the genre best-guessed in PLAN-1, optional forced alignment. Idempotent.
-Run: `python -m app.asr` or `socials asr`. Needs `uv sync --extra asr`.
+Run: `python -m app.asr` or `socials asr`. The asr stack (lyrics[asr]) is a
+required dependency; it is imported directly, never shelled out. All heavy
+imports (torch/demucs/qwen) stay inside function bodies so other workflows and
+the server never load torch unless an asr step actually runs.
 """
 
 from __future__ import annotations

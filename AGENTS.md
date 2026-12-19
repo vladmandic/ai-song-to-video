@@ -113,8 +113,9 @@ project/
   repo without a clear need, and follow their own `AGENTS.md` when you do.
 - Read submodules read-only for integration questions by default.
 - `client/` will be wired in as a uv workspace member (PLAN-1, phase A).
-- `lyrics/` has heavy torch/demucs dependencies; it is only needed for the ASR
-  workflow (PLAN-2).
+- `lyrics[asr]` is a required dependency (torch/demucs/qwen3-asr live in the
+  project venv); the ASR workflow imports it directly - do not shell out to a
+  separate lyrics venv.
 
 ## Documentation maintenance
 

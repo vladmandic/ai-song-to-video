@@ -1,0 +1,211 @@
+# Plan UI - full ui pipeline management
+
+status: planned
+scope: extends TASK.md workflows 8 + 9 (api server, client interface) into a
+full pipeline-management UI: eslint enforcement, light/dark theming, file
+uploads, global + season settings management, per-step artifact viewing,
+editable prompts/captions, one-click pipeline runs, and delete actions.
+depends on PLAN-5 (done) - builds directly on app/server.py + app/api_models.py
+and web/ (Vite + Preact + TS + @preact/signals, neumorphism CSS)
+
+decisions confirmed by owner 2026-12-19:
+
+- **file inputs: upload AND filesystem paths.** init form gains a multipart
+  upload endpoint; pasting a server-side path stays possible as an alternative
+- **global settings: LLM endpoint + per-season config editing.** both edit the
+  JSON files in place (`project/config.json`, season `config.json`), with env
+  overrides still winning at read time
+- **editable artifacts: prompts and captions only.** episode mp3 segments and
+  analysis JSON stay read-only for now
+- **delete actions are a core phase**, not deferred
+- **theme: system default** (`prefers-color-scheme`) with a manual override
+  persisted in localStorage
+- **asr: importable, not shelled out.** `lyrics[asr]` (demucs/qwen3-asr/torch)
+  moved from the `asr` extra to required dependencies in pyproject.toml; the
+  project venv imports `src.split`/`src.lyrics`/`src.align` directly, so the
+  server runs asr in-process like every other workflow. torch stays lazily
+  imported inside asr function bodies - verified not loaded for any other
+  workflow or by `socials serve`
+- **all suggested extras incorporated** into this plan (phase 7 below), and the
+  pipeline runner stays client-side on top of existing single runs
+
+existing facts this plan builds on (already implemented, do not redo):
+
+- `/api/v1` REST server with run registry + runs.json mirror, bearer auth,
+  `GET /projects`, `GET /projects/{account}/seasons`, `POST .../init`,
+  `GET .../status`, `POST/GET .../runs`, `GET /runs/{id}`, prompt/caption/
+  request text endpoints, video delivery endpoint, `GET /health`
+- web client with projects list (season buttons), season view tabs
+  (workspace/episodes/videos/runs), workflow triggers with run polling,
+  prompt + caption + captured provider-request viewers, video playback
+  (blob fetch so bearer auth works), run history table, api key field in the
+  top bar
+- LLM request/response capture files (`llm-request-*`/`llm-response-*`) and
+  wire-request captures (`<season>-<ep>.request.json`) already written by the
+  workflow modules
+
+open questions resolved 2026-12-19:
+
+- **ASR availability**: RESOLVED - `lyrics[asr]` is now a required dependency;
+  `socials asr` and the server's asr step run in-process from the project venv
+- **init multipart size limits**: 200MB cap, stream-to-disk instead of
+  buffering the whole upload in memory (as proposed)
+
+## phase 0 - code style tooling (eslint)
+
+- add to `web/package.json` (devDependencies): `eslint`, `typescript-eslint`,
+  `eslint-plugin-preact` (or `@preact/eslint-plugin` for hooks rules),
+  `eslint-plugin-react-hooks` (Preact-compatible rules)
+- add `web/eslint.config.js` (flat config): recommended TS rules + hooks
+  rules-of-hooks + preact/jsx-runtime + no-console warning; keep the project's
+  style (double quotes, semicolons)
+- `npm run lint` script; add `npm run lint` to the AGENTS.md web check line
+- run and fix whatever it finds as part of phase 0 (expect: unhandled promise
+  voids, missing deps in hooks)
+
+## phase 1 - light/dark theme support
+
+- refactor `web/src/style.css` to define all neumorphism tokens as CSS custom
+  properties under `:root` (light) and `html.dark` (dark); no component-level
+  color literals left
+- default follows `prefers-color-scheme`; `matchMedia` listener for live
+  system changes when no override is set
+- manual override: topbar toggle (light/dark/system tri-state, or a simple
+  toggle + "use system" reset); stored in localStorage under a new key
+  (`socials_theme`); applied before first paint via a small inline script in
+  `web/index.html` to avoid a flash of the wrong theme
+- vitest + eslint keep passing; verify both themes in a browser
+
+## phase 2 - uploads + season config editing (backend, then UI)
+
+backend (app/server.py + app/api_models.py):
+
+- multipart upload endpoints under auth:
+  - `POST /projects/{account}/seasons/{season}/upload` accepting one of
+    `audio` / `image` / `style_image` file fields; stores into the season dirs
+    (`audio/<account>-<season>-song.<ext>`, `image/char-*`, `image/style-*`
+    following the init.py naming convention); returns the stored relative path
+- `GET /projects/{account}/seasons/{season}/config` -> season config fields
+  (provider, provider_model, resolution, aspect_ratio, episode_count,
+  episode_duration, theme, song info)
+- `PUT` same path -> validate with pydantic + `config._validate_season_fields`
+  semantics, write season `config.json` atomically via `config.save_json`
+- `GET /settings` + `PUT /settings` -> project LLM config (model, base_url);
+  writes `project/config.json` llm section only; env overrides still win at
+  read time (documented in the UI)
+
+web UI:
+
+- init form: for audio/image/style_image, a file input (upload) OR a text
+  input (server path); upload happens first, then init is called with the
+  returned server paths; show upload progress state and errors (size limit)
+- season config editor panel in the season view (workspace tab or a new
+  "config" tab): editable episode_count, episode_duration, provider/model,
+  resolution, aspect ratio, theme; save button with server validation errors
+  surfaced inline; mark prompts as stale when prompt-affecting fields change
+  (episode count/duration/theme) - informational only
+- settings page (new top-level view): LLM model + base URL fields; test
+  connection button that reuses `GET /health`
+
+## phase 3 - editable prompts + captions
+
+backend:
+
+- `PUT /projects/{account}/seasons/{season}/prompts/{episode}` - overwrite
+  `<season>-<episode>.txt`; reject traversal via `_safe_child`; 404 when the
+  prompt file does not exist (regenerate instead of create)
+- `PUT .../captions/{episode}` - same for `<season>-<episode>.caption.txt`
+
+web UI:
+
+- episodes tab: prompt/caption panels gain an edit mode (textarea) with
+  save/reset; dirty-state indicator; after save, re-run the video step hint
+  for that episode (the sha changes, so a normal `video` run regenerates it -
+  this already works and needs no extra logic)
+
+## phase 4 - artifact viewers per pipeline step
+
+- **audio step**: new "audio" tab in the season view - spectrogram image,
+  loudness summary (from `analysis/loudnorm.json`), episodes list with
+  timecodes, ebur128 summary; all read-only
+  (needs `GET .../artifacts?name=...` style static files under audio/, or
+  extend the status model with analysis fields)
+- **asr step**: lyrics JSON viewer (qwen output) + aligned lyrics view;
+  vocals presence indicator (file exists/missing)
+- **image step**: character/style image thumbnails (static file serving for
+  `image/`), character + style analysis JSON viewers
+- **llm audit trail**: per-workflow listing + content viewer for
+  `llm-request-*`/`llm-response-*` capture dirs (analysis, image_analysis,
+  prompt); reuse the existing request-json viewer pattern
+- **video step**: existing videos tab stays; add per-episode manifest detail
+  (already partially there) plus provider request viewer (exists for
+  generated episodes)
+- backend needs: a guarded static-artifacts endpoint (`_safe_child`-based) so
+  the web client can fetch images/JSON from arbitrary season subdirectories
+  without exposing the whole project root
+
+## phase 5 - full pipeline orchestration
+
+web UI:
+
+- "pipeline" view/run mode: run the chain `audio -> image -> prompts ->
+  caption -> video` (asr optional, on by default in the UI) for one
+  season, sequentially, reusing the existing single-workflow run mechanism
+  (one RunStatus per step, driven by the client) rather than a new backend
+  runner - keeps the server stateless and resumable (a failed step stops the
+  chain; restart resumes at the first incomplete step)
+- per-step status derived from season status (analysis_exists,
+  image_analysis, prompts_exist, captions_exist, manifest states) with a
+  visual pipeline diagram showing completed/current/blocked steps
+- gate: prompts step review before video - the UI encourages opening the
+  episodes tab to edit prompts before launching the video step
+
+## phase 6 - delete actions
+
+backend:
+
+- `DELETE /projects/{account}` - removes the account dir (confirm via
+  required query param `confirm=<account>` or JSON body flag)
+- `DELETE /projects/{account}/seasons/{season}` - same pattern; refuse while
+  a run is in flight for that season (reuse `in_flight` set)
+
+web UI:
+
+- delete buttons with typed-confirmation dialogs on the projects list and
+  season view; refresh after delete
+
+## phase 7 - polish and observability (suggested extras, confirmed)
+
+- **per-run log capture**: the server captures each workflow run's log output
+  (rich/console handler attached per run, buffered in the RunRegistry and
+  tail-saved to `<root>/runs/<run-id>.log`); run history rows open a detail
+  modal showing progress + log tail; logs also make the async `to_thread`
+  runs debuggable
+- **SSE run updates instead of polling**: `GET /runs/{id}/events` (text/event-
+  stream) pushes run state changes; the web client subscribes per active run
+  and falls back to polling when the stream drops; keeps the server stateless
+  (events derive from registry updates)
+- **multi-account dashboard**: projects view gains an aggregate summary -
+  per-account counts of seasons, episodes completed, failed entries, and
+  pending videos (computed server-side in one `GET /dashboard` endpoint from
+  manifests/runs, no per-season status calls)
+- **season duplication**: `POST /projects/{account}/seasons/{season}/copy`
+  with `target` - copies config + selected artifact categories (images,
+  prompts; audio/video optional flags) without re-running the LLM
+- **prompt/caption export bundle**: `GET .../export` returns a zip of the
+  season's prompt/caption (optionally manifest + analysis) for review off-line
+
+## checks and acceptance
+
+- after every phase: `uv run ruff check`, `ruff format --check`,
+  `pytest -q`, `ty check`, `pyrefly check`; from `web/`: `npm run lint`
+  (new), `npm test`, `npm run build`
+- new tests: upload endpoints (tmp_path, small bytes), config GET/PUT
+  validation, prompt/caption PUT (traversal + 404 + overwrite), settings
+  PUT, delete endpoints (in-flight 409, confirm param), web tests for the
+  api.ts additions and theme store
+- AGENTS.md and docs/README.md updated in the final phase (new views, lint
+  command, endpoints)
+
+phase order for implementation: 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 (7 last;
+each phase shippable on its own)

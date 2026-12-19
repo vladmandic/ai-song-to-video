@@ -18,7 +18,7 @@ usage: socials <command> [options]
 commands:
   init           initialize a season project (workflow 1)
   audio          analyze season audio (workflow 2)
-  asr            extract vocals + lyrics (workflow 3, needs: uv sync --extra asr)
+  asr            extract vocals + lyrics (workflow 3)
   image          analyze character/style images (workflow 4, needs LLM vision)
   prompts        generate per-episode video prompts (workflow 5)
   caption        generate per-episode post captions (workflow 6)

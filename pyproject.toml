@@ -11,13 +11,10 @@ dependencies = [
     "rich>=15.0.0",
     "openai>=2.0.0",
     "echonos-universalclient",
-    "lyrics",
+    "lyrics[asr]",
     "fastapi>=0.168.3",
     "uvicorn>=0.58.0",
 ]
-
-[project.optional-dependencies]
-asr = ["lyrics[asr]"]
 
 [project.scripts]
 socials = "app.cli:main"

@@ -9,6 +9,7 @@ project documentation. kept up to date with every change.
 - [PLAN-3.md](PLAN-3.md) - implementation plan for workflow 5 (generate prompts)
 - [PLAN-4.md](PLAN-4.md) - implementation plan for workflows 6 (generate caption) and 7 (generate video)
 - [PLAN-5.md](PLAN-5.md) - implementation plan for workflows 8 (create api server) and 9 (create client interface)
+- [PLAN-UI.md](PLAN-UI.md) - implementation plan for workflows 10-12 (eslint, theme switch, full ui pipeline management)
 
 conventions:
 

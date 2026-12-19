@@ -142,3 +142,34 @@ design and develop a web client that can be used end-to-end!
 spend time and make it look modern and user-friendly.
 note that i like neumorphism design style for the web client.
 use vite with typescript for the web client setup and development.
+
+### 10. ui code quality
+
+- add eslint to the web client to enforce consistent code style and catch
+  potential issues (hooks rules, unhandled promises) early
+- `npm run lint` runs as part of the standard web checks
+
+### 11. ui theme support
+
+- light/dark theme switch in the ui
+- default follows the system preference (prefers-color-scheme)
+- manual choice is persisted per browser (localStorage)
+
+### 12. ui pipeline management
+
+everything below is managed from the web ui, end-to-end, for any account/season:
+
+- file inputs: upload song/images through the ui, or paste a server-side path
+- global settings management: edit the llm endpoint info (model, base url) and
+  per-season config (provider/model, resolution, aspect ratio, episode count
+  and duration, theme) from the ui; settings view for project-level config
+- run the entire pipeline: create season, analyze audio, extract vocals and
+  lyrics (asr), analyze/generate images insights, create prompts, generate
+  captions, produce videos - as one orchestrated chain and as individual steps
+- view results of every pipeline step: analysis artifacts (spectrogram,
+  loudness, episode timecodes), asr output, image analysis, prompts, captions,
+  video manifest, and the llm/provider request-response audit trails
+- edit step results where applicable: prompts and captions are editable in the
+  ui (video regeneration then picks up the edited prompts normally)
+- delete accounts and seasons from the ui (with confirmation; blocked while a
+  run is in flight)

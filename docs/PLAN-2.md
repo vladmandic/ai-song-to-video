@@ -70,6 +70,9 @@ additional decisions:
    go in `[project.optional-dependencies] asr` so a plain `uv sync` does not
    pull torch into every environment; install with
    `uv sync --extra asr` when running the asr workflow
+   > superseded: `lyrics[asr]` is now a required dependency (owner decision
+   > 2026-12-19, see PLAN-UI.md); torch is imported lazily inside asr function
+   > bodies, so other workflows and the server never load it
 3. verify `import` of demucs/lyrics/align classes from the app venv only after
    installing the asr extra
 4. add pytest unit tests under `tests/` for whatever pure logic `app/asr.py`
