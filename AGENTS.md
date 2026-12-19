@@ -61,6 +61,8 @@ Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format ap
 - Logging: always use `from app.logger import log` (or `app.logger.init()` once at
   entrypoints). **No `print`, no `assert`** for runtime behavior or validation -
   raise exceptions or log errors instead.
+- Tests: all tests live under `tests/` and run with pytest; pure logic gets
+  unit tests, provider/ffmpeg/network work stays in manual or integration runs.
 - Type everything (ty and pyrefly must pass). Prefer dataclasses + explicit
   validation at JSON boundaries over untyped dicts.
 - Line length 100; ruff rule set: E, W, F, I, B, UP, SIM, RUF (see `pyproject.toml`).

@@ -1,6 +1,6 @@
 # Plan 1 - project init and audio analysis
 
-status: planned
+status: in-progress
 scope: TASK.md workflows 1 (initialize project) and 2 (analyze audio)
 
 decisions (confirmed by owner):
@@ -12,7 +12,71 @@ decisions (confirmed by owner):
 - LLM settings live in project config.json; env vars override:
   `SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY`, `SOCIALS_LLM_MODEL`
 - default LLM endpoint `http://localhost:8080` (openai compatible)
-- default video provider/model: kie.ai muse-video-2 (used in later plans)
+- default video provider/model: **PixVerse V7** (used in workflow 6, PLAN-4;
+  client docs/pixverse.md + test/test-pixverse-video.py verify the integration:
+  `model="v7"`, reference-to-video via fusion endpoint with `image_references`
+  of `{type: subject, ref_name, img_id|image_url}`, max 10 refs; pricing
+  ~$0.142/s at 1080p). kie.ai muse-video-2 superseded as default.
+- episode shape: ~15s target, single model call producing one video; the
+  episode prompt describes 3-5 sequences internally (no clip concat step)
+- character consistency: character image is passed to the video model as a
+  reference image (type `subject`) along with a short description in the prompt
+- account config covers multiple platforms; no per-platform splitting in PLAN-1
+- prompts are reviewable artifacts: workflow 6 never regenerates prompts
+  without `--force`
+- cost tracking: per-season `video/manifest.json` (job id, model, credits,
+  timestamp, status per clip) written by the video workflow (PLAN-4)
+- failure isolation: video generation records per-episode status and resumes
+  only failed units from the manifest (PLAN-4)
+- tests: all tests live under `tests/` and run with pytest (dev dependency);
+  each workflow's pure functions (validation, JSON parsing, timecode math)
+  get unit tests; ffmpeg/LLM/network touches stay in integration or manual
+  verification
+- minimal submodule edits are acceptable for packaging metadata (client and
+  lyrics)
+- naming: account and season names are regex-validated `[a-z0-9_-]+` (lowercase
+  alphanumeric + `_`/`-`); violators fail with a clear error at init
+- source audio is renamed to `<account>-<season>-song.<ext>` when copied into
+  `audio/`; the original song name is recorded in the season config
+- provider API keys are env-only: config.json stores references (e.g.
+  `PIXVERSE_API_KEY`), never the secret value itself
+- no --dry-run mode for analyze; --preview (video) and manual runs suffice
+- LLM access uses the official `openai` python package pointed at the custom base URL
+- timecode validation: ask LLM for N segments; on invalid JSON, duplicates, or
+  out-of-range values retry up to 3 times, then fail with a clear log error
+  (no uniform-split fallback)
+- configured per-episode duration is a target (approximate, +/- tolerance),
+  not a hard cap
+- extracted episode files: `audio/<episode>-<from>-<to>.mp3` with
+  `<episode>` = `e01`-`e99` and `<from>`/`<to>` = zero-padded HHMMSS timestamps
+  (sortable lexicographically), e.g. `e01-000123-000145.mp3`
+- `init` pings the LLM endpoint and warns (non-fatal) if unreachable
+- season selection is explicit: `init` requires `--season sNN`; no auto-pick
+- all config.json files carry a `"version": 1` field; loading validates the
+  version and fails with a clear error on unknown versions
+- `init` and `analyze` check for `ffmpeg` on PATH up front and fail with a
+  clear error when missing
+- analysis artifacts go in `audio/analysis/` (spec_full.png, loudnorm.json,
+  ebur128.txt, insights.json, episodes.json); extracted episode mp3s stay
+  directly in `audio/`
+- `episodes.json` is a contract for later workflows; each entry holds:
+  episode id, start/end seconds (float), output filename, original timecode
+  string. Prompt workflow (PLAN-3) splits each episode's [start, end] into
+  3-5 internal sequence timecodes; video workflow (PLAN-4) consumes the
+  episode entry as one single generation call
+- stream-copy (`-c copy`) cuts drift from codeframe boundaries: after
+  extraction, `ffprobe` each output and log a warning when the actual length
+  deviates > 2s from requested (warn, do not fail)
+- idempotent reruns: analyze reuses `insights.json` when newer than the source
+  audio and skips re-extracting episode mp3s already listed in `episodes.json`;
+  `--force` redoes everything. `init` errors when the season already exists
+  unless `--force`
+- client submodule: accepted one-time exception edit of `client/pyproject.toml`
+  for packaging metadata only (`[build-system]`, uv build backend,
+  `module-name = "cli"`, real `[project.dependencies]`) so it works as a uv
+  workspace member; no logic changes
+
+open question: none
 
 ## steps
 

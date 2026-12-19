@@ -17,9 +17,13 @@ example structure:
 - all code should be in app/
 - all requirements are managed by uv
 - all checks are done with ruff, ty, pyrefly
+- all tests should be placed under tests/ and use pytest for execution
 - use openai compatible llm for analysis and prompt generation: default is <http://localhost:8080>
 - season is in format `s01-s99` and episode is in format `e01-e99`
-- default provider and model: <https://kie.ai/muse-video-2>
+- default provider and model: pixverse v7 (reference-to-video; character image
+  passed as subject reference image + short description in the prompt)
+- an episode is ~15s and is generated with a single model call; its prompt
+  describes 3-5 internal sequences
 - always use app/logger.py for logging, do not use asserts or prints
 - submodule client/ should be used for interacting with external providers to generate media content such as images, videos, and audio.
 - submodule lyrics/ should be used for extracting lyrics from audio files.
@@ -89,11 +93,20 @@ notes:
 - ensure prompts are specific enough to guide the video model effectively
 - maintain consistency in visual style across episodes
 - character does not have to appear in each sequence
+- you can (but dont have to) use lyrics for a) lip-sync guidance, b) visual storytelling cues, or c) enhancing the narrative of the music video
 
 ### 6. generate video
 
 using client submodule
 
-use video model to generate video for each episode:
-- input: prompt file for the episode, character image for the season
+use video model to generate video for each episode (single model call per episode):
+- input: prompt file for the episode, character image for the season passed as
+  reference image (type subject) together with a short character description
 - output: video file saved in project/<account>/<season>/video/<season>-<episode>-<account>-<song>.mp4
+- track per-episode generation status in video/manifest.json (job id, model,
+  credits, timestamp, status) and only retry failed episodes on rerun
+- a --preview option generates one episode at low resolution to validate the pipeline cheaply
+
+### 7. generate caption
+
+use llm to generate suggest short post text (for example instagram post with caption and hashtags)
