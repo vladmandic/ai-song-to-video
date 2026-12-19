@@ -9,10 +9,23 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "rich>=15.0.0",
+    "openai>=2.0.0",
+    "echonos-universalclient",
+    "lyrics",
 ]
 
+[project.optional-dependencies]
+asr = ["lyrics[asr]"]
+
 [project.scripts]
-socials = "app:main"
+socials = "app.cli:main"
+
+[tool.uv.workspace]
+members = ["client", "lyrics"]
+
+[tool.uv.sources]
+echonos-universalclient = { workspace = true }
+lyrics = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.13.5,<0.14.0"]
