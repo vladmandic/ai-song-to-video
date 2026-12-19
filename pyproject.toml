@@ -7,14 +7,20 @@ authors = [
     { name = "Vladimir Mandic", email = "mandic00@live.com" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "rich>=15.0.0",
+]
 
 [project.scripts]
-socials = "socials:main"
+socials = "app:main"
 
 [build-system]
 requires = ["uv_build>=0.13.5,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "app"
+module-root = "."
 
 [dependency-groups]
 dev = [
@@ -25,8 +31,9 @@ dev = [
 
 [tool.ruff]
 line-length = 100
-src = ["src"]
+src = ["app"]
 target-version = "py313"
+extend-exclude = ["client", "lyrics", "samples"]
 
 [tool.ruff.lint]
 select = [
@@ -40,6 +47,9 @@ select = [
     "RUF", # ruff-specific rules
 ]
 
+[tool.ty.src]
+include = ["app"]
+
 [tool.pyrefly]
-project-includes = ["src"]
+project-includes = ["app"]
 project-excludes = ["**/__pycache__", ".venv"]

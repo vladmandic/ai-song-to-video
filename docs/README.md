@@ -1,0 +1,13 @@
+# docs
+
+project documentation. kept up to date with every change.
+
+- [../AGENTS.md](../AGENTS.md) - agent/human guide: environment, commands, coding rules, layout
+- [TASK.md](TASK.md) - feature specification: episodic music video generator workflows
+- [PLAN-1.md](PLAN-1.md) - implementation plan for workflow 1 (initialize project) and 2 (analyze audio)
+
+conventions:
+
+- each implementation phase gets its own `PLAN-<n>.md` here and is updated as work progresses (status field at top)
+- `TASK.md` changes are reflected in the matching `PLAN-<n>.md` scope
+- when implementation lands, the affected plan status is updated to `done` with a short summary

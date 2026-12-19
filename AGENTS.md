@@ -1,0 +1,105 @@
+# Agents Instructions
+
+Guide for AI agents (and humans) working in this repository. Read this before making changes.
+
+## Repository overview
+
+`socials` is an episodic music video generator: it turns songs into short episodic
+music video clips for multiple social accounts. The spec lives in
+[docs/TASK.md](docs/TASK.md); implementation plans live in `docs/PLAN-<n>.md`
+(index: [docs/README.md](docs/README.md)).
+
+Structure:
+
+- `app/` - all application code (single `app` package built with uv_build, `module-root = "."`).
+  - `app/logger.py` - the only logging module. Use its `log` object everywhere.
+  - `app/__init__.py` - package root; `main()` is the `socials` script entrypoint (orchestrator planned).
+- `client/` - git submodule: unified media-generation client (providers: kie, fal, luma, pixverse, byteplus, vidlab, higgsfield, runware, seeapi). Package name is `cli`. Has its own `AGENTS.md`, `pyproject.toml`, and `venv/` conventions.
+- `lyrics/` - git submodule: voice separation (demucs) and lyrics extraction (qwen3-asr, gemini). Has its own `AGENTS.md` and venv conventions.
+- `samples/` - example audio and character/background images for testing.
+- `docs/` - TASK.md, PLAN-<n>.md files, docs index.
+
+## Environment
+
+- Python >= 3.13, managed exclusively by **uv**. The venv is `.venv`.
+- Never create the venv with `python -m venv`; use `uv venv`.
+- Dependencies are declared in `pyproject.toml` and managed with `uv add` / `uv remove` / `uv sync`.
+- There is no `src/` directory. All app code lives in `app/`.
+- ffmpeg must be available on PATH for audio analysis workflows.
+
+## Commands
+
+Always run from the repository root:
+
+```bash
+uv sync                       # sync environment from lockfile
+uv add <pkg>                  # add runtime dependency
+uv add --dev <pkg>            # add dev dependency (ruff, ty, pyrefly already present)
+uv run <cmd>                  # run any command inside the project environment
+source .venv/bin/activate     # manual activation, if needed
+```
+
+### Checks
+
+All checks are scoped to `app/` only; `client/` and `lyrics/` manage their own
+linting and are excluded via `extend-exclude`, `[tool.ty.src]`, and
+`project-includes`. Run all of them after every change:
+
+```bash
+uv run ruff check
+uv run ruff format --check app
+uv run ty check
+uv run pyrefly check
+```
+
+Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format app`.
+
+## Coding rules
+
+- All code goes in the `app` package; keep modules small and independently
+  executable as workflow steps (`python -m app.<name>`) plus orchestrator subcommands.
+- Logging: always use `from app.logger import log` (or `app.logger.init()` once at
+  entrypoints). **No `print`, no `assert`** for runtime behavior or validation -
+  raise exceptions or log errors instead.
+- Type everything (ty and pyrefly must pass). Prefer dataclasses + explicit
+  validation at JSON boundaries over untyped dicts.
+- Line length 100; ruff rule set: E, W, F, I, B, UP, SIM, RUF (see `pyproject.toml`).
+- Season ids are `s01`-`s99`; episode ids are `e01`-`e99`; output video naming is
+  `<season>-<episode>-<account>-<song>.mp4`.
+- LLM access: OpenAI-compatible API, default base URL `http://localhost:8080`.
+  Settings resolve from project `config.json` first, then env overrides
+  (`SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY`, `SOCIALS_LLM_MODEL`).
+- Default video provider/model: kie.ai `muse-video-2` (use the `client` submodule).
+
+## Project data layout
+
+Generated projects live under a `--project-root` (default `./project`, gitignored):
+
+```
+project/
+  config.json                    # main config (LLM info)
+  <account>/
+    config.json                  # account config
+    <season>/                    # s01..s99
+      config.json                # season config (model, episodes, theme hint)
+      audio/                     # source audio, analysis, episode segments
+      prompt/                    # per-episode prompt files
+      image/                     # character + style images
+      video/                     # final media <season>-<episode>-<account>-<song>.mp4
+```
+
+## Working with submodules
+
+- Treat `client/` and `lyrics/` as separate projects; do not edit them from this
+  repo without a clear need, and follow their own `AGENTS.md` when you do.
+- Read submodules read-only for integration questions by default.
+- `client/` will be wired in as a uv workspace member (PLAN-1, phase A).
+- `lyrics/` has heavy torch/demucs dependencies; it is only needed for the ASR
+  workflow (PLAN-2).
+
+## Documentation maintenance
+
+- Update `docs/PLAN-<n>.md` as work progresses: adjust the `status:` field
+  (`planned`, `in-progress`, `done`) and record deviations from the plan.
+- When a plan completes, set `status: done` and add a one-line summary.
+- Keep `docs/README.md` index and `AGENTS.md` in sync with structural changes.

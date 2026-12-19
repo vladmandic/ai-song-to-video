@@ -20,7 +20,7 @@ example structure:
 - use openai compatible llm for analysis and prompt generation: default is <http://localhost:8080>
 - season is in format `s01-s99` and episode is in format `e01-e99`
 - default provider and model: <https://kie.ai/muse-video-2>
-- always use src/logger.py for logging, do not use asserts or prints
+- always use app/logger.py for logging, do not use asserts or prints
 - submodule client/ should be used for interacting with external providers to generate media content such as images, videos, and audio.
 - submodule lyrics/ should be used for extracting lyrics from audio files.
 - folder samples/ contains example audio and account image files
@@ -71,11 +71,11 @@ demucs audio to get clear vocals
 extract vocals using qwen3-asr using best guess genre from the previous step
 > python -m cli.lyrics --genre pop --output samples/pop-qwen.json samples/pop-vocals.mp3  
 
-### 3. analyze image
+### 4. analyze image
 
 feed character image into llm for style and character analysis
 
-### 4. generate prompts
+### 5. generate prompts
 
 use llm to generate prompts for each episode of the season:
 - input: audio analysis results, image analysis results (char and optional style), optional season theme or plot hint, episode number
@@ -90,7 +90,7 @@ notes:
 - maintain consistency in visual style across episodes
 - character does not have to appear in each sequence
 
-### 5. generate video
+### 6. generate video
 
 using client submodule
 
