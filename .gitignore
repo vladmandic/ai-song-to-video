@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+
+# Tool caches
+.ruff_cache/
+.ty_cache/
+.pyrefly_cache/
+
+# Media
+project/*
+samples/*

@@ -1,0 +1,99 @@
+# episodic music video generator
+
+goal is to create all-in-one solution that creates short episodic music video clips for multiple social accounts and songs.
+everything here is an idea and i'm open to better alternatives and suggestions. lets iterate on it until we find the best approach.
+
+example structure:
+- project/config.json: contains main configuration
+- project/<account>/config.json: 
+- project/<account>/<season>/config.json: contains season-specific configuration
+- project/<account>/<season>/audio/: contains audio file and audio analysis
+- project/<account>/<season>/prompt/: contains prompt files for generating content for the specific season
+- project/<account>/<season>/image/: contains all image assets for the specific season
+- project/<account>/<season>/video/: contains all output media for the specific account in a format <season>-<episode>-<account>-<song>.mp4
+
+### notes
+
+- all code should be in app/
+- all requirements are managed by uv
+- all checks are done with ruff, ty, pyrefly
+- use openai compatible llm for analysis and prompt generation: default is <http://localhost:8080>
+- season is in format `s01-s99` and episode is in format `e01-e99`
+- default provider and model: <https://kie.ai/muse-video-2>
+- always use src/logger.py for logging, do not use asserts or prints
+- submodule client/ should be used for interacting with external providers to generate media content such as images, videos, and audio.
+- submodule lyrics/ should be used for extracting lyrics from audio files.
+- folder samples/ contains example audio and account image files
+
+## workflows
+
+each workflow item should be a separate module that can be executed independently and reused across different projects and seasons
+
+### 1. initialize project
+
+- provide main llm endpoint info
+- provide account name and create project/<account>/config.json with main configuration
+- create initial season folder structure under project/<account>/<season>/ with config.json, audio/, prompt/, image/, and video/ directories
+- pick a season
+- provide initial audio file (saves to project/<account>/<season>/audio/)
+- provide initial character image file (saves to project/<account>/<season>/image/)
+- provide optional style image file (saves to project/<account>/<season>/image/)
+- provide desired number of episodes for the season and duration of each episode
+- choose a video model info and save it in project/<account>/<season>/config.json  
+  provider, model name, resolution, aspect ratio, etc.
+- provide hint for the season's theme or plot
+
+### 2. analyze audio
+
+run ffmpeg to generate full-track spectrogram
+> ffmpeg -y -i song.mp3 -lavfi "showspectrumpic=s=1536x512:mode=combined:color=magma:scale=log:legend=1" spec_full.png
+
+run ffmpeg to generate loudness / dynamics telemetry
+> ffmpeg -hide_banner -nostats -i song.mp3 -af loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json -f null -
+
+run ffmpeg to generate stereo / energy checks
+
+> ffmpeg -hide_banner -nostats -i song.mp3 -af "ebur128=peak=true,ametadata=print:key=lavfi.r128.M:file=-" -f null -
+
+feed audio analysis results into llm for further insights: what's the genre, mood, tempo, key, energy, and any notable sections or transitions?
+
+based on the audio analysis results, create from-to timecodes that are recommended for each episode (note the earlier selected desired episode duration and number of episodes per season)
+use ffmpeg to extract the recommended segments for each episode based on the timecodes
+> ffmpeg -y -i song.mp3 -ss <start_time> -to <end_time> -c copy episode_<episode_number>.mp3
+
+### 3. run audio asr
+
+using lyrics submodule
+
+demucs audio to get clear vocals
+> python -m cli.split --compile --save --format mp3 samples/pop.mp3  
+
+extract vocals using qwen3-asr using best guess genre from the previous step
+> python -m cli.lyrics --genre pop --output samples/pop-qwen.json samples/pop-vocals.mp3  
+
+### 3. analyze image
+
+feed character image into llm for style and character analysis
+
+### 4. generate prompts
+
+use llm to generate prompts for each episode of the season:
+- input: audio analysis results, image analysis results (char and optional style), optional season theme or plot hint, episode number
+- output: prompt file for the episode saved in project/<account>/<season>/prompt/<season>-<episode>.txt
+
+notes:
+- each episode should have a unique and engaging visual narrative
+- each episode should be split into multiple sequences with timecodes based on the audio analysis
+- be creative and dynamic, this is short music video!
+- consider visual storytelling that complements the audio and character style
+- ensure prompts are specific enough to guide the video model effectively
+- maintain consistency in visual style across episodes
+- character does not have to appear in each sequence
+
+### 5. generate video
+
+using client submodule
+
+use video model to generate video for each episode:
+- input: prompt file for the episode, character image for the season
+- output: video file saved in project/<account>/<season>/video/<season>-<episode>-<account>-<song>.mp4
