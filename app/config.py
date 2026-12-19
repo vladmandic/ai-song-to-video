@@ -222,9 +222,13 @@ def load_season_config(root: Path, account: str, season: str) -> SeasonConfig:
 def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
     """Fail early on wrong-typed known fields instead of cryptic late errors."""
     for field_name in ("episode_count", "episode_duration"):
-        if field_name in extra and not isinstance(extra[field_name], (int, float)):
+        value = extra.get(field_name)
+        if isinstance(value, bool):
+            msg = f"{path}: '{field_name}' must be a number, got bool"
+            raise ConfigError(msg)
+        if field_name in extra and not isinstance(value, (int, float)):
             expected = "int" if field_name == "episode_count" else "number"
-            found = type(extra[field_name]).__name__
+            found = type(value).__name__
             msg = f"{path}: '{field_name}' must be {expected}, got {found}"
             raise ConfigError(msg)
     for name in ("provider", "provider_model", "resolution", "aspect_ratio", "theme"):

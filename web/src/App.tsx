@@ -45,12 +45,12 @@ export function App() {
   return (
     <div class="app">
       <header class="topbar">
-        <h1 style={{ cursor: "pointer" }} onClick={openProjects} title="back to projects">
+        <h1 role="button" tabIndex={0} style={{ cursor: "pointer" }} onClick={openProjects} title="back to projects">
           socials
         </h1>
         {crumbs.value ? (
-          <span class="crumbs" onClick={openProjects}>
-            {crumbs.value} ✕
+          <span class="crumbs" role="button" tabIndex={0} onClick={openProjects} title="back to projects">
+            {crumbs.value} <span aria-hidden="true">✕</span>
           </span>
         ) : null}
         <span style={{ flex: 1 }} />
@@ -61,7 +61,10 @@ export function App() {
               saveToken(new FormData(e.currentTarget as HTMLFormElement).get("token") as string ?? "");
             }}
           >
-            <input name="token" type="password" placeholder="api key" defaultValue={token} autoFocus />{" "}
+            <label style={{ marginRight: "4px" }}>
+              api key{" "}
+              <input name="token" type="password" placeholder="api key" defaultValue={token} autoFocus />
+            </label>
             <button type="submit">set</button>
           </form>
         ) : (

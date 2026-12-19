@@ -90,6 +90,9 @@ def chat(
     except Exception as exc:  # openai API/connection errors -> retryable LlmError
         msg = f"LLM request failed: {exc}"
         raise LlmError(msg) from exc
+    if not response.choices:
+        msg = "LLM returned no choices"
+        raise LlmError(msg)
     text = response.choices[0].message.content
     if capture is not None:
         write_response_capture(capture, llm, text)
@@ -183,6 +186,7 @@ def chat_json(
 ) -> Any:
     """Chat and parse JSON; validate, retrying up to MAX_RETRIES then failing loudly."""
     last_error = ""
+    transport_failures = 0
     full_prompt = prompt
     for attempt in range(1, MAX_RETRIES + 1):
         log.debug("llm json: attempt %d/%d", attempt, MAX_RETRIES)
@@ -190,15 +194,32 @@ def chat_json(
             text = chat(llm, system, full_prompt, images, capture=capture)
             data = parse_json(text)
             result = validate(data) if validate is not None else data
-        except (LlmError, json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
+        except (
+            LlmError,
+            json.JSONDecodeError,
+            ValueError,
+            KeyError,
+            TypeError,
+            IndexError,
+        ) as exc:
             last_error = str(exc)
-            log.warning("llm json: attempt %d invalid (%s), retrying", attempt, last_error)
-            full_prompt = (
-                f"{prompt}\n\nPrevious answer was invalid: {last_error}. Reply again, JSON only."
+            transport = isinstance(exc, LlmError) and str(exc).startswith("LLM request failed")
+            transport_failures = transport_failures + 1 if transport else 0
+            log.warning(
+                "llm json: attempt %d %s (%s), retrying",
+                attempt,
+                "transport error" if transport else "invalid answer",
+                last_error,
             )
+            if not transport:
+                full_prompt = (
+                    f"{prompt}\n\nPrevious answer was invalid: {last_error}."
+                    " Reply again, JSON only."
+                )
             continue
         return result
-    msg = f"LLM produced invalid JSON after {MAX_RETRIES} attempts: {last_error}"
+    kind = "reached the LLM endpoint" if transport_failures else "produced valid JSON"
+    msg = f"LLM {kind} after {MAX_RETRIES} attempts: {last_error}"
     log.error(msg)
     raise LlmError(msg)
 

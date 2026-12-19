@@ -68,6 +68,31 @@ class TestRunRegistry:
         assert len(registry.list_for("acc")) == 2
         assert len(registry.list_for("acc", "s02")) == 1
 
+    def test_malformed_run_records_dropped_on_load(self, tmp_path: Path):
+        (tmp_path / "runs.json").write_text(
+            json.dumps(
+                {
+                    "runs": [
+                        {
+                            "id": "ok1",
+                            "workflow": "video",
+                            "account": "a",
+                            "season": "s01",
+                            "status": "succeeded",
+                            "started_at": "t",
+                            "finished_at": "t",
+                            "error": "",
+                        },
+                        {"id": "bad", "workflow": 42},
+                        7,
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        registry = RunRegistry(tmp_path)
+        assert list(registry.runs) == ["ok1"]
+
 
 class TestEndpoints:
     def test_health(self, client: TestClient):
@@ -83,6 +108,42 @@ class TestEndpoints:
         assert data["episodes"][0]["id"] == "e01"
         assert data["episodes"][0]["prompt_exists"] is True
         assert data["prompts_exist"] is True
+
+    def test_season_status_corrupt_json_degrades(self, project: Path, client: TestClient):
+        dirs = config.season_dirs(project, "acc", "s01")
+        (dirs["analysis"] / "episodes.json").write_text("{{ not json", encoding="utf-8")
+        dirs["video"].joinpath("manifest.json").write_text("[1, 2]", encoding="utf-8")
+        response = client.get("/api/v1/projects/acc/seasons/s01/status")
+        assert response.status_code == 200
+        assert response.json()["episodes"] == []
+
+    def test_season_status_bad_start_degrades(self, project: Path, client: TestClient):
+        dirs = config.season_dirs(project, "acc", "s01")
+        (dirs["analysis"] / "episodes.json").write_text(
+            json.dumps({"version": 1, "episodes": [{"id": "e01", "start": "x", "end": 15}]}),
+            encoding="utf-8",
+        )
+        response = client.get("/api/v1/projects/acc/seasons/s01/status")
+        assert response.status_code == 200
+        assert response.json()["episodes"][0]["start"] == 0.0
+
+    def test_auth_middleware_only_guards_api(self, project: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("SOCIALS_API_KEY", "secret")
+        client = TestClient(create_app(project))
+        assert client.get("/api/v1/health").status_code == 200  # exempt
+        assert client.get("/api/v1/projects").status_code == 401  # guarded
+        assert (
+            client.get("/api/v1/projects", headers={"authorization": "Bearer secret"}).status_code
+            == 200
+        )
+        assert client.get("/").status_code != 401  # SPA is never blocked
+
+    def test_list_seasons(self, project: Path, client: TestClient):
+        response = client.get("/api/v1/projects/acc/seasons")
+        assert response.status_code == 200
+        assert response.json() == ["s01"]
+        missing = client.get("/api/v1/projects/nope/seasons")
+        assert missing.status_code == 404
 
     def test_unknown_season_404(self, client: TestClient):
         response = client.get("/api/v1/projects/acc/seasons/s09/status")

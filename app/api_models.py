@@ -17,7 +17,7 @@ RUN_STATUSES = ("queued", "running", "succeeded", "failed", "lost")
 class InitRequest(BaseModel):
     """Workflow 1: create project + season (files referenced server-side)."""
 
-    account: str = Field(pattern=r"^[a-z0-9_-]+$")
+    account: str = Field(default="", pattern=r"^[a-z0-9_-]*$")  # path param wins
     season: str = Field(pattern=r"^s(0[1-9]|[1-9][0-9])$")
     audio: str  # path to the source song on the server's filesystem
     image: str  # path to the character image

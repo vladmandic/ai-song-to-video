@@ -263,22 +263,41 @@ def finalize(
     episodes: list[dict[str, Any]],
     no_compress: bool,
 ) -> None:
-    """7b mux the song segment, 7c compress; updates the manifest entry state."""
-    raw = dirs[RAW_DIR] / entry.file if entry.file else dirs[RAW_DIR] / video_name(cfg, episode)
-    segment_audio = find_segment(dirs["audio"], episode, episodes)
+    """7b mux the song segment, 7c compress; updates the manifest entry state.
+
+    All failures are per-episode: the manifest is saved with compressed="failed"
+    so a later run retries the mux/compress instead of aborting the season.
+    """
     name = video_name(cfg, episode)
+    raw = dirs[RAW_DIR] / entry.file if entry.file else dirs[RAW_DIR] / name
+    segment_audio = find_segment(dirs["audio"], episode, episodes)
     if segment_audio is None:
-        # still deliver the raw file into video/ so the entry has an artifact
         if raw.is_file():
+            # deliver the raw file into video/ so the entry has an artifact
             raw.replace(dirs["video"] / name)
             entry.file = name
-        entry.compress = "skipped"
-        entry.compress_error = f"no audio segment for {episode}"
-        log.warning("%s: %s (skipping compress; video stays raw)", episode, entry.compress_error)
+            entry.compress = "pending"  # retry when the segment appears later
+            entry.compress_error = f"no audio segment for {episode}"
+            log.warning("%s: %s (retry once the segment exists)", episode, entry.compress_error)
+        else:
+            entry.compress = "failed"
+            entry.compress_error = f"no audio segment and no raw file for {episode}"
+            log.error("%s: %s", episode, entry.compress_error)
+        return
+    if not raw.is_file():
+        entry.compress = "failed"
+        entry.compress_error = f"raw file missing for {episode}: {raw.name}"
+        log.error("%s: %s", episode, entry.compress_error)
         return
     muxed = dirs["video"] / name
-    ffmpeg_tools.mux_audio(raw, segment_audio, muxed)
-    entry.file = name
+    try:
+        ffmpeg_tools.mux_audio(raw, segment_audio, muxed)
+        entry.file = name
+    except ffmpeg_tools.FfmpegError as exc:
+        entry.compress = "failed"
+        entry.compress_error = str(exc)
+        log.error("%s: audio mux failed: %s", episode, exc)
+        return
     if no_compress:
         entry.compress = "skipped"
         return
@@ -472,10 +491,15 @@ def video(
             log.error("%s: no prompt file %s", episode, sha_source.name)
             continue
         sha = prompt_sha256(sha_source)
-        # a 480p preview doesn't count as the final render; regenerate on the full run
+        # a 480p preview doesn't count as the final render; regenerate on the full run.
+        # a completed entry whose artifact was deleted must also regenerate, not skip.
+        missing_artifact = bool(
+            entry.status == "completed" and entry.file and not entry_is_current(entry, sha, dirs)
+        )
         preview_stale = entry.status == "completed" and entry.preview and not preview
         if (
             not force
+            and not missing_artifact
             and not preview_stale
             and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha))
         ):
@@ -509,7 +533,7 @@ def video(
             episodes,
             preview,
             no_compress,
-            force=force or preview_stale,
+            force=force or preview_stale or missing_artifact,
         )
         if not ok:
             failures += 1

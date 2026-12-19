@@ -1,5 +1,7 @@
 // Typed client for the socials REST API (hand-synced with app/api_models.py).
 
+import { signal } from "@preact/signals";
+
 export const API_PREFIX = "/api/v1";
 
 export interface HealthResponse {
@@ -88,8 +90,28 @@ export class ApiError extends Error {
 
 let apiKey = "";
 
+/** Reactive mirror of the bearer token so views can react to key changes. */
+export const apiKeySignal = signal("");
+
 export function setApiKey(key: string): void {
   apiKey = key;
+  apiKeySignal.value = key;
+}
+
+/** Extract a usable message from a FastAPI error body (string or 422 array). */
+async function errorDetail(res: Response): Promise<string> {
+  let detail = res.statusText;
+  try {
+    const data = (await res.json()) as { detail?: unknown };
+    if (typeof data.detail === "string" && data.detail) detail = data.detail;
+    else if (Array.isArray(data.detail) && data.detail.length > 0) {
+      const first = data.detail[0] as { msg?: string };
+      detail = first?.msg ?? JSON.stringify(data.detail);
+    }
+  } catch {
+    // non-json error body; keep statusText
+  }
+  return detail;
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -97,16 +119,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
   if (init?.body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(`${API_PREFIX}${path}`, { ...init, headers });
-  if (!res.ok) {
-    let detail = res.statusText;
-    try {
-      const data = (await res.json()) as { detail?: string };
-      if (data.detail) detail = data.detail;
-    } catch {
-      // non-json error body; keep statusText
-    }
-    throw new ApiError(res.status, detail);
-  }
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
@@ -157,9 +170,7 @@ export const api = {
     const headers: Record<string, string> = {};
     if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
     const res = await fetch(api.videoUrl(account, season, name), { headers });
-    if (!res.ok) {
-      throw new ApiError(res.status, `video fetch failed (${res.status})`);
-    }
+    if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
     return URL.createObjectURL(await res.blob());
   },
 };
@@ -168,16 +179,7 @@ async function fetchText(path: string): Promise<string> {
   const headers: Record<string, string> = {};
   if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
   const res = await fetch(`${API_PREFIX}${path}`, { headers });
-  if (!res.ok) {
-    let detail = res.statusText;
-    try {
-      const data = (await res.json()) as { detail?: string };
-      if (data.detail) detail = data.detail;
-    } catch {
-      // non-json error body; keep statusText
-    }
-    throw new ApiError(res.status, detail);
-  }
+  if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
   return res.text();
 }
 
@@ -190,8 +192,11 @@ export function isTerminal(run: RunStatus): boolean {
 }
 
 const MAX_POLL_TICKS = 5400; // ~3h at the 2s default interval
+const MAX_CONSECUTIVE_ERRORS = 5;
 
-/** Poll a run until it finishes; calls onTick with each state. */
+/** Poll a run until it finishes; calls onTick with each state.
+ *  Transient poll errors are tolerated (a stuck client shouldn't abandon a
+ *  server-side run); only repeated failures abort. */
 export async function pollRun(
   id: string,
   onTick?: (run: RunStatus) => void,
@@ -199,9 +204,18 @@ export async function pollRun(
 ): Promise<RunStatus> {
   const maxTicks = MAX_POLL_TICKS;
   let ticks = 0;
+  let errors = 0;
   // eslint-disable-next-line no-constant-condition
   while (true) {
-    const run = await api.run(id);
+    let run: RunStatus;
+    try {
+      run = await api.run(id);
+      errors = 0;
+    } catch (err) {
+      if (++errors >= MAX_CONSECUTIVE_ERRORS) throw err;
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      continue;
+    }
     onTick?.(run);
     if (isTerminal(run)) return run;
     if (++ticks > maxTicks) {

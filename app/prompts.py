@@ -300,12 +300,12 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
     project = config.load_project_config(root)
     failures = 0
     for episode in episodes:
-        episode_id = config.validate_episode(str(episode.get("id", "")))
-        out = dirs["prompt"] / f"{cfg.season}-{episode_id}.txt"
-        if out.is_file() and not force and not dry_run:
-            log.info("skip existing %s (--force to redo)", out.name)
-            continue
         try:
+            episode_id = config.validate_episode(str(episode.get("id", "")))
+            out = dirs["prompt"] / f"{cfg.season}-{episode_id}.txt"
+            if out.is_file() and not force and not dry_run:
+                log.info("skip existing %s (--force to redo)", out.name)
+                continue
             text = _prompt_for_episode(
                 cfg,
                 project.llm,
@@ -318,7 +318,8 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
             )
         except (llm_tools.LlmError, ConfigError, KeyError, ValueError) as exc:
             failures += 1
-            log.error("episode %s: %s", episode_id, exc)
+            label = episode.get("id", "?") if isinstance(episode, dict) else "?"
+            log.error("episode %s: %s", label, exc)
             continue
         if dry_run:
             log.info("=== %s ===\n%s", out.name, text)

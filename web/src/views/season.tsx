@@ -1,10 +1,10 @@
+import { signal } from "@preact/signals";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 import {
   api,
   pollRun,
   type RunStatus,
-  type RunState,
   type SeasonStatus,
   type Workflow,
 } from "../api";
@@ -12,38 +12,39 @@ import { Badge, Card, CheckField, ErrorText, TextField } from "../components";
 
 type Tab = "workspace" | "episodes" | "videos" | "runs";
 
-let status: SeasonStatus | null = null;
-let statusError = "";
-
-export function refreshStatus(account: string, season: string): void {
-  api
-    .seasonStatus(account, season)
-    .then((s) => {
-      status = s;
-      statusError = "";
-    })
-    .catch((err: Error) => {
-      statusError = err.message;
-    });
-}
-
 export function SeasonView(props: { account: string; season: string }) {
   const [tab, setTab] = useState<Tab>("workspace");
+  const status = signal<SeasonStatus | null>(null);
+  const statusError = signal("");
+  const seq = useRef(0);
 
-  const reload = useCallback(() => refreshStatus(props.account, props.season), [
-    props.account,
-    props.season,
-  ]);
+  const reload = useCallback(() => {
+    const my = ++seq.current; // drops late responses when switching accounts
+    api
+      .seasonStatus(props.account, props.season)
+      .then((s) => {
+        if (seq.current !== my) return;
+        status.value = s;
+        statusError.value = "";
+      })
+      .catch((err: Error) => {
+        if (seq.current !== my) return;
+        statusError.value = err.message;
+      });
+  }, [props.account, props.season]);
 
   useEffect(() => {
-    status = null;
+    status.value = null;
+    statusError.value = "";
     reload();
   }, [reload]);
 
-  if (statusError && !status) {
-    return <Card><ErrorText error={statusError} /><button onClick={reload}>retry</button></Card>;
+  const s = status.value;
+
+  if (statusError.value && !s) {
+    return <Card><ErrorText error={statusError.value} /><button onClick={reload}>retry</button></Card>;
   }
-  if (!status) return <p class="muted">loading season…</p>;
+  if (!s) return <p class="muted">loading season…</p>;
 
   return (
     <>
@@ -54,10 +55,10 @@ export function SeasonView(props: { account: string; season: string }) {
           </button>
         ))}
       </div>
-      {tab === "workspace" ? <WorkspaceTab status={status} reload={reload} /> : null}
-      {tab === "episodes" ? <EpisodesTab status={status} reload={reload} /> : null}
-      {tab === "videos" ? <VideosTab status={status} /> : null}
-      {tab === "runs" ? <RunsTab status={status} /> : null}
+      {tab === "workspace" ? <WorkspaceTab status={s} reload={reload} /> : null}
+      {tab === "episodes" ? <EpisodesTab status={s} reload={reload} /> : null}
+      {tab === "videos" ? <VideosTab status={s} /> : null}
+      {tab === "runs" ? <RunsTab status={s} /> : null}
     </>
   );
 }
@@ -206,8 +207,10 @@ function EpisodesTab(props: { status: SeasonStatus; reload: () => void }) {
         setRequestText(text);
         setShowRequest(true);
       })
-      .catch((err: Error) => setRequestText(`(no captured request: ${err.message})`));
-    setShowRequest(true);
+      .catch((err: Error) => {
+        setRequestText(`(no captured request: ${err.message})`);
+        setShowRequest(true);
+      });
   }
 
   /** Pretty-print captured wire-request JSON; fall back to raw text. */
@@ -346,15 +349,18 @@ function VideosTab(props: { status: SeasonStatus }) {
             </thead>
             <tbody>
               {s.episodes.map((ep) => {
-                const v = (ep.video ?? {}) as Record<string, string>;
+                const v = (ep.video ?? {}) as Record<string, unknown>;
+                const compress = typeof v.compress === "string" ? v.compress : "";
+                const status = typeof v.status === "string" ? v.status : "";
+                const compressError = typeof v.compress_error === "string" ? v.compress_error : "";
                 return (
                   <tr key={ep.id}>
                     <td>{ep.id}</td>
                     <td>
-                      <Badge state={v.compress ?? v.status ?? "none"} />
+                      <Badge state={compress || status || "none"} />
                     </td>
-                    <td class="mono">{v.request_id ?? ""}</td>
-                    <td>{v.error ?? ""}</td>
+                    <td class="mono">{typeof v.request_id === "string" ? v.request_id : ""}</td>
+                    <td>{compressError || (typeof v.error === "string" ? v.error : "")}</td>
                   </tr>
                 );
               })}

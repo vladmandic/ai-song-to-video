@@ -211,9 +211,9 @@ def _load_or_request_episodes(
         entry = {"id": ep, "start": start, "end": end, "file": out.name, "timecode": tc}
         entries.append(entry)
     # prune segment files from a previous episode selection so find_segment
-    # glob fallbacks can't pick stale spans
+    # glob fallbacks can't pick stale spans (eNN- prefix only: never the song copy)
     keep = {entry["file"] for entry in entries}
-    for stale in dirs["audio"].glob("e*-*.mp3"):
+    for stale in dirs["audio"].glob("e[0-9][0-9]-*.mp3"):
         if stale.name not in keep:
             stale.unlink()
             log.info("pruned stale segment %s", stale.name)

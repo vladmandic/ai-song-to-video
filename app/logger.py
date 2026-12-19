@@ -4,7 +4,7 @@ import socket
 from rich.console import Console
 from rich.theme import Theme
 
-log = logging.getLogger("aiventra")
+log = logging.getLogger("socials")
 hostname = socket.gethostname()
 theme = Theme(
     {

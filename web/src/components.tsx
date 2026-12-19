@@ -1,7 +1,5 @@
 import type { ComponentChildren, JSX } from "preact";
 
-import type { RunState } from "./api";
-
 export function Card(props: { title?: string; children: ComponentChildren }) {
   return (
     <section class="card">
@@ -12,7 +10,8 @@ export function Card(props: { title?: string; children: ComponentChildren }) {
 }
 
 export function Badge(props: { state: string; ok?: boolean }) {
-  const cls = props.ok ? (props.state === "ok" ? "ok" : "dim") : stateClass(props.state);
+  const cls =
+    props.ok === undefined ? stateClass(props.state) : props.ok ? "ok" : "bad";
   return <span class={`badge ${cls}`}>{props.state}</span>;
 }
 
@@ -31,10 +30,6 @@ function stateClass(state: string): string {
     default:
       return "dim";
   }
-}
-
-export function runBadge(state: RunState) {
-  return <Badge state={state} ok={undefined} />;
 }
 
 export function Field(props: { label: string; children: JSX.Element }) {

@@ -86,4 +86,54 @@ describe("api client", () => {
   it("is an ApiError instance", () => {
     expect(new ApiError(404, "nope")).toBeInstanceOf(Error);
   });
+
+  it("treats unknown run states as terminal", () => {
+    const base = { id: "x", workflow: "video", account: "a", season: "s01" };
+    expect(
+      isTerminal({ ...base, status: "exploded" as never, started_at: "", finished_at: "", error: "" })
+    ).toBe(true);
+  });
+
+  it("pollRun tolerates transient errors", async () => {
+    const states = [null, "running", "succeeded"];
+    let i = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        const next = states[Math.min(i++, states.length - 1)];
+        if (next === null) throw new Error("network blip");
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          json: async () => ({
+            id: "r1",
+            workflow: "video",
+            account: "a",
+            season: "s01",
+            status: next,
+            started_at: "",
+            finished_at: "",
+            error: "",
+          }),
+          text: async () => "",
+        };
+      })
+    );
+    const final = await pollRun("r1", undefined, 1);
+    expect(final.status).toBe("succeeded");
+  });
+
+  it("extracts FastAPI 422 array details", async () => {
+    mockFetch({ detail: [{ msg: "field required", loc: ["body", "season"] }] }, 422);
+    await expect(api.initSeason("a", { season: "x01", audio: "a", image: "b" } as never)).rejects.toMatchObject({
+      status: 422,
+      message: "field required",
+    });
+  });
+
+  it("lists seasons per account", async () => {
+    mockFetch(["s01", "s02"]);
+    expect(await api.seasons("testacc")).toEqual(["s01", "s02"]);
+  });
 });

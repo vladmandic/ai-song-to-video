@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "preact/hooks";
 
-import { api, type InitRequest, type Project } from "../api";
+import { apiKeySignal, api, type InitRequest, type Project } from "../api";
 import { Card, ErrorText, TextField } from "../components";
 import { openSeason } from "../store";
 
@@ -13,14 +13,17 @@ export function ProjectsView() {
   const reload = useCallback(() => setReloadTick((t) => t + 1), []);
 
   useEffect(() => {
+    let cancelled = false;
     setLoading(true);
     setError("");
     api
       .projects()
       .then(async (list) => {
+        if (cancelled) return;
         setAccounts(list);
         setLoading(false);
         // resolve each account's seasons so the user can pick one explicitly
+        setAccountSeasons({});
         const seasons: Record<string, string[]> = {};
         await Promise.all(
           list.map(async (p) => {
@@ -31,13 +34,19 @@ export function ProjectsView() {
             }
           })
         );
-        setAccountSeasons(seasons);
+        if (!cancelled) setAccountSeasons(seasons);
       })
       .catch((err: Error) => {
-        setError(err.message);
-        setLoading(false);
+        if (!cancelled) {
+          setError(err.message);
+          setLoading(false);
+        }
       });
-  }, [reloadTick]);
+    return () => {
+      cancelled = true;
+    };
+    // apiKeySignal re-triggers so a corrected key recovers from 401s without reload
+  }, [reloadTick, apiKeySignal.value]);
 
   return (
     <>

@@ -56,7 +56,11 @@ class RunRegistry:
             log.warning("%s: unreadable (%s); starting empty", RUNS_FILE, exc)
             return
         for item in data.get("runs", []):
-            run = models.RunStatus(**item)
+            try:
+                run = models.RunStatus(**item)
+            except (TypeError, ValueError) as exc:  # malformed record: drop, don't block startup
+                log.warning("%s: skipping malformed run record (%s)", RUNS_FILE, exc)
+                continue
             if run.status in ("running", "queued"):
                 run.status = "lost"  # in-flight at restart; re-trigger to resume
                 run.error = run.error or "server restarted while run was in flight"
@@ -182,6 +186,16 @@ def _safe_child(base: Path, *parts: str) -> Path:
     return resolved
 
 
+def _optional_json(path: Path) -> dict[str, Any]:
+    """Best-effort JSON dict load; corrupt/unreadable files degrade to {}."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        log.warning("%s: unreadable (%s); treating as empty", path.name, exc)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def create_app(project_root: Path) -> FastAPI:
     app = FastAPI(title="socials", version="1.0.0")
     app.state.project_root = str(project_root)
@@ -193,7 +207,9 @@ def create_app(project_root: Path) -> FastAPI:
 
     @app.middleware("http")
     async def auth(request: Request, call_next: Any):  # type: ignore[no-untyped-def]
-        if api_key and not request.url.path.startswith(f"{API_PREFIX}/health"):
+        path = request.url.path
+        # enforce auth on API routes only; the SPA at / must load without a header
+        if api_key and path.startswith(API_PREFIX) and not path.startswith(f"{API_PREFIX}/health"):
             supplied = request.headers.get("authorization", "")
             if supplied != f"Bearer {api_key}":
                 # JSONResponse so Starlette reports 401 directly instead of a 500
@@ -227,7 +243,7 @@ def create_app(project_root: Path) -> FastAPI:
         base = Path(app.state.project_root) / account
         if not (base / "config.json").is_file():
             raise HTTPException(status_code=404, detail=f"account not found: {account}")
-        return sorted(p.name for p in base.glob("s*/config.json"))
+        return sorted(p.parent.name for p in base.glob("s*/config.json"))
 
     @app.post(f"{API_PREFIX}/projects/{{account}}/init", response_model=models.MessageResponse)
     async def init_season(account: str, body: models.InitRequest) -> models.MessageResponse:
@@ -280,21 +296,31 @@ def create_app(project_root: Path) -> FastAPI:
         manifest_entries: dict[str, Any] = {}
         manifest_file = dirs["video"] / "manifest.json"
         if manifest_file.is_file():
-            data = json.loads(manifest_file.read_text(encoding="utf-8"))
-            manifest_entries = {key: value for key, value in (data.get("entries") or {}).items()}
+            data = _optional_json(manifest_file)
+            manifest_entries = {
+                key: value
+                for key, value in (data.get("entries") or {}).items()
+                if isinstance(value, dict)
+            }
         config_exists = (dirs["base"] / "config.json").is_file()
         if episodes_path.is_file():
-            data = json.loads(episodes_path.read_text(encoding="utf-8"))
+            data = _optional_json(episodes_path)
             for entry in data.get("episodes", []):
+                if not isinstance(entry, dict):
+                    continue
                 try:
                     episode = config.validate_episode(str(entry.get("id", "")))
                 except ConfigError:
                     continue  # malformed id in episodes.json: skip, don't 500 the status
+                try:
+                    start, end = float(entry.get("start", 0)), float(entry.get("end", 0))
+                except (TypeError, ValueError):
+                    start = end = 0.0
                 episodes.append(
                     models.EpisodeStatus(
                         id=episode,
-                        start=float(entry.get("start", 0)),
-                        end=float(entry.get("end", 0)),
+                        start=start,
+                        end=end,
                         prompt_exists=(dirs["prompt"] / f"{season}-{episode}.txt").is_file(),
                         caption_exists=(
                             dirs["prompt"] / f"{season}-{episode}.caption.txt"
@@ -348,12 +374,15 @@ def create_app(project_root: Path) -> FastAPI:
         lock = locks.setdefault(key, asyncio.Lock())
 
         async def task() -> None:
-            await lock.acquire()
+            acquired = False
             try:
+                await lock.acquire()
+                acquired = True
                 registry.update(run.id, "running")
                 await asyncio.to_thread(_run_workflow, registry, request, run, body)
             finally:
-                lock.release()
+                if acquired:
+                    lock.release()
                 in_flight.discard(key)
 
         asyncio.get_running_loop().create_task(task())
