@@ -136,4 +136,31 @@ describe("api client", () => {
     mockFetch(["s01", "s02"]);
     expect(await api.seasons("testacc")).toEqual(["s01", "s02"]);
   });
+
+  it("fetches a run log tail", async () => {
+    mockFetch({ id: "r1", status: "succeeded", truncated: false, text: "log line" });
+    const log = await api.runLog("r1");
+    expect(log.text).toBe("log line");
+    const fetchMock = vi.mocked(fetch);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`${API_PREFIX}/runs/r1/log`);
+  });
+
+  it("fetches the dashboard summary", async () => {
+    mockFetch([{ account: "a", seasons: 1, episodes_total: 8, videos_done: 2, failed_runs: 0 }]);
+    const rows = await api.dashboard();
+    expect(rows[0]?.videos_done).toBe(2);
+  });
+
+  it("posts a season copy request", async () => {
+    mockFetch({ message: "copied" });
+    const res = await api.copySeason("a", "s01", { target: "s02", copy_video: true });
+    expect(res.message).toBe("copied");
+    const [, init] = vi.mocked(fetch).mock.calls[0] ?? [];
+    expect((init as RequestInit | undefined)?.method).toBe("POST");
+    expect((init as RequestInit | undefined)?.body).toContain('"target":"s02"');
+  });
+
+  it("builds the export download url", () => {
+    expect(api.exportUrl("a", "s01")).toBe(`${API_PREFIX}/projects/a/seasons/s01/export`);
+  });
 });

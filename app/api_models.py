@@ -52,6 +52,7 @@ class RunStatus(BaseModel):
     started_at: str = ""
     finished_at: str = ""
     error: str = ""
+    log_exists: bool = False  # per-run log file written under <root>/runs/
 
 
 class EpisodeStatus(BaseModel):
@@ -117,3 +118,21 @@ class UploadResponse(BaseModel):
 
 class UploadListResponse(BaseModel):
     uploads: list[UploadResponse]
+
+
+class SeasonCopyRequest(BaseModel):
+    """Duplicate a season without re-running the LLM (PLAN-UI phase 7)."""
+
+    target: str = Field(pattern=r"^s(0[1-9]|[1-9][0-9])$")
+    copy_audio: bool = False
+    copy_video: bool = False
+
+
+class AccountSummary(BaseModel):
+    """One row of the aggregate GET /dashboard payload (PLAN-UI phase 7)."""
+
+    account: str
+    seasons: int = 0
+    episodes_total: int = 0
+    videos_done: int = 0
+    failed_runs: int = 0

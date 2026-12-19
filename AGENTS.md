@@ -17,8 +17,10 @@ Structure:
     `prompts`, `caption`, `video`, `serve` subcommands; each workflow module also
     runs standalone as `python -m app.<name>`.
   - `app/server.py` + `app/api_models.py` - FastAPI REST server under `/api/v1`
-    (run registry mirrored to `project/runs.json`; optional bearer auth via
-    `SOCIALS_API_KEY`; mounts `web/dist` at `/` when present).
+    (run registry mirrored to `project/runs.json` + per-run logs in
+    `project/runs/<run-id>.log`; optional bearer auth via `SOCIALS_API_KEY`;
+    uploads, settings/config editing, artifact viewers, SSE run events,
+    dashboard, season copy, zip export; mounts `web/dist` at `/` when present).
   - `app/prompts.py`, `app/caption.py`, `app/video.py` - prompt generation,
     per-episode captions, and video generation + 7b audio re-mux + 7c AV1
     compression (manifest at `<season>/video/manifest.json`).

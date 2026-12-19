@@ -13,16 +13,20 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import mimetypes
 import os
 import shutil
+import threading
 import time
+import zipfile
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile
 
@@ -42,6 +46,13 @@ AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".opus", ".we
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 # viewer-friendly artifact types (PLAN-UI phase 4)
 ARTIFACT_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".json", ".txt", ".mp3", ".wav", ".log"}
+# per-run log capture (PLAN-UI phase 7): server-side tail per finished run
+RUN_LOG_DIR = "runs"
+RUN_LOG_TAIL_BYTES = 256 * 1024
+# season copy (PLAN-UI phase 7): season_dirs keys always copied alongside
+# config.json (image_analysis nests inside image, so image covers both;
+# audio/analysis is covered by the audio flag when it is set)
+_COPY_ALWAYS_DIRS = ("prompt", "image")
 
 
 def _now() -> str:
@@ -103,6 +114,7 @@ class RunRegistry:
         run.error = error
         if status in ("succeeded", "failed", "lost"):
             run.finished_at = _now()
+        run.log_exists = (self.root / RUN_LOG_DIR / f"{run_id}.log").is_file()
         self._save()
 
     def list_for(
@@ -127,15 +139,43 @@ def _root(request: Request) -> Path:
 def _run_workflow(
     registry: RunRegistry, request: Request, run: models.RunStatus, body: models.RunRequest
 ) -> None:
+    """Execute one workflow run; its log output is captured per run (PLAN-UI 7).
+
+    Runs inside asyncio.to_thread, so tagging by thread name is safe: the
+    tagger only matches records logged from this exact worker thread.
+    """
     root = _root(request)
+    tag = f"run-{run.id}"
+    # _run_workflow always executes on its dedicated to_thread worker, so
+    # tagging that thread's name is enough to separate this run's log lines
+    worker = threading.current_thread()
+    worker.name = tag
+
+    class _TagFilter(logging.Filter):
+        def filter(self, record: logging.LogRecord) -> bool:
+            return record.threadName == tag
+
+    log_dir = registry.root / RUN_LOG_DIR
+    log_dir.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(log_dir / f"{run.id}.log", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    handler.addFilter(_TagFilter())
+    log.addHandler(handler)
     try:
-        code = _invoke(body.workflow, root, run.account, run.season, body)
-        registry.update(
-            run.id, "succeeded" if code == 0 else "failed", "" if code == 0 else f"exit code {code}"
-        )
-    except Exception as exc:  # workflow errors surface through the run record
-        log.warning("run %s failed: %s", run.id, exc)
-        registry.update(run.id, "failed", str(exc))
+        try:
+            code = _invoke(body.workflow, root, run.account, run.season, body)
+            registry.update(
+                run.id,
+                "succeeded" if code == 0 else "failed",
+                "" if code == 0 else f"exit code {code}",
+            )
+        except Exception as exc:  # workflow errors surface through the run record
+            log.warning("run %s failed: %s", run.id, exc)
+            registry.update(run.id, "failed", str(exc))
+    finally:
+        log.removeHandler(handler)
+        handler.close()
+        worker.name = f"ThreadPoolExecutor-{worker.name}"
 
 
 def _invoke(workflow: str, root: Path, account: str, season: str, body: models.RunRequest) -> int:
@@ -324,6 +364,141 @@ def create_app(project_root: Path) -> FastAPI:
             )
         await asyncio.to_thread(shutil.rmtree, dirs["base"])
         return models.MessageResponse(message=f"deleted season {account}/{season_id}")
+
+    @app.post(
+        f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/copy",
+        response_model=models.MessageResponse,
+    )
+    async def copy_season(
+        account: str, season: str, body: models.SeasonCopyRequest, request: Request
+    ) -> models.MessageResponse:
+        """Duplicate a season without re-running the LLM (PLAN-UI phase 7).
+
+        Copies config.json plus prompt/image/analysis dirs; audio/video and
+        the LLM-audit trail are opt-in flags. Season-name references inside
+        the copied config are rewritten to the target id.
+        """
+        root = Path(app.state.project_root)
+        try:
+            src = config.validate_season(season)
+            target = config.validate_season(body.target)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _season_dirs(request, account, src)  # 404 when the source season is missing
+        dst_base = root / account / target
+        if dst_base.exists():
+            raise HTTPException(status_code=409, detail=f"season {account}/{target} exists")
+        in_flight: set[tuple[str, str]] = request.app.state.in_flight
+        if (account, src) in in_flight:
+            raise HTTPException(status_code=409, detail=f"season {account}/{src} is busy")
+
+        def _copy() -> None:
+            dst_base.mkdir(parents=True, exist_ok=True)
+            src_dirs = season_dirs(root, account, src)
+            dirs = season_dirs(root, account, target)
+            copy_dirs: list[str] = [key for key in dirs if key in _COPY_ALWAYS_DIRS]
+            if body.copy_audio:
+                copy_dirs.append("audio")  # includes audio/analysis
+            else:
+                # keep audio/analysis (episodes.json drives prompts/video);
+                # the empty audio/ parent this creates is harmless
+                copy_dirs.append("analysis")
+            if body.copy_video:
+                copy_dirs.append("video")
+            for key in copy_dirs:
+                if src_dirs[key].is_dir():
+                    shutil.copytree(src_dirs[key], dirs[key])
+            shutil.copy2(src_dirs["base"] / "config.json", dirs["base"] / "config.json")
+            # season ids embed in artifact filenames (s01-e01.txt, acc-s01-song.mp3)
+            for key in copy_dirs:
+                for path in dirs[key].rglob("*"):
+                    if not path.is_file():
+                        continue
+                    if f"{src}-" in path.name:
+                        path.rename(path.with_name(path.name.replace(f"{src}-", f"{target}-")))
+            # rewrite the copied config to the new season identity (the season
+            # id itself lives in the directory name; song_file embeds it)
+            data = config.load_json(dst_base / "config.json")
+            if isinstance(data.get("season"), str):
+                data["season"] = target
+            song_file = data.get("song_file")
+            if isinstance(song_file, str) and src in song_file:
+                data["song_file"] = song_file.replace(f"-{src}-", f"-{target}-")
+            config.save_config(dst_base / "config.json", data)
+
+        await asyncio.to_thread(_copy)
+        return models.MessageResponse(message=f"copied season {account}/{src} -> {target}")
+
+    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/export")
+    async def export_season(
+        account: str,
+        season: str,
+        request: Request,
+        include_manifest: bool = False,
+        include_analysis: bool = False,
+    ) -> Response:
+        """Zip bundle of the season's prompt/caption files (PLAN-UI phase 7).
+
+        include_manifest / include_analysis extend the bundle with the video
+        manifest and audio-analysis JSON; media files stay out by default.
+        """
+        dirs = _season_dirs(request, account, season)
+        base = dirs["base"]
+        include_roots = [base]
+        if include_manifest:
+            include_roots.append(dirs["video"] / "manifest.json")
+        if include_analysis:
+            include_roots.append(dirs["analysis"])
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for root_path in include_roots:
+                if root_path.is_file():
+                    zf.write(root_path, root_path.name)
+                elif root_path.is_dir():
+                    for path in sorted(root_path.rglob("*")):
+                        if path.is_file():
+                            zf.write(path, path.relative_to(base))
+        if not buf.getbuffer():
+            raise HTTPException(status_code=404, detail="nothing to export in this season yet")
+        zip_name = f"{account}-{season}-export.zip"
+        return Response(
+            buf.getvalue(),
+            media_type="application/zip",
+            headers={"content-disposition": f'attachment; filename="{zip_name}"'},
+        )
+
+    @app.get(f"{API_PREFIX}/dashboard", response_model=list[models.AccountSummary])
+    async def dashboard() -> list[models.AccountSummary]:
+        """Aggregate counts across accounts in one call (PLAN-UI phase 7).
+
+        Reads manifests/episodes directly instead of per-season /status fan-out.
+        """
+        rows: list[models.AccountSummary] = []
+        root = Path(app.state.project_root)
+        for entry in sorted(root.glob("*/config.json")):
+            account_name = entry.parent.name
+            summary = models.AccountSummary(account=account_name)
+            for season_base in sorted(entry.parent.glob("s*/config.json")):
+                summary.seasons += 1
+                episodes_path = season_base.parent / "audio" / "analysis" / "episodes.json"
+                if episodes_path.is_file():
+                    data = _optional_json(episodes_path)
+                    summary.episodes_total += len(
+                        [e for e in data.get("episodes", []) if isinstance(e, dict)]
+                    )
+                manifest = _optional_json(season_base.parent / "video" / "manifest.json")
+                for value in (manifest.get("entries") or {}).values():
+                    if isinstance(value, dict) and value.get("status") == "completed":
+                        summary.videos_done += 1
+            summary.failed_runs = len(
+                [
+                    run
+                    for run in registry.runs.values()
+                    if run.account == account_name and run.status == "failed"
+                ]
+            )
+            rows.append(summary)
+        return rows
 
     @app.post(f"{API_PREFIX}/projects/{{account}}/init", response_model=models.MessageResponse)
     async def init_season(account: str, body: models.InitRequest) -> models.MessageResponse:
@@ -623,6 +798,51 @@ def create_app(project_root: Path) -> FastAPI:
             if run.id == run_id:
                 return run
         raise HTTPException(status_code=404, detail=f"run {run_id} not found")
+
+    @app.get(f"{API_PREFIX}/runs/{{run_id}}/log")
+    async def get_run_log(run_id: str) -> dict[str, Any]:
+        """Per-run captured log (PLAN-UI phase 7): tail of <root>/runs/<id>.log."""
+        run = registry.runs.get(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail=f"run {run_id} not found")
+        path = registry.root / RUN_LOG_DIR / f"{run_id}.log"
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="no log captured for this run")
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            if size > RUN_LOG_TAIL_BYTES:
+                handle.seek(-RUN_LOG_TAIL_BYTES, 2)
+                handle.readline()  # drop the partial first line after a mid-line seek
+            text = handle.read().decode("utf-8", "replace")
+        return {
+            "id": run_id,
+            "status": run.status,
+            "truncated": size > RUN_LOG_TAIL_BYTES,
+            "text": text,
+        }
+
+    @app.get(f"{API_PREFIX}/runs/{{run_id}}/events")
+    async def run_events(run_id: str) -> StreamingResponse:
+        """SSE run updates (PLAN-UI phase 7): status pushes until terminal.
+
+        The stream samples the registry every second - events derive from
+        registry state, so the server stays stateless and restart-tolerant.
+        """
+        if registry.runs.get(run_id) is None:
+            raise HTTPException(status_code=404, detail=f"run {run_id} not found")
+
+        async def stream() -> Any:
+            for _ in range(1440):  # hard cap: ~24 min of a single run
+                run = registry.runs.get(run_id)
+                if run is None:
+                    break
+                payload = json.dumps(run.model_dump())
+                yield f"data: {payload}\n\n"
+                if run.status in ("succeeded", "failed", "lost"):
+                    break
+                await asyncio.sleep(1)
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/prompts/{{episode}}")
     async def get_prompt(account: str, season: str, episode: str, request: Request) -> FileResponse:

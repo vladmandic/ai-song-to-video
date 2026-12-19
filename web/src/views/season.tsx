@@ -165,8 +165,61 @@ function WorkspaceTab(props: {
       </Card>
       <PipelineCard status={s} reload={props.reload} onReview={props.onReview} />
       <ConfigCard account={s.account} season={s.season} />
+      <CopyExportCard account={s.account} season={s.season} reload={props.reload} />
       <DeleteSeasonCard account={s.account} season={s.season} />
     </>
+  );
+}
+
+/** Season duplication + prompt/caption zip export (PLAN-UI phase 7). */
+function CopyExportCard(props: { account: string; season: string; reload: () => void }) {
+  const [target, setTarget] = useState("");
+  const [copyAudio, setCopyAudio] = useState(false);
+  const [copyVideo, setCopyVideo] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  async function copy(e: Event) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await api.copySeason(props.account, props.season, {
+        target,
+        copy_audio: copyAudio,
+        copy_video: copyVideo,
+      });
+      setMessage(res.message);
+      props.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title="copy / export">
+      <form onSubmit={copy}>
+        <div class="field-row">
+          <TextField label={`copy ${props.account}/${props.season} to season id`} value={target} onInput={setTarget} placeholder="s02" />
+        </div>
+        <div class="row">
+          <CheckField label="copy audio (song + analysis)" checked={copyAudio} onChange={setCopyAudio} />
+          <CheckField label="copy videos" checked={copyVideo} onChange={setCopyVideo} />
+          <button class="accent" type="submit" disabled={busy || !target}>
+            {busy ? "copying…" : "copy season"}
+          </button>
+          <a href={api.exportUrl(props.account, props.season)} download>
+            <button type="button">export prompts zip</button>
+          </a>
+        </div>
+        <ErrorText error={error} />
+        {message ? <p class="muted">{message}</p> : null}
+      </form>
+    </Card>
   );
 }
 
@@ -754,6 +807,7 @@ function VideosTab(props: { status: SeasonStatus }) {
 
 function RunsTab(props: { status: SeasonStatus }) {
   const runs = props.status.runs;
+  const [logFor, setLogFor] = useState<string>("");
   return (
     <Card title="run history">
       {runs.length === 0 ? (
@@ -768,6 +822,7 @@ function RunsTab(props: { status: SeasonStatus }) {
               <th>started</th>
               <th>finished</th>
               <th>error</th>
+              <th />
             </tr>
           </thead>
           <tbody>
@@ -781,12 +836,58 @@ function RunsTab(props: { status: SeasonStatus }) {
                 <td>{r.started_at}</td>
                 <td>{r.finished_at}</td>
                 <td>{r.error}</td>
+                <td>
+                  {r.log_exists ? (
+                    <button style={{ padding: "3px 10px", fontSize: "12px" }} onClick={() => setLogFor(r.id)}>
+                      log
+                    </button>
+                  ) : null}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
+      {logFor ? <RunLogModal runId={logFor} onClose={() => setLogFor("")} /> : null}
     </Card>
+  );
+}
+
+/** Per-run log tail viewer (PLAN-UI phase 7). */
+function RunLogModal(props: { runId: string; onClose: () => void }) {
+  const [log, setLog] = useState<{ text: string; truncated: boolean } | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .runLog(props.runId)
+      .then((l) => {
+        if (!cancelled) setLog({ text: l.text, truncated: l.truncated });
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setError(err.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [props.runId]);
+  return (
+    <div class="textpanel" style={{ marginTop: "12px" }}>
+      <div class="row" style={{ justifyContent: "space-between", marginBottom: "8px" }}>
+        <strong class="mono">{props.runId}</strong>
+        <button style={{ padding: "3px 10px", fontSize: "12px" }} onClick={props.onClose}>
+          close
+        </button>
+      </div>
+      {error ? <ErrorText error={error} /> : null}
+      {!log && !error ? <p class="muted">loading log…</p> : null}
+      {log ? (
+        <>
+          {log.truncated ? <p class="muted">showing the tail of a larger log.</p> : null}
+          <div class="textpanel mono">{log.text || "(empty log)"}</div>
+        </>
+      ) : null}
+    </div>
   );
 }
 const IMAGE_EXT = /\.(png|jpe?g|webp)$/i;

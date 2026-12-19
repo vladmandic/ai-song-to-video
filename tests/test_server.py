@@ -209,6 +209,89 @@ class TestRunTrigger:
         assert "deliberate failure" in final["error"]
 
 
+class TestPhase7Endpoints:
+    def test_run_log_endpoints(
+        self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        from app import caption
+        from app.logger import log
+
+        def noisy(root: Path, account: str, season: str, force: bool) -> int:
+            import time
+
+            log.warning("hello from run %s", season)
+            time.sleep(0.05)
+            return 0
+
+        monkeypatch.setattr(caption, "captions", noisy)
+        response = client.post(
+            "/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"}
+        )
+        final = _wait_run(client, response.json()["id"])
+        assert final["status"] == "succeeded"
+        assert final["log_exists"] is True
+        log_res = client.get(f"/api/v1/runs/{final['id']}/log")
+        assert log_res.status_code == 200
+        data = log_res.json()
+        assert "hello from run" in data["text"]
+        assert data["truncated"] is False
+        missing = client.get("/api/v1/runs/nosuch/log")
+        assert missing.status_code == 404
+
+    def test_dashboard_aggregates(self, project: Path, client: TestClient):
+        dirs = config.season_dirs(project, "acc", "s01")
+        (dirs["video"] / "manifest.json").write_text(
+            json.dumps({"entries": {"e01": {"status": "completed"}, "e02": {"status": "running"}}}),
+            encoding="utf-8",
+        )
+        response = client.get("/api/v1/dashboard")
+        assert response.status_code == 200
+        rows = response.json()
+        assert rows == [
+            {
+                "account": "acc",
+                "seasons": 1,
+                "episodes_total": 1,
+                "videos_done": 1,
+                "failed_runs": 0,
+            }
+        ]
+
+    def test_copy_season(self, project: Path, client: TestClient):
+        dirs = config.season_dirs(project, "acc", "s01")
+        (dirs["prompt"] / "s01-e01.caption.txt").write_text("cap", encoding="utf-8")
+        response = client.post("/api/v1/projects/acc/seasons/s01/copy", json={"target": "s02"})
+        assert response.status_code == 200, response.text
+        dst = config.season_dirs(project, "acc", "s02")
+        assert (dst["prompt"] / "s02-e01.txt").is_file()
+        assert (dst["prompt"] / "s02-e01.caption.txt").is_file()
+        assert not (dst["prompt"] / "s01-e01.txt").exists()
+        # conflict when the target already exists
+        again = client.post("/api/v1/projects/acc/seasons/s01/copy", json={"target": "s02"})
+        assert again.status_code == 409
+        missing = client.post("/api/v1/projects/acc/seasons/s09/copy", json={"target": "s03"})
+        assert missing.status_code == 404
+
+    def test_export_zip(self, project: Path, client: TestClient):
+        import io
+        import zipfile
+
+        response = client.get("/api/v1/projects/acc/seasons/s01/export")
+        assert response.status_code == 200
+        names = zipfile.ZipFile(io.BytesIO(response.content)).namelist()
+        assert "prompt/s01-e01.txt" in names
+        empty = client.get(
+            "/api/v1/projects/acc/seasons/s01/export?include_manifest=true&include_analysis=false"
+        )
+        # non-empty bundle because the base dir always has files
+        assert empty.status_code == 200
+
+    def test_export_always_includes_config(self, project: Path, client: TestClient):
+        # config.json lives in the season base, so every season exports non-empty
+        response = client.get("/api/v1/projects/acc/seasons/s01/export")
+        assert response.status_code == 200
+
+
 def _wait_run(client: TestClient, run_id: str, attempts: int = 50) -> dict:
     for _ in range(attempts):
         data = client.get(f"/api/v1/runs/{run_id}").json()

@@ -1,6 +1,9 @@
 # Plan UI - full ui pipeline management
 
-status: planned
+status: done - all phases (0-7) implemented 2026-12-19: eslint, theme system,
+uploads, settings/config editing, editable prompts/captions, artifact viewers,
+client-side pipeline orchestration, delete actions, and phase-7 observability
+(per-run logs, SSE run events, dashboard, season copy, zip export).
 scope: extends TASK.md workflows 8 + 9 (api server, client interface) into a
 full pipeline-management UI: eslint enforcement, light/dark theming, file
 uploads, global + season settings management, per-step artifact viewing,

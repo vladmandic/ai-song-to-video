@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "preact/hooks";
 
-import { apiKeySignal, api, type InitRequest, type Project } from "../api";
-import { Card, ErrorText, TextField, TypedConfirm } from "../components";
+import { apiKeySignal, api, type AccountSummary, type InitRequest, type Project } from "../api";
+import { Badge, Card, ErrorText, TextField, TypedConfirm } from "../components";
 import { openSeason } from "../store";
 
 export function ProjectsView() {
@@ -14,7 +14,23 @@ export function ProjectsView() {
   const [deleting, setDeleting] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
   const [accountSeasons, setAccountSeasons] = useState<Record<string, string[]>>({});
+  const [summary, setSummary] = useState<AccountSummary[]>([]);
   const reload = useCallback(() => setReloadTick((t) => t + 1), []);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .dashboard()
+      .then((rows) => {
+        if (!cancelled) setSummary(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setSummary([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadTick, apiKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -54,6 +70,38 @@ export function ProjectsView() {
 
   return (
     <>
+      {summary.length > 0 ? (
+        <Card title="overview">
+          <table>
+            <thead>
+              <tr>
+                <th>account</th>
+                <th>seasons</th>
+                <th>episodes</th>
+                <th>videos done</th>
+                <th>failed runs</th>
+              </tr>
+            </thead>
+            <tbody>
+              {summary.map((row) => (
+                <tr key={row.account}>
+                  <td>
+                    <strong>{row.account}</strong>
+                  </td>
+                  <td>{row.seasons}</td>
+                  <td>{row.episodes_total}</td>
+                  <td>
+                    {row.videos_done}/{row.episodes_total}
+                  </td>
+                  <td>
+                    {row.failed_runs > 0 ? <Badge state={`${row.failed_runs} failed`} ok={false} /> : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      ) : null}
       <Card title="accounts">
         {loading ? (
           <p class="muted">loading…</p>

@@ -76,6 +76,22 @@ export interface RunStatus {
   started_at: string;
   finished_at: string;
   error: string;
+  log_exists?: boolean;
+}
+
+export interface RunLog {
+  id: string;
+  status: string;
+  truncated: boolean;
+  text: string;
+}
+
+export interface AccountSummary {
+  account: string;
+  seasons: number;
+  episodes_total: number;
+  videos_done: number;
+  failed_runs: number;
 }
 
 export interface EpisodeStatus {
@@ -169,6 +185,10 @@ export const api = {
 
   run: (id: string): Promise<RunStatus> => request(`/runs/${id}`),
 
+  runLog: (id: string): Promise<RunLog> => request(`/runs/${id}/log`),
+
+  dashboard: (): Promise<AccountSummary[]> => request("/dashboard"),
+
   promptText: (account: string, season: string, episode: string): Promise<string> =>
     fetchText(`/projects/${account}/seasons/${season}/prompts/${episode}`),
 
@@ -226,6 +246,20 @@ export const api = {
       `/projects/${account}/seasons/${season}?confirm=${encodeURIComponent(confirm)}`,
       { method: "DELETE" }
     ),
+
+  copySeason: (
+    account: string,
+    season: string,
+    body: { target: string; copy_audio?: boolean; copy_video?: boolean }
+  ): Promise<MessageResponse> =>
+    request(`/projects/${account}/seasons/${season}/copy`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  /** Download URL for the season zip export (prompt/caption bundle). */
+  exportUrl: (account: string, season: string): string =>
+    `${API_PREFIX}/projects/${account}/seasons/${season}/export`,
 
   getSettings: (): Promise<Settings> => request("/settings"),
 
@@ -305,6 +339,33 @@ export function isTerminal(run: RunStatus): boolean {
 const MAX_POLL_TICKS = 5400; // ~3h at the 2s default interval
 const MAX_CONSECUTIVE_ERRORS = 5;
 
+/** Subscribe to a run's SSE event stream until it reaches a terminal state.
+ *  Resolves false when the stream died before the run finished (the caller
+ *  should fall back to polling). EventSource cannot send headers, so this is
+ *  only usable without bearer auth. */
+export function subscribeRun(
+  id: string,
+  onTick: (run: RunStatus) => void
+): Promise<{ run: RunStatus | null; closed: boolean }> {
+  return new Promise((resolve) => {
+    const es = new EventSource(`${API_PREFIX}/runs/${id}/events`);
+    const finish = (run: RunStatus | null, closed: boolean) => {
+      es.close();
+      resolve({ run, closed });
+    };
+    es.onmessage = (ev: MessageEvent<string>) => {
+      try {
+        const run = JSON.parse(ev.data) as RunStatus;
+        onTick(run);
+        if (isTerminal(run)) finish(run, false);
+      } catch {
+        // ignore malformed frames; the stream keeps going
+      }
+    };
+    es.onerror = () => finish(null, true);
+  });
+}
+
 /** Poll a run until it finishes; calls onTick with each state.
  *  Transient poll errors are tolerated (a stuck client shouldn't abandon a
  *  server-side run); only repeated failures abort. */
@@ -313,6 +374,13 @@ export async function pollRun(
   onTick?: (run: RunStatus) => void,
   intervalMs = 2000
 ): Promise<RunStatus> {
+  // PLAN-UI phase 7: prefer the SSE stream when it is usable (no bearer
+  // auth - EventSource cannot send headers); fall back to polling when the
+  // stream is unavailable or drops before the run finishes.
+  if (!apiKey && typeof EventSource !== "undefined") {
+    const streamed = await subscribeRun(id, (run) => onTick?.(run));
+    if (streamed.run) return streamed.run;
+  }
   const maxTicks = MAX_POLL_TICKS;
   let ticks = 0;
   let errors = 0;
