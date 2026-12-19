@@ -64,8 +64,9 @@ uv run ty check
 uv run pyrefly check
 ```
 
-Web client checks (from `web/`): `npm test` (vitest) and `npm run build`
-(type-checks with tsc + bundles to `web/dist`).
+Web client checks (from `web/`): `npm run lint` (eslint, flat config),
+`npm test` (vitest), and `npm run build` (type-checks with tsc + bundles to
+`web/dist`).
 
 Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format app`.
 

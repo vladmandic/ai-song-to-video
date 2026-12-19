@@ -70,6 +70,7 @@ class SeasonStatus(BaseModel):
     season: str
     config_exists: bool
     analysis_exists: bool
+    asr_exists: bool = False
     episodes: list[EpisodeStatus] = Field(default_factory=list)
     image_analysis: dict[str, bool] = Field(default_factory=dict)
     captions_exist: bool = False
@@ -85,3 +86,34 @@ class HealthResponse(BaseModel):
 
 class MessageResponse(BaseModel):
     message: str
+
+
+class SeasonConfigRequest(BaseModel):
+    """Editable season config fields (PLAN-UI phase 2)."""
+
+    provider: str = Field(min_length=1, max_length=100)
+    provider_model: str = Field(min_length=1, max_length=100)
+    resolution: str = Field(min_length=1, max_length=50)
+    aspect_ratio: str = Field(min_length=1, max_length=20)
+    episode_count: int = Field(ge=1, le=99)
+    episode_duration: float = Field(gt=0, le=60)
+    theme: str = Field(default="", max_length=500)
+
+
+class SettingsRequest(BaseModel):
+    """Project-level LLM settings edit (PLAN-UI phase 2)."""
+
+    model: str = Field(min_length=1, max_length=200)
+    base_url: str = Field(min_length=1, max_length=500, pattern=r"^https?://")
+
+
+class UploadResponse(BaseModel):
+    """Stored upload: multipart field name + server-relative path."""
+
+    field: str
+    path: str
+    size: int
+
+
+class UploadListResponse(BaseModel):
+    uploads: list[UploadResponse]

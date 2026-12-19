@@ -9,6 +9,26 @@ export interface HealthResponse {
   llm_reachable: boolean;
 }
 
+export interface Settings {
+  model: string;
+  base_url: string;
+  api_key_env: string;
+}
+
+export interface SeasonConfig {
+  provider: string;
+  provider_model: string;
+  resolution: string;
+  aspect_ratio: string;
+  episode_count: number;
+  episode_duration: number;
+  theme: string;
+  song: string;
+  song_file: string;
+}
+
+export type UploadField = "audio" | "image" | "style_image";
+
 export interface MessageResponse {
   message: string;
 }
@@ -72,6 +92,7 @@ export interface SeasonStatus {
   season: string;
   config_exists: boolean;
   analysis_exists: boolean;
+  asr_exists: boolean;
   episodes: EpisodeStatus[];
   image_analysis: Record<string, boolean>;
   captions_exist: boolean;
@@ -154,6 +175,25 @@ export const api = {
   captionText: (account: string, season: string, episode: string): Promise<string> =>
     fetchText(`/projects/${account}/seasons/${season}/captions/${episode}`),
 
+  /** Overwrite an existing text artifact (prompt/caption); plain-text body. */
+  putText: async (path: string, text: string): Promise<MessageResponse> => {
+    const headers: Record<string, string> = { "content-type": "text/plain" };
+    if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
+    const res = await fetch(`${API_PREFIX}${path}`, {
+      method: "PUT",
+      headers,
+      body: text,
+    });
+    if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
+    return (await res.json()) as MessageResponse;
+  },
+
+  putPrompt: (account: string, season: string, episode: string, text: string) =>
+    api.putText(`/projects/${account}/seasons/${season}/prompts/${episode}`, text),
+
+  putCaption: (account: string, season: string, episode: string, text: string) =>
+    api.putText(`/projects/${account}/seasons/${season}/captions/${episode}`, text),
+
   /** Captured provider wire request (exact payload sent for the episode). */
   requestJson: (account: string, season: string, episode: string): Promise<string> =>
     fetchText(`/projects/${account}/seasons/${season}/requests/${episode}`),
@@ -161,19 +201,90 @@ export const api = {
   videoUrl: (account: string, season: string, name: string): string =>
     `${API_PREFIX}/projects/${account}/seasons/${season}/videos/${encodeURIComponent(name)}`,
 
-  /** Fetch the video with auth headers and hand back an object URL for <video>. */
-  fetchVideoBlobUrl: async (
+  getSeasonConfig: (account: string, season: string): Promise<SeasonConfig> =>
+    request(`/projects/${account}/seasons/${season}/config`),
+
+  putSeasonConfig: (
     account: string,
     season: string,
-    name: string
+    body: SeasonConfig
+  ): Promise<MessageResponse> =>
+    request(`/projects/${account}/seasons/${season}/config`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+
+  deleteProject: (account: string, confirm: string): Promise<MessageResponse> =>
+    request(`/projects/${account}?confirm=${encodeURIComponent(confirm)}`, { method: "DELETE" }),
+
+  deleteSeason: (
+    account: string,
+    season: string,
+    confirm: string
+  ): Promise<MessageResponse> =>
+    request(
+      `/projects/${account}/seasons/${season}?confirm=${encodeURIComponent(confirm)}`,
+      { method: "DELETE" }
+    ),
+
+  getSettings: (): Promise<Settings> => request("/settings"),
+
+  putSettings: (body: { model: string; base_url: string }): Promise<MessageResponse> =>
+    request("/settings", { method: "PUT", body: JSON.stringify(body) }),
+
+  /** Upload one file (audio/image/style_image); returns the stored server path. */
+  uploadFile: async (
+    account: string,
+    season: string,
+    field: UploadField,
+    file: File
   ): Promise<string> => {
+    const form = new FormData();
+    form.append(field, file, file.name);
     const headers: Record<string, string> = {};
     if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
-    const res = await fetch(api.videoUrl(account, season, name), { headers });
+    const res = await fetch(
+      `${API_PREFIX}/projects/${account}/seasons/${season}/upload`,
+      { method: "POST", headers, body: form }
+    );
+    if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
+    const data = (await res.json()) as { uploads: { field: string; path: string }[] };
+    return data.uploads[0].path;
+  },
+
+  /** Fetch an authenticated URL with headers and hand back an object URL.
+   *  Used for <video>/<audio>/<img> sources that can't carry auth headers. */
+  fetchBlobUrl: async (url: string): Promise<string> => {
+    const headers: Record<string, string> = {};
+    if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
+    const res = await fetch(url, { headers });
     if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
     return URL.createObjectURL(await res.blob());
   },
+
+  /** Fetch the video with auth headers and hand back an object URL for <video>. */
+  fetchVideoBlobUrl: (account: string, season: string, name: string): Promise<string> =>
+    api.fetchBlobUrl(api.videoUrl(account, season, name)),
+
+  listArtifacts: (account: string, season: string): Promise<ArtifactFile[]> =>
+    request(`/projects/${account}/seasons/${season}/artifacts`),
+
+  artifactBlobUrl: (account: string, season: string, path: string): string =>
+    `${API_PREFIX}/projects/${account}/seasons/${season}/artifact?path=${encodeURIComponent(path)}`,
+
+  /** Fetch one artifact file (image/audio/text) as an authenticated object URL. */
+  fetchArtifactBlobUrl: (account: string, season: string, path: string): Promise<string> =>
+    api.fetchBlobUrl(api.artifactBlobUrl(account, season, path)),
+
+  /** Fetch a text artifact (json/txt/log) as a string. */
+  artifactText: (account: string, season: string, path: string): Promise<string> =>
+    fetchText(`/projects/${account}/seasons/${season}/artifact?path=${encodeURIComponent(path)}`),
 };
+
+export interface ArtifactFile {
+  path: string;
+  size: number;
+}
 
 async function fetchText(path: string): Promise<string> {
   const headers: Record<string, string> = {};
@@ -205,7 +316,6 @@ export async function pollRun(
   const maxTicks = MAX_POLL_TICKS;
   let ticks = 0;
   let errors = 0;
-  // eslint-disable-next-line no-constant-condition
   while (true) {
     let run: RunStatus;
     try {

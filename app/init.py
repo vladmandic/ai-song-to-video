@@ -57,9 +57,20 @@ def _copy_media(src: Path, dst: Path) -> Path:
         msg = f"input file not found: {src}"
         raise ConfigError(msg)
     dst.parent.mkdir(parents=True, exist_ok=True)
+    if _same_file(src, dst):
+        # e.g. a file uploaded straight into its final season location
+        log.info("%s already in place; skipping copy", dst)
+        return dst
     shutil.copy2(src, dst)
     log.info("copied %s -> %s", src, dst)
     return dst
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
 
 
 def initialize(args: argparse.Namespace) -> Path:

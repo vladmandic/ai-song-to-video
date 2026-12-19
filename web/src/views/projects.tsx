@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from "preact/hooks";
 
 import { apiKeySignal, api, type InitRequest, type Project } from "../api";
-import { Card, ErrorText, TextField } from "../components";
+import { Card, ErrorText, TextField, TypedConfirm } from "../components";
 import { openSeason } from "../store";
 
 export function ProjectsView() {
+  // Reading the signal in render subscribes this component, so setting a new
+  // API key re-fetches and recovers from 401s without a page reload.
+  const apiKey = apiKeySignal.value;
   const [accounts, setAccounts] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [deleting, setDeleting] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
   const [accountSeasons, setAccountSeasons] = useState<Record<string, string[]>>({});
   const reload = useCallback(() => setReloadTick((t) => t + 1), []);
@@ -45,8 +49,8 @@ export function ProjectsView() {
     return () => {
       cancelled = true;
     };
-    // apiKeySignal re-triggers so a corrected key recovers from 401s without reload
-  }, [reloadTick, apiKeySignal.value]);
+    // apiKey re-triggers so a corrected key recovers from 401s without reload
+  }, [reloadTick, apiKey]);
 
   return (
     <>
@@ -75,7 +79,31 @@ export function ProjectsView() {
                     no seasons
                   </span>
                 )}{" "}
+                <button
+                  style={{ marginLeft: "6px", padding: "4px 12px" }}
+                  class="danger"
+                  onClick={() => setDeleting(p.account)}
+                >
+                  delete
+                </button>{" "}
                 <span class="muted">{p.path}</span>
+                {deleting === p.account ? (
+                  <TypedConfirm
+                    expected={p.account}
+                    placeholder={`type ${p.account}`}
+                    onCancel={() => setDeleting("")}
+                    onConfirm={async () => {
+                      try {
+                        await api.deleteProject(p.account, p.account);
+                        setDeleting("");
+                        reload();
+                      } catch (err) {
+                        setError((err as Error).message);
+                        setDeleting("");
+                      }
+                    }}
+                  />
+                ) : null}
               </li>
             ))}
           </ul>
@@ -89,6 +117,11 @@ export function ProjectsView() {
 
 export function CreateProjectCard(props: { onCreated: () => void }) {
   const [form, setForm] = useState(defaultForm());
+  // upload-or-path: a picked file is uploaded first and its returned server
+  // path replaces the corresponding text field at submit time
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [styleFile, setStyleFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -103,12 +136,31 @@ export function CreateProjectCard(props: { onCreated: () => void }) {
     setError("");
     setMessage("");
     try {
+      // upload picks go to the season dirs first; init consumes the paths
+      const acc = form.account || "upload";
+      const sea = form.season || "s01";
+      let audio = form.audio;
+      let image = form.image;
+      let style = form.style_image;
+      if (audioFile) {
+        setMessage("uploading audio…");
+        audio = await api.uploadFile(acc, sea, "audio", audioFile);
+      }
+      if (imageFile) {
+        setMessage("uploading character image…");
+        image = await api.uploadFile(acc, sea, "image", imageFile);
+      }
+      if (styleFile) {
+        setMessage("uploading style image…");
+        style = await api.uploadFile(acc, sea, "style_image", styleFile);
+      }
+      setMessage("");
       const body: InitRequest = {
         account: form.account,
         season: form.season,
-        audio: form.audio,
-        image: form.image,
-        style_image: form.style_image,
+        audio,
+        image,
+        style_image: style,
         episodes: Number(form.episodes) || 8,
         episode_duration: Number(form.episode_duration) || 15,
         provider: form.provider,
@@ -156,24 +208,33 @@ export function CreateProjectCard(props: { onCreated: () => void }) {
             onInput={(v) => set("episode_duration", v)}
           />
         </div>
-        <TextField
-          label="song audio path (on server)"
-          placeholder="/path/to/song.mp3"
-          value={form.audio}
-          onInput={(v) => set("audio", v)}
-        />
         <div class="field-row">
-          <TextField
-            label="character image path"
-            placeholder="/path/to/char.jpg"
-            value={form.image}
-            onInput={(v) => set("image", v)}
-          />
-          <TextField
-            label="style image path (optional)"
-            value={form.style_image}
-            onInput={(v) => set("style_image", v)}
-          />
+          <div>
+            <FileField label="song audio (upload)" file={audioFile} onPick={setAudioFile} />
+            <TextField
+              label="song audio path (on server)"
+              placeholder="/path/to/song.mp3"
+              value={form.audio}
+              onInput={(v) => set("audio", v)}
+            />
+          </div>
+          <div>
+            <FileField label="character image (upload)" file={imageFile} onPick={setImageFile} />
+            <TextField
+              label="character image path"
+              placeholder="/path/to/char.jpg"
+              value={form.image}
+              onInput={(v) => set("image", v)}
+            />
+          </div>
+          <div>
+            <FileField label="style image (upload)" file={styleFile} onPick={setStyleFile} />
+            <TextField
+              label="style image path (optional)"
+              value={form.style_image}
+              onInput={(v) => set("style_image", v)}
+            />
+          </div>
         </div>
         <div class="field-row">
           <TextField
@@ -199,7 +260,7 @@ export function CreateProjectCard(props: { onCreated: () => void }) {
         </div>
         <TextField label="theme hint (optional)" value={form.theme} onInput={(v) => set("theme", v)} />
         <div class="row">
-          <button type="submit" disabled={busy}>
+          <button class="accent" type="submit" disabled={busy}>
             {busy ? "creating…" : "create season"}
           </button>
         </div>
@@ -207,6 +268,19 @@ export function CreateProjectCard(props: { onCreated: () => void }) {
         {message ? <p class="muted">{message}</p> : null}
       </form>
     </Card>
+  );
+}
+
+function FileField(props: { label: string; file: File | null; onPick: (f: File | null) => void }) {
+  return (
+    <div class="field">
+      <label>{props.label}</label>
+      <input
+        type="file"
+        onChange={(e) => props.onPick((e.target as HTMLInputElement).files?.[0] ?? null)}
+      />
+      {props.file ? <span class="muted">{props.file.name}</span> : null}
+    </div>
   );
 }
 

@@ -1,6 +1,6 @@
 import { signal } from "@preact/signals";
 
-export type View = "projects" | "season";
+export type View = "projects" | "season" | "settings";
 
 export interface NavState {
   view: View;
@@ -16,4 +16,8 @@ export function openProjects(): void {
 
 export function openSeason(account: string, season: string): void {
   nav.value = { view: "season", account, season };
+}
+
+export function openSettings(): void {
+  nav.value = { view: "settings", account: "", season: "" };
 }

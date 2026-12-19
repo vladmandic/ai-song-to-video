@@ -13,7 +13,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import mimetypes
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,7 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import UploadFile
 
 from app import api_models as models
 from app import config
@@ -32,6 +35,13 @@ from app.logger import log
 
 API_PREFIX = "/api/v1"
 RUNS_FILE = "runs.json"
+# upload limits (PLAN-UI phase 2): 200MB cap, streamed to disk
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+UPLOAD_CHUNK = 1024 * 1024
+AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".opus", ".webm"}
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+# viewer-friendly artifact types (PLAN-UI phase 4)
+ARTIFACT_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".json", ".txt", ".mp3", ".wav", ".log"}
 
 
 def _now() -> str:
@@ -169,6 +179,31 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
     raise ConfigError(msg)
 
 
+async def _store_upload(upload: UploadFile, dst: Path) -> int:
+    """Stream an UploadFile to dst with a size cap; replace atomically.
+
+    Returns the stored size. Over-limit uploads leave no partial file behind.
+    """
+    tmp = dst.with_name(dst.name + ".part")
+    size = 0
+    try:
+        with tmp.open("wb") as handle:
+            while chunk := await upload.read(UPLOAD_CHUNK):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    msg = (
+                        f"upload exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB limit: "
+                        f"{upload.filename}"
+                    )
+                    raise HTTPException(status_code=413, detail=msg)
+                handle.write(chunk)
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+        await upload.close()
+    return size
+
+
 def _season_dirs(request: Request, account: str, season: str) -> dict[str, Path]:
     root = _root(request)
     if not (root / account / season / "config.json").is_file():
@@ -245,9 +280,69 @@ def create_app(project_root: Path) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"account not found: {account}")
         return sorted(p.parent.name for p in base.glob("s*/config.json"))
 
+    @app.delete(f"{API_PREFIX}/projects/{{account}}", response_model=models.MessageResponse)
+    async def delete_project(
+        account: str, confirm: str, request: Request
+    ) -> models.MessageResponse:
+        """Remove an account dir; typed confirm param, 409 while any run is in flight."""
+        try:
+            account_name = config.validate_name(account, "account")
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if confirm != account_name:
+            raise HTTPException(status_code=400, detail=f"confirm must equal '{account_name}'")
+        base = Path(app.state.project_root) / account_name
+        if not base.is_dir():
+            raise HTTPException(status_code=404, detail=f"account not found: {account_name}")
+        in_flight: set[tuple[str, str]] = request.app.state.in_flight
+        if any(acc == account_name for acc, _ in in_flight):
+            raise HTTPException(
+                status_code=409, detail=f"account {account_name} has a run in flight"
+            )
+        await asyncio.to_thread(shutil.rmtree, base)
+        return models.MessageResponse(message=f"deleted account {account_name}")
+
+    @app.delete(
+        f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}",
+        response_model=models.MessageResponse,
+    )
+    async def delete_season(
+        account: str, season: str, confirm: str, request: Request
+    ) -> models.MessageResponse:
+        """Remove a season dir; typed confirm param, 409 while its run is in flight."""
+        try:
+            season_id = config.validate_season(season)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if confirm != season_id:
+            raise HTTPException(status_code=400, detail=f"confirm must equal '{season_id}'")
+        dirs = _season_dirs(request, account, season_id)
+        in_flight: set[tuple[str, str]] = request.app.state.in_flight
+        if (account, season_id) in in_flight:
+            raise HTTPException(
+                status_code=409, detail=f"season {account}/{season_id} is busy; wait for the run"
+            )
+        await asyncio.to_thread(shutil.rmtree, dirs["base"])
+        return models.MessageResponse(message=f"deleted season {account}/{season_id}")
+
     @app.post(f"{API_PREFIX}/projects/{{account}}/init", response_model=models.MessageResponse)
     async def init_season(account: str, body: models.InitRequest) -> models.MessageResponse:
         from app import init as init_module
+
+        # upload endpoint returns paths relative to the project root; resolve
+        # them when they don't resolve from the server's own CWD
+        root = Path(app.state.project_root)
+
+        def resolve_input(path: str) -> str:
+            candidate = Path(path)
+            if not candidate.is_file() and (root / candidate).is_file():
+                return str(root / candidate)
+            return path
+
+        body.audio = resolve_input(body.audio)
+        body.image = resolve_input(body.image)
+        if body.style_image:
+            body.style_image = resolve_input(body.style_image)
 
         argv = [
             "--project-root",
@@ -284,6 +379,131 @@ def create_app(project_root: Path) -> FastAPI:
         if code != 0:
             raise HTTPException(status_code=400, detail="init failed (see server log)")
         return models.MessageResponse(message=f"initialized {account}/{body.season}")
+
+    @app.post(
+        f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/upload",
+        response_model=models.UploadListResponse,
+    )
+    async def upload_files(
+        account: str, season: str, request: Request
+    ) -> models.UploadListResponse:
+        """Multipart upload of audio/image/style_image files (PLAN-UI phase 2).
+
+        Writes into the season dirs following the init.py naming convention so
+        the returned paths can be passed straight to the init endpoint. Works
+        before the season exists: season dirs are created on demand.
+        """
+        try:
+            account_name = config.validate_name(account, "account")
+            season_id = config.validate_season(season)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        form = await request.form()
+        items = [
+            (key, value)
+            for key, value in form.multi_items()
+            if isinstance(value, UploadFile) and value.filename
+        ]
+        if not items:
+            raise HTTPException(status_code=400, detail="no files uploaded")
+        root = Path(app.state.project_root)
+        dirs = season_dirs(root, account_name, season_id)
+        dirs["audio"].mkdir(parents=True, exist_ok=True)
+        dirs["image"].mkdir(parents=True, exist_ok=True)
+        results: list[models.UploadResponse] = []
+        for field, upload in items:
+            if field not in ("audio", "image", "style_image"):
+                msg = f"unknown upload field {field!r}: expected audio, image or style_image"
+                raise HTTPException(status_code=400, detail=msg)
+            suffix = Path(upload.filename or "").suffix.lower()
+            allowed = AUDIO_SUFFIXES if field == "audio" else IMAGE_SUFFIXES
+            if suffix not in allowed:
+                msg = (
+                    f"unsupported extension {suffix!r} for {field}: "
+                    f"expected one of {sorted(allowed)}"
+                )
+                raise HTTPException(status_code=400, detail=msg)
+            if field == "audio":
+                dst = dirs["audio"] / f"{account_name}-{season_id}-song{suffix}"
+            elif field == "image":
+                dst = dirs["image"] / f"char{suffix}"
+            else:
+                dst = dirs["image"] / f"style{suffix}"
+            size = await _store_upload(upload, dst)
+            results.append(
+                models.UploadResponse(field=field, path=str(dst.relative_to(root)), size=size)
+            )
+        return models.UploadListResponse(uploads=results)
+
+    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/config")
+    async def get_season_config(account: str, season: str, request: Request) -> dict[str, Any]:
+        root = Path(app.state.project_root)
+        dirs = _season_dirs(request, account, season)
+        try:
+            cfg = config.load_season_config(root, account, season)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        del dirs
+        return {
+            "provider": cfg.provider,
+            "provider_model": cfg.provider_model,
+            "resolution": cfg.resolution,
+            "aspect_ratio": cfg.aspect_ratio,
+            "episode_count": cfg.episode_count,
+            "episode_duration": cfg.episode_duration,
+            "theme": cfg.theme,
+            "song": cfg.song,
+            "song_file": cfg.song_file,
+        }
+
+    @app.put(
+        f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/config",
+        response_model=models.MessageResponse,
+    )
+    async def put_season_config(
+        account: str, season: str, body: models.SeasonConfigRequest, request: Request
+    ) -> models.MessageResponse:
+        dirs = _season_dirs(request, account, season)
+        path = dirs["base"] / "config.json"
+        try:
+            data = config.load_json(path)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=f"unreadable season config: {exc}") from exc
+        updates = body.model_dump()
+        try:
+            config._validate_season_fields(path, updates)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        data.update(updates)
+        await asyncio.to_thread(config.save_config, path, data)
+        return models.MessageResponse(message=f"updated {account}/{season} config")
+
+    @app.get(f"{API_PREFIX}/settings")
+    async def get_settings() -> dict[str, Any]:
+        """Project LLM config as stored on disk (env overrides still win)."""
+        data = _optional_json(Path(app.state.project_root) / "config.json")
+        llm = data.get("llm")
+        llm = llm if isinstance(llm, dict) else {}
+        return {
+            "model": str(llm.get("model", config.DEFAULT_LLM_MODEL)),
+            "base_url": str(llm.get("base_url", config.DEFAULT_LLM_BASE_URL)),
+            "api_key_env": str(llm.get("api_key_env", config.DEFAULT_LLM_API_KEY)),
+        }
+
+    @app.put(f"{API_PREFIX}/settings", response_model=models.MessageResponse)
+    async def put_settings(body: models.SettingsRequest) -> models.MessageResponse:
+        path = Path(app.state.project_root) / "config.json"
+        data = _optional_json(path)
+        if not isinstance(data.get("version"), int):
+            data["version"] = config.CONFIG_VERSION
+        llm = data.get("llm")
+        data["llm"] = {
+            **(llm if isinstance(llm, dict) else {}),
+            "model": body.model,
+            "base_url": body.base_url,
+        }
+        await asyncio.to_thread(config.save_config, path, data)
+        return models.MessageResponse(message="saved LLM settings (env overrides still win)")
 
     @app.get(
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/status",
@@ -341,11 +561,13 @@ def create_app(project_root: Path) -> FastAPI:
             "character": (dirs["image_analysis"] / "character.json").is_file(),
             "style": (dirs["image_analysis"] / "style.json").is_file(),
         }
+        asr_exists = any(dirs["asr"].glob("*-lyrics*.json"))
         return models.SeasonStatus(
             account=account,
             season=season,
             config_exists=config_exists,
             analysis_exists=episodes_path.is_file(),
+            asr_exists=asr_exists,
             episodes=episodes,
             image_analysis=image_analysis,
             captions_exist=bool(caption_files),
@@ -410,6 +632,44 @@ def create_app(project_root: Path) -> FastAPI:
             raise HTTPException(status_code=404, detail="prompt file not found")
         return FileResponse(path, media_type="text/plain")
 
+    @app.put(
+        f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/prompts/{{episode}}",
+        response_model=models.MessageResponse,
+    )
+    async def put_prompt(
+        account: str, season: str, episode: str, request: Request
+    ) -> models.MessageResponse:
+        dirs = _season_dirs(request, account, season)
+        try:
+            episode_id = config.validate_episode(episode)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        path = _safe_child(dirs["prompt"], f"{season}-{episode_id}.txt")
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="prompt file not found; run prompts first")
+        text = (await request.body()).decode("utf-8")
+        await asyncio.to_thread(path.write_text, text, "utf-8")
+        return models.MessageResponse(message=f"saved prompt {account}/{season}/{episode_id}")
+
+    @app.put(
+        f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/captions/{{episode}}",
+        response_model=models.MessageResponse,
+    )
+    async def put_caption(
+        account: str, season: str, episode: str, request: Request
+    ) -> models.MessageResponse:
+        dirs = _season_dirs(request, account, season)
+        try:
+            episode_id = config.validate_episode(episode)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        path = _safe_child(dirs["prompt"], f"{season}-{episode_id}.caption.txt")
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="caption file not found; run caption first")
+        text = (await request.body()).decode("utf-8")
+        await asyncio.to_thread(path.write_text, text, "utf-8")
+        return models.MessageResponse(message=f"saved caption {account}/{season}/{episode_id}")
+
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/requests/{{episode}}")
     async def get_request(
         account: str, season: str, episode: str, request: Request
@@ -464,6 +724,30 @@ def create_app(project_root: Path) -> FastAPI:
         if not path.is_file():
             raise HTTPException(status_code=404, detail="audio file not found")
         return FileResponse(path)
+
+    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/artifacts")
+    async def list_artifacts(account: str, season: str, request: Request) -> list[dict[str, Any]]:
+        """Season artifact files (PLAN-UI phase 4): viewer-friendly types only."""
+        dirs = _season_dirs(request, account, season)
+        base = dirs["base"]
+        out: list[dict[str, Any]] = []
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in ARTIFACT_SUFFIXES:
+                continue
+            if path.name.endswith(".part"):
+                continue
+            out.append({"path": str(path.relative_to(base)), "size": path.stat().st_size})
+        return out
+
+    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/artifact")
+    async def get_artifact(account: str, season: str, path: str, request: Request) -> FileResponse:
+        """Serve one artifact file by season-relative path, traversal-guarded."""
+        dirs = _season_dirs(request, account, season)
+        target = _safe_child(dirs["base"], path)
+        if not target.is_file() or target.suffix.lower() not in ARTIFACT_SUFFIXES:
+            raise HTTPException(status_code=404, detail="artifact not found")
+        media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        return FileResponse(target, media_type=media_type)
 
     dist = Path(__file__).resolve().parent.parent / "web" / "dist"
     if dist.is_dir():

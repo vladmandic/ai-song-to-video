@@ -2,9 +2,11 @@ import { useComputed } from "@preact/signals";
 import { useCallback, useEffect, useState } from "preact/hooks";
 
 import { api, setApiKey } from "./api";
-import { nav, openProjects } from "./store";
+import { nav, openProjects, openSettings } from "./store";
+import { cycleTheme, theme } from "./theme";
 import { ProjectsView } from "./views/projects";
 import { SeasonView } from "./views/season";
+import { SettingsView } from "./views/settings";
 
 const TOKEN_KEY = "socials_api_key";
 
@@ -39,7 +41,9 @@ export function App() {
   const crumbs = useComputed(() =>
     nav.value.view === "season" && nav.value.account
       ? `${nav.value.account} / ${nav.value.season}`
-      : ""
+      : nav.value.view === "settings"
+        ? "settings"
+        : ""
   );
 
   return (
@@ -54,6 +58,17 @@ export function App() {
           </span>
         ) : null}
         <span style={{ flex: 1 }} />
+        <button type="button" onClick={openSettings} title="project settings">
+          settings
+        </button>
+        <button
+          type="button"
+          onClick={cycleTheme}
+          title="theme: cycle system / light / dark"
+          style={{ padding: "8px 14px" }}
+        >
+          theme: {theme.value}
+        </button>
         {editingToken ? (
           <form
             onSubmit={(e) => {
@@ -78,8 +93,13 @@ export function App() {
       </header>
       {nav.value.view === "projects" ? <ProjectsView /> : null}
       {nav.value.view === "season" && nav.value.account ? (
-        <SeasonView account={nav.value.account} season={nav.value.season} />
+        <SeasonView
+          key={`${nav.value.account}/${nav.value.season}`}
+          account={nav.value.account}
+          season={nav.value.season}
+        />
       ) : null}
+      {nav.value.view === "settings" ? <SettingsView /> : null}
     </div>
   );
 }

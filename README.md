@@ -1,11 +1,9 @@
 # socials
 
-Episodic music video generator: turns one song into a season of short episode
-video clips for social accounts. A song is analyzed (loudness, spectrogram,
-optional vocal/lyric extraction), split into episode segments, and each
-segment becomes a short generated video matched to the music — then the
-original audio is reattached and the result compressed to AV1. A REST API and
-web client manage the whole pipeline.
+Episodic music video generator: turns one song into a season of short episode video clips for social accounts. A song is analyzed (loudness, spectrogram, optional vocal/lyric extraction), split into episode segments, and each segment becomes a short generated video matched to the music with specified style and character using a generated prompt.
+
+Then the original audio is reattached and the result compressed to AV1.
+A CLI, REST API and Web client manage the whole pipeline.
 
 ## requirements
 

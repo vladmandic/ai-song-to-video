@@ -1,3 +1,5 @@
+import { useState } from "preact/hooks";
+
 import type { ComponentChildren, JSX } from "preact";
 
 export function Card(props: { title?: string; children: ComponentChildren }) {
@@ -79,4 +81,36 @@ export function CheckField(props: {
 
 export function ErrorText(props: { error: string }) {
   return props.error ? <div class="error">{props.error}</div> : null;
+}
+
+/** Destructive-action gate: confirm only unlocks when the text matches exactly. */
+export function TypedConfirm(props: {
+  expected: string;
+  placeholder: string;
+  onConfirm: (value: string) => void;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState("");
+  return (
+    <div class="row" style={{ marginTop: "8px" }}>
+      <input
+        style={{ maxWidth: "220px" }}
+        placeholder={props.placeholder}
+        value={value}
+        autoFocus
+        onInput={(e) => setValue((e.target as HTMLInputElement).value)}
+      />
+      <button
+        type="button"
+        class="danger"
+        disabled={value !== props.expected}
+        onClick={() => props.onConfirm(value)}
+      >
+        confirm
+      </button>
+      <button type="button" onClick={props.onCancel}>
+        cancel
+      </button>
+    </div>
+  );
 }
