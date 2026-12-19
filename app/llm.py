@@ -48,7 +48,7 @@ def build_client(llm: LlmConfig) -> OpenAI:
     base = llm.base_url.rstrip("/")
     parsed = urlsplit(base)
     last = parsed.path.rsplit("/", 1)[-1]
-    if not re.fullmatch(r"v\d+", last):
+    if not re.fullmatch(r"v\d+.*", last):  # /v1, /v1beta, /v2 — any versioned tail
         base = f"{base}/v1"
     return OpenAI(base_url=base, api_key=llm.api_key)
 
@@ -82,10 +82,14 @@ def chat(
     ]
     if capture is not None:
         write_request_capture(capture, llm, messages)
-    response = client.chat.completions.create(
-        model=llm.model,
-        messages=cast(Any, messages),  # openai TypedDict params vs dynamic dicts
-    )
+    try:
+        response = client.chat.completions.create(
+            model=llm.model,
+            messages=cast(Any, messages),  # openai TypedDict params vs dynamic dicts
+        )
+    except Exception as exc:  # openai API/connection errors -> retryable LlmError
+        msg = f"LLM request failed: {exc}"
+        raise LlmError(msg) from exc
     text = response.choices[0].message.content
     if capture is not None:
         write_response_capture(capture, llm, text)
@@ -182,11 +186,11 @@ def chat_json(
     full_prompt = prompt
     for attempt in range(1, MAX_RETRIES + 1):
         log.debug("llm json: attempt %d/%d", attempt, MAX_RETRIES)
-        text = chat(llm, system, full_prompt, images, capture=capture)
         try:
+            text = chat(llm, system, full_prompt, images, capture=capture)
             data = parse_json(text)
             result = validate(data) if validate is not None else data
-        except (json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
+        except (LlmError, json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
             last_error = str(exc)
             log.warning("llm json: attempt %d invalid (%s), retrying", attempt, last_error)
             full_prompt = (

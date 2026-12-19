@@ -1,32 +1,43 @@
-import { useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useState } from "preact/hooks";
 
 import { api, type InitRequest, type Project } from "../api";
 import { Card, ErrorText, TextField } from "../components";
 import { openSeason } from "../store";
 
-let accounts: Project[] = [];
-let loading = true;
-let error = "";
-
-export function refreshProjects(): void {
-  loading = true;
-  error = "";
-  api
-    .projects()
-    .then((list) => {
-      accounts = list;
-      loading = false;
-    })
-    .catch((err: Error) => {
-      error = err.message;
-      loading = false;
-    });
-}
-
 export function ProjectsView() {
+  const [accounts, setAccounts] = useState<Project[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reloadTick, setReloadTick] = useState(0);
+  const [accountSeasons, setAccountSeasons] = useState<Record<string, string[]>>({});
+  const reload = useCallback(() => setReloadTick((t) => t + 1), []);
+
   useEffect(() => {
-    refreshProjects();
-  }, []);
+    setLoading(true);
+    setError("");
+    api
+      .projects()
+      .then(async (list) => {
+        setAccounts(list);
+        setLoading(false);
+        // resolve each account's seasons so the user can pick one explicitly
+        const seasons: Record<string, string[]> = {};
+        await Promise.all(
+          list.map(async (p) => {
+            try {
+              seasons[p.account] = await api.seasons(p.account);
+            } catch {
+              seasons[p.account] = [];
+            }
+          })
+        );
+        setAccountSeasons(seasons);
+      })
+      .catch((err: Error) => {
+        setError(err.message);
+        setLoading(false);
+      });
+  }, [reloadTick]);
 
   return (
     <>
@@ -39,7 +50,22 @@ export function ProjectsView() {
           <ul>
             {accounts.map((p) => (
               <li key={p.account}>
-                <button onClick={() => openSeason(p.account, "s01")}>{p.account}</button>{" "}
+                <strong>{p.account}</strong>{" "}
+                {(accountSeasons[p.account] ?? []).length > 0 ? (
+                  (accountSeasons[p.account] ?? []).map((season) => (
+                    <button
+                      key={season}
+                      style={{ marginLeft: "6px" }}
+                      onClick={() => openSeason(p.account, season)}
+                    >
+                      {season}
+                    </button>
+                  ))
+                ) : (
+                  <span class="muted" style={{ marginLeft: "6px" }}>
+                    no seasons
+                  </span>
+                )}{" "}
                 <span class="muted">{p.path}</span>
               </li>
             ))}
@@ -47,7 +73,7 @@ export function ProjectsView() {
         )}
         <ErrorText error={error} />
       </Card>
-      <CreateProjectCard onCreated={refreshProjects} />
+      <CreateProjectCard onCreated={reload} />
     </>
   );
 }

@@ -117,6 +117,11 @@ class TestTransitions:
         entry = EpisodeEntry(id="e01", status="failed")
         assert needs_generation(entry, "sha1")
 
+    def test_failed_with_matching_sha_retried(self):
+        entry = EpisodeEntry(id="e01", status="failed", prompt_sha256="sha1", file="f.mp4")
+        assert needs_generation(entry, "sha1")
+        assert not entry_is_current(entry, "sha1", {"video": Path("/nonexistent-dir-xyz")})
+
     def test_stale_prompt_regenerates(self):
         entry = EpisodeEntry(id="e01", status="completed", prompt_sha256="old")
         assert needs_generation(entry, "new")

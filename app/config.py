@@ -94,9 +94,11 @@ def load_json(path: Path) -> dict[str, Any]:
 
 
 def save_json(path: Path, data: dict[str, Any]) -> None:
-    """Write a JSON dict to disk atomically-ish (parent must exist)."""
+    """Write a JSON dict to disk atomically (parent must exist)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 @dataclass
@@ -207,6 +209,7 @@ def load_season_config(root: Path, account: str, season: str) -> SeasonConfig:
         for k, v in data.items()
         if k in SeasonConfig.__dataclass_fields__ and k not in reserved
     }
+    _validate_season_fields(path, extra)
     return SeasonConfig(
         account=account,
         season=season,
@@ -214,6 +217,24 @@ def load_season_config(root: Path, account: str, season: str) -> SeasonConfig:
         path=path,
         **extra,
     )
+
+
+def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
+    """Fail early on wrong-typed known fields instead of cryptic late errors."""
+    for field_name in ("episode_count", "episode_duration"):
+        if field_name in extra and not isinstance(extra[field_name], (int, float)):
+            expected = "int" if field_name == "episode_count" else "number"
+            found = type(extra[field_name]).__name__
+            msg = f"{path}: '{field_name}' must be {expected}, got {found}"
+            raise ConfigError(msg)
+    for name in ("provider", "provider_model", "resolution", "aspect_ratio", "theme"):
+        if name in extra and not isinstance(extra[name], str):
+            msg = f"{path}: '{name}' must be a string, got {type(extra[name]).__name__}"
+            raise ConfigError(msg)
+    for name in ("song", "song_file"):
+        if name in extra and not isinstance(extra[name], str):
+            msg = f"{path}: '{name}' must be a string, got {type(extra[name]).__name__}"
+            raise ConfigError(msg)
 
 
 def save_config(path: Path, data: dict[str, Any]) -> None:

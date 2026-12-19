@@ -20,7 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import api_models as models
@@ -32,7 +32,6 @@ from app.logger import log
 
 API_PREFIX = "/api/v1"
 RUNS_FILE = "runs.json"
-_busy: dict[tuple[str, str], asyncio.Lock] = {}
 
 
 def _now() -> str:
@@ -109,10 +108,6 @@ _registry: RunRegistry | None = None
 
 def _root(request: Request) -> Path:
     return Path(request.app.state.project_root)
-
-
-def _lock_for(account: str, season: str) -> asyncio.Lock:
-    return _busy.setdefault((account, season), asyncio.Lock())
 
 
 def _run_workflow(
@@ -192,14 +187,17 @@ def create_app(project_root: Path) -> FastAPI:
     app.state.project_root = str(project_root)
     registry = RunRegistry(project_root)
     app.state.registry = registry
+    app.state.run_locks = {}
+    app.state.in_flight = set()
     api_key = os.environ.get("SOCIALS_API_KEY", "")
 
     @app.middleware("http")
     async def auth(request: Request, call_next: Any):  # type: ignore[no-untyped-def]
-        if api_key and not request.url.path.startswith("/health"):
+        if api_key and not request.url.path.startswith(f"{API_PREFIX}/health"):
             supplied = request.headers.get("authorization", "")
             if supplied != f"Bearer {api_key}":
-                raise HTTPException(status_code=401, detail="missing or invalid bearer token")
+                # JSONResponse so Starlette reports 401 directly instead of a 500
+                return JSONResponse({"detail": "missing or invalid bearer token"}, status_code=401)
         return await call_next(request)
 
     @app.get(f"{API_PREFIX}/health", response_model=models.HealthResponse)
@@ -207,7 +205,7 @@ def create_app(project_root: Path) -> FastAPI:
         llm_ok = False
         try:
             project = config.load_project_config(Path(app.state.project_root))
-            llm_ok = llm_tools.ping(project.llm)
+            llm_ok = await asyncio.to_thread(llm_tools.ping, project.llm)
         except (ConfigError, OSError):
             pass
         return models.HealthResponse(llm_reachable=bool(llm_ok))
@@ -223,6 +221,13 @@ def create_app(project_root: Path) -> FastAPI:
     async def list_or_create(body: dict[str, Any]) -> models.MessageResponse:
         del body
         return models.MessageResponse(message="use POST /projects/{account}/init to create seasons")
+
+    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons")
+    async def list_seasons(account: str) -> list[str]:
+        base = Path(app.state.project_root) / account
+        if not (base / "config.json").is_file():
+            raise HTTPException(status_code=404, detail=f"account not found: {account}")
+        return sorted(p.name for p in base.glob("s*/config.json"))
 
     @app.post(f"{API_PREFIX}/projects/{{account}}/init", response_model=models.MessageResponse)
     async def init_season(account: str, body: models.InitRequest) -> models.MessageResponse:
@@ -254,6 +259,8 @@ def create_app(project_root: Path) -> FastAPI:
         ]
         if body.style_image:
             argv += ["--style-image", body.style_image]
+        if body.theme:
+            argv += ["--theme", body.theme]
         try:
             code = init_module.main(argv)
         except Exception as exc:
@@ -279,7 +286,10 @@ def create_app(project_root: Path) -> FastAPI:
         if episodes_path.is_file():
             data = json.loads(episodes_path.read_text(encoding="utf-8"))
             for entry in data.get("episodes", []):
-                episode = config.validate_episode(str(entry.get("id", "")))
+                try:
+                    episode = config.validate_episode(str(entry.get("id", "")))
+                except ConfigError:
+                    continue  # malformed id in episodes.json: skip, don't 500 the status
                 episodes.append(
                     models.EpisodeStatus(
                         id=episode,
@@ -326,11 +336,16 @@ def create_app(project_root: Path) -> FastAPI:
         account: str, season: str, body: models.RunRequest, request: Request
     ) -> models.RunStatus:
         _season_dirs(request, account, season)
-        lock = _lock_for(account, season)
-        if lock.locked():
+        locks: dict[tuple[str, str], asyncio.Lock] = request.app.state.run_locks
+        in_flight: set[tuple[str, str]] = request.app.state.in_flight
+        key = (account, season)
+        if key in in_flight:
+            # set synchronously below -> no TOCTOU between check and task start
             msg = f"season {account}/{season} is busy; wait for the current run"
             raise HTTPException(status_code=409, detail=msg)
         run = registry.create(body.workflow, account, season)
+        in_flight.add(key)
+        lock = locks.setdefault(key, asyncio.Lock())
 
         async def task() -> None:
             await lock.acquire()
@@ -339,6 +354,7 @@ def create_app(project_root: Path) -> FastAPI:
                 await asyncio.to_thread(_run_workflow, registry, request, run, body)
             finally:
                 lock.release()
+                in_flight.discard(key)
 
         asyncio.get_running_loop().create_task(task())
         return run

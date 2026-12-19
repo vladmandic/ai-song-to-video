@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 import {
   api,
@@ -164,8 +164,11 @@ function EpisodesTab(props: { status: SeasonStatus; reload: () => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
 
+  const loadSeq = useRef(0);
+
   const load = useCallback(
     (episode: string) => {
+      const seq = ++loadSeq.current; // drops late responses when switching episodes fast
       setPromptText("");
       setCaptionText("");
       setRequestText("");
@@ -174,12 +177,20 @@ function EpisodesTab(props: { status: SeasonStatus; reload: () => void }) {
       if (!episode) return;
       api
         .promptText(s.account, s.season, episode)
-        .then(setPromptText)
-        .catch(() => setPromptText("(no prompt file)"));
+        .then((t) => {
+          if (loadSeq.current === seq) setPromptText(t);
+        })
+        .catch(() => {
+          if (loadSeq.current === seq) setPromptText("(no prompt file)");
+        });
       api
         .captionText(s.account, s.season, episode)
-        .then(setCaptionText)
-        .catch(() => setCaptionText("(no caption file)"));
+        .then((t) => {
+          if (loadSeq.current === seq) setCaptionText(t);
+        })
+        .catch(() => {
+          if (loadSeq.current === seq) setCaptionText("(no caption file)");
+        });
     },
     [s.account, s.season]
   );
@@ -289,6 +300,35 @@ function EpisodesTab(props: { status: SeasonStatus; reload: () => void }) {
 function VideosTab(props: { status: SeasonStatus }) {
   const s = props.status;
   const [playing, setPlaying] = useState("");
+  const [videoSrc, setVideoSrc] = useState("");
+  const [videoError, setVideoError] = useState("");
+
+  // blob-fetch so playback works under bearer auth (a <video src> can't send headers)
+  useEffect(() => {
+    if (!playing) return;
+    let objectUrl = "";
+    let cancelled = false;
+    setVideoSrc("");
+    setVideoError("");
+    api
+      .fetchVideoBlobUrl(s.account, s.season, playing)
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setVideoSrc(url);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setVideoError(err.message);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [playing, s.account, s.season]);
+
   return (
     <Card title="video gallery">
       {s.videos.length === 0 ? (
@@ -334,7 +374,13 @@ function VideosTab(props: { status: SeasonStatus }) {
           </div>
           {playing ? (
             <div style={{ marginTop: "14px" }}>
-              <video controls src={api.videoUrl(s.account, s.season, playing)} />
+              {videoError ? (
+                <ErrorText error={videoError} />
+              ) : videoSrc ? (
+                <video key={videoSrc} controls src={videoSrc} />
+              ) : (
+                <p class="muted">loading video…</p>
+              )}
             </div>
           ) : null}
         </>

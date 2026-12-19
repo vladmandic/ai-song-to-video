@@ -116,6 +116,8 @@ export const api = {
 
   projects: (): Promise<Project[]> => request("/projects"),
 
+  seasons: (account: string): Promise<string[]> => request(`/projects/${account}/seasons`),
+
   initSeason: (account: string, body: InitRequest): Promise<MessageResponse> =>
     request(`/projects/${account}/init`, { method: "POST", body: JSON.stringify(body) }),
 
@@ -145,21 +147,49 @@ export const api = {
 
   videoUrl: (account: string, season: string, name: string): string =>
     `${API_PREFIX}/projects/${account}/seasons/${season}/videos/${encodeURIComponent(name)}`,
+
+  /** Fetch the video with auth headers and hand back an object URL for <video>. */
+  fetchVideoBlobUrl: async (
+    account: string,
+    season: string,
+    name: string
+  ): Promise<string> => {
+    const headers: Record<string, string> = {};
+    if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
+    const res = await fetch(api.videoUrl(account, season, name), { headers });
+    if (!res.ok) {
+      throw new ApiError(res.status, `video fetch failed (${res.status})`);
+    }
+    return URL.createObjectURL(await res.blob());
+  },
 };
 
 async function fetchText(path: string): Promise<string> {
   const headers: Record<string, string> = {};
   if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
   const res = await fetch(`${API_PREFIX}${path}`, { headers });
-  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const data = (await res.json()) as { detail?: string };
+      if (data.detail) detail = data.detail;
+    } catch {
+      // non-json error body; keep statusText
+    }
+    throw new ApiError(res.status, detail);
+  }
   return res.text();
 }
 
 const TERMINAL: ReadonlySet<RunState> = new Set(["succeeded", "failed", "lost"]);
+const KNOWN: ReadonlySet<RunState> = new Set(["queued", "running", "succeeded", "failed", "lost"]);
 
 export function isTerminal(run: RunStatus): boolean {
-  return TERMINAL.has(run.status);
+  // unknown statuses are treated as final so pollRun can't spin forever
+  return !KNOWN.has(run.status) || TERMINAL.has(run.status);
 }
+
+const MAX_POLL_TICKS = 5400; // ~3h at the 2s default interval
 
 /** Poll a run until it finishes; calls onTick with each state. */
 export async function pollRun(
@@ -167,11 +197,16 @@ export async function pollRun(
   onTick?: (run: RunStatus) => void,
   intervalMs = 2000
 ): Promise<RunStatus> {
+  const maxTicks = MAX_POLL_TICKS;
+  let ticks = 0;
   // eslint-disable-next-line no-constant-condition
   while (true) {
     const run = await api.run(id);
     onTick?.(run);
     if (isTerminal(run)) return run;
+    if (++ticks > maxTicks) {
+      return { ...run, status: "lost", error: "polling timed out" };
+    }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 }

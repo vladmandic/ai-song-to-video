@@ -6,7 +6,7 @@ import base64
 import json
 
 from app.config import LlmConfig
-from app.llm import write_request_capture, write_response_capture
+from app.llm import build_client, write_request_capture, write_response_capture
 
 
 def _llm() -> LlmConfig:
@@ -58,3 +58,12 @@ def test_response_capture_handles_none_text(tmp_path):
     path = write_response_capture(tmp_path, _llm(), None)
     assert path is not None
     assert json.loads(path.read_text())["raw_text"] is None
+
+
+def test_build_client_appends_v1_only_when_unversioned():
+    plain = build_client(LlmConfig(base_url="http://host:8080"))
+    assert plain.base_url.path == "/v1/"
+    explicit = build_client(LlmConfig(base_url="http://host:8080/v1"))
+    assert explicit.base_url.path == "/v1/"
+    beta = build_client(LlmConfig(base_url="http://host:8080/v1beta"))
+    assert beta.base_url.path == "/v1beta/"  # versioned tails are never doubled

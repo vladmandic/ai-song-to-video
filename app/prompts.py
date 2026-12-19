@@ -316,7 +316,7 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
                 episode,
                 capture=dirs["prompt"],
             )
-        except (llm_tools.LlmError, ConfigError) as exc:
+        except (llm_tools.LlmError, ConfigError, KeyError, ValueError) as exc:
             failures += 1
             log.error("episode %s: %s", episode_id, exc)
             continue

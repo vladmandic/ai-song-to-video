@@ -1,20 +1,40 @@
 import { useComputed } from "@preact/signals";
-import { useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useState } from "preact/hooks";
 
-import { api } from "./api";
+import { api, setApiKey } from "./api";
 import { nav, openProjects } from "./store";
 import { ProjectsView } from "./views/projects";
 import { SeasonView } from "./views/season";
 
+const TOKEN_KEY = "socials_api_key";
+
 export function App() {
   const [llmOk, setLlmOk] = useState<boolean | null>(null);
+  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? "");
+  const [editingToken, setEditingToken] = useState(false);
 
-  useEffect(() => {
+  const checkHealth = useCallback(() => {
+    setLlmOk(null);
     api
       .health()
       .then((h) => setLlmOk(h.llm_reachable))
       .catch(() => setLlmOk(false));
   }, []);
+
+  useEffect(() => {
+    const stored = localStorage.getItem(TOKEN_KEY) ?? "";
+    if (stored) setApiKey(stored);
+    checkHealth();
+  }, [checkHealth]);
+
+  function saveToken(value: string) {
+    setToken(value);
+    if (value) localStorage.setItem(TOKEN_KEY, value);
+    else localStorage.removeItem(TOKEN_KEY);
+    setApiKey(value);
+    setEditingToken(false);
+    checkHealth();
+  }
 
   const crumbs = useComputed(() =>
     nav.value.view === "season" && nav.value.account
@@ -34,6 +54,21 @@ export function App() {
           </span>
         ) : null}
         <span style={{ flex: 1 }} />
+        {editingToken ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveToken(new FormData(e.currentTarget as HTMLFormElement).get("token") as string ?? "");
+            }}
+          >
+            <input name="token" type="password" placeholder="api key" defaultValue={token} autoFocus />{" "}
+            <button type="submit">set</button>
+          </form>
+        ) : (
+          <button class="subtle" onClick={() => setEditingToken(true)} title="set API key (bearer auth)">
+            {token ? "key set" : "no api key"}
+          </button>
+        )}
         <span class={`badge ${llmOk ? "ok" : llmOk === null ? "dim" : "bad"}`}>
           {llmOk === null ? "llm…" : llmOk ? "llm online" : "llm offline"}
         </span>

@@ -77,16 +77,22 @@ def initialize(args: argparse.Namespace) -> Path:
     # main config (keep an existing one unless llm args are explicitly changed)
     project_config_path = root / "config.json"
     if project_config_path.exists():
-        project = config.load_project_config(root)
+        raw = config.load_json(project_config_path)
         if args.llm_base_url != DEFAULT_LLM_BASE_URL or args.llm_model != DEFAULT_LLM_MODEL:
-            project.llm.base_url = args.llm_base_url
-            project.llm.model = args.llm_model
-            config.save_config(project_config_path, project.to_dict())
+            # merge into the raw dict: env overrides must not be frozen into the file
+            llm_data = dict(raw.get("llm", {}))
+            if args.llm_base_url != DEFAULT_LLM_BASE_URL:
+                llm_data["base_url"] = args.llm_base_url
+            if args.llm_model != DEFAULT_LLM_MODEL:
+                llm_data["model"] = args.llm_model
+            raw["llm"] = llm_data
+            config.save_config(project_config_path, raw)
     else:
         project = ProjectConfig(
             llm=config.LlmConfig(model=args.llm_model, base_url=args.llm_base_url)
         )
         config.save_config(project_config_path, project.to_dict())
+    project = config.load_project_config(root)
     log.info("project config: %s", project_config_path)
 
     # account config

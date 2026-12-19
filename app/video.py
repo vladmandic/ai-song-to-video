@@ -138,7 +138,7 @@ def entry_is_current(entry: EpisodeEntry, sha: str, dirs: dict[str, Path]) -> bo
 
 def needs_generation(entry: EpisodeEntry, sha: str) -> bool:
     """True when the entry must (re)generate: new, failed, or prompt changed."""
-    return entry.prompt_sha256 != sha
+    return entry.status != "completed" or entry.prompt_sha256 != sha
 
 
 def needs_compress(entry: EpisodeEntry) -> bool:
@@ -159,15 +159,22 @@ def build_references(char_image: Path, strategy: str) -> list[dict[str, Any]]:
 
 
 _UPLOADER: Any = None
+_IMG_ID_CACHE: dict[str, int] = {}
 
 
 def _upload_img_id(char_image: Path) -> int:
+    """Upload the character image once per path; every caller shares the id."""
     global _UPLOADER
+    cached = _IMG_ID_CACHE.get(str(char_image))
+    if cached is not None:
+        return cached
     from cli.pixverse import Pixverse  # local import: pixverse-only fallback path
 
     if _UPLOADER is None:
         _UPLOADER = Pixverse()
-    return _UPLOADER.upload_image_file(str(char_image))
+    img_id = _UPLOADER.upload_image_file(str(char_image))
+    _IMG_ID_CACHE[str(char_image)] = img_id
+    return img_id
 
 
 def capture_wire_request(
@@ -236,15 +243,16 @@ def submit_episode(
         )
     except Exception as exc:  # provider rejects data URI refs -> upload once
         log.warning("data-URI reference rejected (%s); retrying with uploaded img_id", exc)
-        global REF_STRATEGY
-        REF_STRATEGY = "img-id"
-        return adapter.submit(
+        result = adapter.submit(
             model=cfg.provider_model,
             prompt=prompt_body,
             workflow="reference-to-video",
             image_references=build_references(char_image, "img-id"),
             **base_kwargs,
         )
+        global REF_STRATEGY
+        REF_STRATEGY = "img-id"  # only stick after the retry actually succeeded
+        return result
 
 
 def finalize(
@@ -258,12 +266,16 @@ def finalize(
     """7b mux the song segment, 7c compress; updates the manifest entry state."""
     raw = dirs[RAW_DIR] / entry.file if entry.file else dirs[RAW_DIR] / video_name(cfg, episode)
     segment_audio = find_segment(dirs["audio"], episode, episodes)
+    name = video_name(cfg, episode)
     if segment_audio is None:
+        # still deliver the raw file into video/ so the entry has an artifact
+        if raw.is_file():
+            raw.replace(dirs["video"] / name)
+            entry.file = name
         entry.compress = "skipped"
         entry.compress_error = f"no audio segment for {episode}"
         log.warning("%s: %s (skipping compress; video stays raw)", episode, entry.compress_error)
         return
-    name = video_name(cfg, episode)
     muxed = dirs["video"] / name
     ffmpeg_tools.mux_audio(raw, segment_audio, muxed)
     entry.file = name
@@ -319,7 +331,7 @@ def run_episode(
     """Generate + finalize one episode; returns True on success."""
     entry = manifest.entry(episode)
     sha = prompt_sha256(prompt_file)
-    stale = entry.prompt_sha256 != sha
+    stale = needs_generation(entry, sha)
     entry.provider = cfg.provider
     entry.model = cfg.provider_model
     entry.prompt_file = prompt_file.name
@@ -374,7 +386,7 @@ def run_episode(
         entry.file = raw_name
         entry.status = "completed"
         entry.finished_at = _iso_now()
-        entry.preview = entry.preview or preview
+        entry.preview = preview  # reflect the quality mode used for this render
         log.info(
             "%s: generated (id=%s credits=%s estimate=%.0f); ref strategy=%s",
             episode,
@@ -438,6 +450,8 @@ def video(
     if unknown:
         msg = f"episodes {', '.join(unknown)} not in episodes.json"
         raise ConfigError(msg)
+    if preview and selected:
+        raise ConfigError("--preview and --episodes conflict (preview always targets e01)")
     if preview:
         log.info("preview mode: %s only at %s", PREVIEW_EPISODE, PREVIEW_QUALITY)
         targets = [PREVIEW_EPISODE]
@@ -458,7 +472,13 @@ def video(
             log.error("%s: no prompt file %s", episode, sha_source.name)
             continue
         sha = prompt_sha256(sha_source)
-        if not force and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha)):
+        # a 480p preview doesn't count as the final render; regenerate on the full run
+        preview_stale = entry.status == "completed" and entry.preview and not preview
+        if (
+            not force
+            and not preview_stale
+            and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha))
+        ):
             if needs_compress(entry):
                 ok = run_episode(
                     adapter,
@@ -489,7 +509,7 @@ def video(
             episodes,
             preview,
             no_compress,
-            force=force,
+            force=force or preview_stale,
         )
         if not ok:
             failures += 1

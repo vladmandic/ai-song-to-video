@@ -1,11 +1,14 @@
 """Unit tests for pure logic: ids, names, timecodes, JSON validation (PLAN-1/2)."""
 
+import json
+
 import pytest
 from app.analyze import summarize_ebur128, validate_episodes, validate_insights
 from app.analyze_image import validate_character, validate_style
 from app.config import (
     ConfigError,
     episode_id,
+    load_season_config,
     new_episode_file,
     timecode,
     validate_episode,
@@ -13,6 +16,27 @@ from app.config import (
     validate_season,
 )
 from app.llm import strip_code_fence
+
+
+def _season(tmp_path, data: dict):
+    base = tmp_path / "acc" / "s01"
+    base.mkdir(parents=True, exist_ok=True)
+    payload = {"version": 1, **data}
+    (base / "config.json").write_text(json.dumps(payload), encoding="utf-8")
+    return load_season_config(tmp_path, "acc", "s01")
+
+
+def test_load_season_config_rejects_wrong_types(tmp_path):
+    with pytest.raises(ConfigError, match="episode_count"):
+        _season(tmp_path, {"episode_count": "8"})
+    with pytest.raises(ConfigError, match="provider"):
+        _season(tmp_path, {"provider": 7})
+
+
+def test_load_season_config_accepts_valid_types(tmp_path):
+    cfg = _season(tmp_path, {"episode_count": 3, "provider": "pixverse"})
+    assert cfg.episode_count == 3
+    assert cfg.provider == "pixverse"
 
 
 def test_validate_name_accepts_lower_alnum_and_separators() -> None:

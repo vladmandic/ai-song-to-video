@@ -127,7 +127,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
 
     if fresh:
         log.info("reusing %s (newer than source audio; --force to redo)", insights_path.name)
-        insights = json.loads(insights_path.read_text(encoding="utf-8"))
+        insights = _load_json_object(insights_path)
     else:
         ffmpeg_tools.spectrogram(song, dirs["analysis"] / "spec_full.png")
         loudness = ffmpeg_tools.loudnorm(song)
@@ -159,6 +159,19 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     return 0
 
 
+def _load_json_object(path: Path) -> dict[str, Any]:
+    """json.loads with a ConfigError wrapper instead of a raw traceback."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        msg = f"invalid JSON in {path}: {exc} (re-run with --force to regenerate)"
+        raise ConfigError(msg) from exc
+    if not isinstance(data, dict):
+        msg = f"{path}: expected a JSON object"
+        raise ConfigError(msg)
+    return data
+
+
 def _load_or_request_episodes(
     cfg: Any,
     dirs: dict[str, Path],
@@ -172,7 +185,10 @@ def _load_or_request_episodes(
     episodes_path = dirs["analysis"] / "episodes.json"
     if fresh and episodes_path.is_file() and not force:
         log.info("reusing %s", episodes_path.name)
-        return json.loads(episodes_path.read_text(encoding="utf-8"))
+        existing = _load_json_object(episodes_path)["episodes"]
+        if isinstance(existing, list) and existing:
+            return existing
+        log.warning("%s: unusable entries; re-requesting", episodes_path.name)
     prompt = (
         f"Track duration: {total:.1f}s. Insights: {json.dumps(insights)}.\n"
         f"Pick {cfg.episode_count} episode segments of about {cfg.episode_duration:.0f}s each "
@@ -194,6 +210,13 @@ def _load_or_request_episodes(
         out, tc = new_episode_file(dirs["audio"], ep, start, end)
         entry = {"id": ep, "start": start, "end": end, "file": out.name, "timecode": tc}
         entries.append(entry)
+    # prune segment files from a previous episode selection so find_segment
+    # glob fallbacks can't pick stale spans
+    keep = {entry["file"] for entry in entries}
+    for stale in dirs["audio"].glob("e*-*.mp3"):
+        if stale.name not in keep:
+            stale.unlink()
+            log.info("pruned stale segment %s", stale.name)
     config.save_json(episodes_path, {"version": config.CONFIG_VERSION, "episodes": entries})
     log.info("episodes: %s", episodes_path)
     return entries
