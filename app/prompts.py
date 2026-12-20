@@ -35,18 +35,19 @@ MIN_SEQUENCES = 3
 MAX_SEQUENCES = 5
 BODY_SEP = "-----8<-----\n"
 SHA_PREFIX = "sha256:"
-TIMECODE_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})$")
+TIMECODE_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})(?:\.(\d{2}))?$")
 HEADER_KEYS = ("account", "season", "episode", "source", "span", "duration", "provider")
 
 
 def parse_timecode_seconds(tc: str) -> float:
-    """Parse an HHMMSS timecode string into absolute seconds."""
+    """Parse an HHMMSS[.cc] timecode string into absolute seconds."""
     match = TIMECODE_RE.match(tc)
     if not match:
-        msg = f"invalid timecode '{tc}': expected HHMMSS"
+        msg = f"invalid timecode '{tc}': expected HHMMSS or HHMMSS.cc"
         raise ValueError(msg)
-    hours, minutes, seconds = (int(part) for part in match.groups())
-    return hours * 3600 + minutes * 60 + seconds
+    hours, minutes, seconds = (int(part) for part in match.groups()[:3])
+    centis = int(match.group(4)) if match.group(4) else 0
+    return hours * 3600 + minutes * 60 + seconds + centis / 100.0
 
 
 def validate_sequences(data: Any, start: float, end: float) -> list[dict[str, Any]]:

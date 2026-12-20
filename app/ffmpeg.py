@@ -10,6 +10,8 @@ import json
 import re
 import shutil
 import subprocess
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -20,33 +22,93 @@ class FfmpegError(Exception):
     """Raised when an ffmpeg/ffprobe invocation is missing or fails."""
 
 
+_ffmpeg_time = 0.0
+
+
+def ffmpeg_time() -> float:
+    """Process-lifetime seconds spent inside ffmpeg/ffprobe subprocesses."""
+    return _ffmpeg_time
+
+
+# common flags: quiet banner + stats, no interactive stdin, errors only
+BASE_FLAGS = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error"]
+
+# quieting flags dropped from the logged command line (they only silence the
+# child, they are not interesting to a reader); -loglevel/-v are stripped with
+# their value (measurement runs use -loglevel info; ffprobe uses -v error)
+_QUIET_FLAG_RE = re.compile(
+    r"(?:^|\s)"
+    r"(?:-hide_banner|-nostdin|-nostats|-y"
+    r"|-loglevel(?:\s+\S+)?|-v(?:erbose)?(?:\s+\S+)?)"
+    r"(?=\s|$)"
+)
+
+
+def _log_cmd(args: list[str]) -> str:
+    """Command line for the log: the quieting flags removed, quoted."""
+    line = " ".join(args)
+    line = _QUIET_FLAG_RE.sub(" ", line)
+    return " ".join(line.split())
+
+
+_FFMPEG_PATH: str | None = None
+
+
 def ensure_available() -> str:
-    """Fail clearly when ffmpeg (and ffprobe) are not on PATH."""
+    """Fail clearly when ffmpeg (and ffprobe) are not on PATH; cached."""
+    global _FFMPEG_PATH
+    if _FFMPEG_PATH is not None:
+        return _FFMPEG_PATH
     for tool in ("ffmpeg", "ffprobe"):
         exe = shutil.which(tool)
         if exe is None:
             msg = f"{tool} not found on PATH; install ffmpeg to run this workflow"
             raise FfmpegError(msg)
-    log.debug("ffmpeg located: %s", shutil.which("ffmpeg"))
-    return str(shutil.which("ffmpeg"))
+    _FFMPEG_PATH = str(shutil.which("ffmpeg"))
+    log.debug("ffmpeg located: %s", _FFMPEG_PATH)
+    return _FFMPEG_PATH
 
 
-def run_full(args: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run a command, streaming stderr into the log; return the full process."""
-    log.debug("run: %s", " ".join(args))
-    proc = subprocess.run(args, capture_output=True, text=True, check=False)
-    if proc.stderr:
-        for line in proc.stderr.strip().splitlines():
-            log.debug("ffmpeg: %s", line)
+def run_full(
+    args: list[str],
+    summary: str | None = None,
+    drop_stderr_filter: re.Pattern[str] | None = None,
+    keep_stderr_filter: Callable[[str], bool] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a command; log ONE summary line on success, full as-is on failure.
+
+    On success only *summary* (a one-line caller-provided description) is
+    logged - stderr/stdout stay out of the log entirely. On failure the full
+    stderr is logged verbatim via log.error so the problem is obvious. The
+    filters only ever trim what is *returned/raised*; they never suppress the
+    error output. The full process (with complete stderr) is returned.
+    """
+    global _ffmpeg_time  # pyrefly: ignore[bad-assignment]
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, check=False)
+    finally:
+        _ffmpeg_time += time.monotonic() - started
+    _ = drop_stderr_filter, keep_stderr_filter  # kept for parse-side callers
     if proc.returncode != 0:
-        msg = f"command failed ({proc.returncode}): {' '.join(args)}\n{proc.stderr[-2000:]}"
+        if proc.stderr:
+            log.error(
+                "ffmpeg failed: '%s'\n%s",
+                " ".join(args),
+                proc.stderr.strip(),
+            )
+        msg = f"command failed ({proc.returncode}): {' '.join(args)}"
         raise FfmpegError(msg)
+    # no-summary callers emit a single result line themselves after parsing;
+    # only the command fallback would double-log here
+    if summary:
+        log.info("ffmpeg: %s", summary)
     return proc
 
 
-def run(args: list[str]) -> str:
+def run(args: list[str], summary: str | None = None) -> str:
     """Run a command and return its stdout as text."""
-    return run_full(args).stdout
+    return run_full(args, summary=summary).stdout
 
 
 def probe_duration(path: Path) -> float:
@@ -61,7 +123,8 @@ def probe_duration(path: Path) -> float:
             "-of",
             "json",
             str(path),
-        ]
+        ],
+        summary=f"probe duration {path.name}",
     )
     try:
         data = json.loads(out)
@@ -71,21 +134,306 @@ def probe_duration(path: Path) -> float:
         raise FfmpegError(msg) from exc
 
 
-def spectrogram(src: Path, out: Path) -> Path:
-    """Full-track spectrogram: showspectrumpic 1536x512 magma log legend."""
+def probe_sample_rate(path: Path) -> int:
+    """Return the audio sample rate in Hz via ffprobe (0 when unreadable)."""
+    out = run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=sample_rate",
+            "-of",
+            "json",
+            str(path),
+        ],
+        summary=f"probe sample rate {path.name}",
+    )
+    try:
+        return int(json.loads(out)["streams"][0]["sample_rate"])
+    except (KeyError, IndexError, ValueError):
+        return 0
+
+
+def probe_tags(path: Path) -> dict[str, str]:
+    """Container-level metadata tags (title/artist/album/...) of a media file.
+
+    Returns {} when the file carries none or probe fails - never raises, so
+    callers can treat it as optional LLM input.
+    """
+    out = run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format_tags",
+            "-of",
+            "json",
+            str(path),
+        ],
+        summary=f"probe tags {path.name}",
+    )
+    try:
+        tags = json.loads(out)["format"].get("tags") or {}
+    except (KeyError, ValueError):
+        return {}
+    return {k.lower(): str(v) for k, v in tags.items() if v}
+
+
+_SONG_SAMPLE_RATE = 44100
+
+
+def normalize_song(src: Path, dst: Path) -> Path:
+    """Convert src to 44.1 kHz mp3; stream-copy when it already matches."""
+    ensure_available()
+    if src.suffix.lower() == ".mp3" and probe_sample_rate(src) == _SONG_SAMPLE_RATE:
+        log.info("%s is already 44.1 kHz mp3; copying as-is", src)
+        shutil.copy2(src, dst)
+        return dst
+    run(
+        [
+            "ffmpeg",
+            *BASE_FLAGS,
+            "-y",
+            "-i",
+            str(src),
+            "-vn",
+            "-c:a",
+            "libmp3lame",
+            "-q:a",
+            "2",
+            "-ar",
+            str(_SONG_SAMPLE_RATE),
+            str(dst),
+        ],
+        summary=f"normalize song -> {dst.name} (44.1 kHz mp3)",
+    )
+    return dst
+
+
+def normalize_image(src: Path, dst: Path) -> Path:
+    """Convert src to an RGB jpeg regardless of its current format."""
     ensure_available()
     run(
         [
             "ffmpeg",
+            *BASE_FLAGS,
+            "-y",
+            "-i",
+            str(src),
+            "-vf",
+            "format=rgb24",
+            "-pix_fmt",
+            "yuvj420p",
+            "-update",
+            "1",
+            "-q:v",
+            "2",
+            str(dst),
+        ],
+        summary=f"normalize image -> {dst.name} (rgb jpeg)",
+    )
+    return dst
+
+
+# showspectrumpic draws the legend (and a frequency-label strip) outside the
+# requested plot area, adding a fixed padding to the output frame. Measured at
+# +282 wide / +128 tall, constant across input sizes, so subtracting it makes
+# the emitted PNG land on the requested dimensions.
+_SPEC_LEGEND_W = 282
+_SPEC_LEGEND_H = 128
+
+
+def spectrogram(
+    src: Path, out: Path, color: str = "magma", pre: str = "", size: tuple[int, int] = (3840, 1440)
+) -> Path:
+    """Full-track spectrogram: showspectrumpic log scale with a frequency legend.
+
+    *color* selects the colormap; *pre* is an optional leading lavfi stage
+    (e.g. a pan expression to render the side channel only); *size* is the
+    emitted image dimensions in pixels.
+    """
+    ensure_available()
+    plot_w = max(size[0] - _SPEC_LEGEND_W, 64)
+    plot_h = max(size[1] - _SPEC_LEGEND_H, 64)
+    lavfi = (
+        f"{pre}showspectrumpic=s={plot_w}x{plot_h}:mode=combined:color={color}:scale=log:legend=1"
+    )
+    args = ["ffmpeg", *BASE_FLAGS, "-y", "-i", str(src)]
+    if pre:
+        args += ["-filter_complex", lavfi]
+    else:
+        args += ["-lavfi", lavfi]
+    run(
+        [*args, str(out)],
+        summary=f"spectrogram image -> {out.name} {size[0]}x{size[1]}",
+    )
+    return out
+
+
+def cqt_spectrogram(src: Path, out: Path) -> Path:
+    """Constant-Q spectrogram snapshot: musical pitch axis for harmonics."""
+    ensure_available()
+    run(
+        [
+            "ffmpeg",
+            *BASE_FLAGS,
             "-y",
             "-i",
             str(src),
             "-lavfi",
-            "showspectrumpic=s=1536x512:mode=combined:color=magma:scale=log:legend=1",
+            "showcqt=s=1280x320:fps=1:count=8:csp=bt709",
+            "-frames:v",
+            "1",
             str(out),
-        ]
+        ],
+        summary=f"cqt spectrogram image -> {out.name}",
     )
     return out
+
+
+def waveform(src: Path, out: Path) -> Path:
+    """Full-track waveform envelope, L/R split for dynamics readout."""
+    ensure_available()
+    run(
+        [
+            "ffmpeg",
+            *BASE_FLAGS,
+            "-y",
+            "-i",
+            str(src),
+            "-lavfi",
+            "showwavespic=s=1280x320:colors=white|cyan:split_channels=1",
+            str(out),
+        ],
+        summary=f"waveform image -> {out.name}",
+    )
+    return out
+
+
+def aphasemeter(src: Path) -> str:
+    """Stereo phase correlation telemetry, aggregated from the meter frames."""
+    ensure_available()
+    proc = run_full(
+        [
+            "ffmpeg",
+            *BASE_FLAGS,
+            "-nostats",
+            "-i",
+            str(src),
+            "-af",
+            "aphasemeter=video=0,ametadata=print:key=lavfi.aphasemeter.phase:file=-",
+            "-f",
+            "null",
+            "-",
+        ]
+    )
+    result = _aggregate_phases(proc.stdout + "\n" + proc.stderr)
+    log.info("ffmpeg: phase correlation telemetry: %s", result)
+    return result
+
+
+_PHASE_RE = re.compile(r"lavfi\.aphasemeter\.phase=([-\d.eE+naif]+)")
+_PHASE_NUM_RE = re.compile(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?")
+
+
+def _aggregate_phases(text: str) -> str:
+    """Summarize per-frame phase correlation samples into min/max/avg."""
+    values: list[float] = []
+    for match in _PHASE_RE.finditer(text):
+        raw = match.group(1).strip()
+        if raw.endswith(("n", "na", "inf", "-inf")) or raw in ("nan", ""):
+            continue
+        num = _PHASE_NUM_RE.search(raw)
+        if num is None:
+            continue
+        values.append(float(num.group(0)))
+    if not values:
+        return "no phase correlation samples found"
+    return (
+        f"phase correlation samples={len(values)} "
+        f"min={min(values):.3f} max={max(values):.3f} avg={sum(values) / len(values):.3f}"
+    )
+
+
+def astats_summary(src: Path) -> str:
+    """Time-domain level/crest statistics summary (RMS, peak, crest factor)."""
+    ensure_available()
+    proc = run_full(
+        [
+            "ffmpeg",
+            *BASE_FLAGS,
+            "-nostats",
+            "-i",
+            str(src),
+            "-af",
+            "astats=metadata=1:reset=0,ametadata=print:file=-",
+            "-f",
+            "null",
+            "-",
+        ]
+    )
+    text = proc.stdout + "\n" + proc.stderr
+    picks: dict[str, str] = {}
+    for key in ("RMS_level", "Peak_level", "Crest_factor", "Flat_factor"):
+        # the last Overall.* value is the whole-track aggregate; some keys
+        # (Crest_factor) only exist per channel, so fall back to the last value
+        matches = re.findall(rf"lavfi\.astats\.Overall\.{key}=([-\d.eEnaif]+)", text)
+        if not matches:
+            matches = re.findall(rf"lavfi\.astats\.\d\.{key}=([-\d.eEnaif]+)", text)
+        picks[key] = matches[-1] if matches else "?"
+    lines = [f"{k.lower()}: {v}" for k, v in picks.items()]
+    log.info(
+        "ffmpeg: astats time-domain: rms=%s peak=%s crest=%s flat=%s",
+        picks["RMS_level"],
+        picks["Peak_level"],
+        picks["Crest_factor"],
+        picks["Flat_factor"],
+    )
+    return "\n".join(lines) + "\n"
+
+
+def spectral_stats(src: Path) -> str:
+    """Spectral centroid/spread/crest/flux summary (brightness + change proxy)."""
+    ensure_available()
+    proc = run_full(
+        [
+            "ffmpeg",
+            *BASE_FLAGS,
+            "-nostats",
+            "-i",
+            str(src),
+            "-af",
+            "aspectralstats=win_size=2048:measure=centroid+spread+crest+flux,"
+            "ametadata=print:file=-",
+            "-f",
+            "null",
+            "-",
+        ]
+    )
+    text = proc.stdout + "\n" + proc.stderr
+    # aspectralstats emits per-frame values: aggregate across frames/channels
+    agg: dict[str, list[float]] = {k: [] for k in ("centroid", "spread", "crest", "flux")}
+    for key, values in agg.items():
+        for match in re.finditer(rf"lavfi\.aspectralstats\.\d\.{key}=([-+\d.eEnaif]+)", text):
+            raw = match.group(1)
+            if raw.endswith(("n", "inf")) or raw in ("nan", ""):
+                continue
+            values.append(float(raw))
+    lines = []
+    parts = []
+    for key, values in agg.items():
+        if values:
+            lines.append(f"{key}: avg={sum(values) / len(values):.2f} max={max(values):.2f}")
+            parts.append(f"{key} avg={sum(values) / len(values):.2f} max={max(values):.2f}")
+        else:
+            lines.append(f"{key}: n/a")
+            parts.append(f"{key} n/a")
+    log.info("ffmpeg: aspectralstats spectral: %s", ", ".join(parts))
+    return "\n".join(lines) + "\n"
 
 
 _LBRACE_RE = re.compile(r"\{")
@@ -117,6 +465,7 @@ def loudnorm(src: Path) -> dict[str, Any]:
         [
             "ffmpeg",
             "-hide_banner",
+            "-nostdin",
             "-nostats",
             "-i",
             str(src),
@@ -125,7 +474,8 @@ def loudnorm(src: Path) -> dict[str, Any]:
             "-f",
             "null",
             "-",
-        ]
+        ],
+        summary="loudness measurement",
     )
     # loudnorm prints its measurement JSON through av_log (stderr)
     block = extract_json_block(proc.stdout + "\n" + proc.stderr)
@@ -137,20 +487,34 @@ def loudnorm(src: Path) -> dict[str, Any]:
     except json.JSONDecodeError as exc:
         msg = f"loudnorm JSON parse failed for {src}: {exc}"
         raise FfmpegError(msg) from exc
+    log.info("loudnorm measurement: %s", data)
     return data
 
 
-_EBUR128_M_RE = re.compile(r"M:(-?\d+(?:\.\d+)?)")
+# the meter prints "M:" right-padded ("M: -36.9") for non-silent values and
+# glued ("M:-120.7") while silent, so allow any amount of whitespace
+_EBUR128_M_RE = re.compile(r"M:\s*(-?\d+(?:\.\d+)?)")
+_EBUR128_SUMMARY_NUM_RE = re.compile(
+    r"(I|LRA|LRA low|LRA high|Threshold):\s*(-?[\d.]+) LU(?:FS|S)?"
+)
 
 
-def ebur128(src: Path) -> str:
-    """EBU R128 momentary-loudness dump parsed from the filter's log output."""
+def ebur128(src: Path) -> dict[str, Any]:
+    """EBU R128 loudness measurement, parsed into a dict.
+
+    Runs the ebur128 filter, then parses both the per-frame momentary-loudness
+    ticks and the final multi-line Summary report (I/LRA/thresholds) into one
+    dict. Also returns the raw stderr under key "raw" for the ebur128.txt dump.
+    """
     ensure_available()
     proc = run_full(
         [
             "ffmpeg",
             "-hide_banner",
+            "-nostdin",
             "-nostats",
+            "-loglevel",
+            "info",
             "-i",
             str(src),
             "-af",
@@ -158,22 +522,37 @@ def ebur128(src: Path) -> str:
             "-f",
             "null",
             "-",
-        ]
+        ],
+        summary="ebur128 loudness measurement",
     )
     return extract_metadata(proc.stderr)
 
 
-def extract_metadata(text: str) -> str:
-    """Keep only ebur128 M/S/I/LRA summary lines from ffmpeg stderr."""
-    lines = [
-        ln.strip()
-        for ln in text.splitlines()
-        if "TARGET:" in ln and ("M:" in ln or "Summary" in ln)
-    ]
-    values = _EBUR128_M_RE.findall(text)
-    if values:
-        lines.append(f"momentary_lufs min={min(map(float, values))} max={max(map(float, values))}")
-    return "\n".join(lines) + ("\n" if lines else "")
+def extract_metadata(text: str) -> dict[str, Any]:
+    """Parse ebur128 stderr into a dict: momentary-loudness stats + final I/LRA."""
+    data: dict[str, Any] = {}
+    momentary = [float(v) for v in _EBUR128_M_RE.findall(text)]
+    if momentary:
+        data["momentary_samples"] = len(momentary)
+        data["momentary_min_lufs"] = round(min(momentary), 1)
+        data["momentary_max_lufs"] = round(max(momentary), 1)
+        data["momentary_avg_lufs"] = round(sum(momentary) / len(momentary), 1)
+    # final report: take the LAST match of each key (the Summary block wins
+    # over any earlier per-frame values that share the same key names)
+    summary = {key: float(val) for key, val in _EBUR128_SUMMARY_NUM_RE.findall(text)}
+    if "lra" in summary:  # only trust the summary once we have the final report
+        data["integrated_lufs"] = summary.get("i", 0.0)
+        data["lra_lufs"] = summary["lra"]
+        for key in ("lra_low", "lra_high", "threshold"):
+            if key in summary:
+                data[f"{key}_lufs"] = summary[key]
+    data["raw"] = text
+    if len(data) > 1:  # more than just the empty "raw" key
+        log.info(
+            "ebur128: %s",
+            ", ".join(f"{k}={v}" for k, v in data.items() if k != "raw"),
+        )
+    return data
 
 
 def extract_segment(src: Path, out: Path, start: float, end: float) -> Path:
@@ -182,6 +561,7 @@ def extract_segment(src: Path, out: Path, start: float, end: float) -> Path:
     run(
         [
             "ffmpeg",
+            *BASE_FLAGS,
             "-y",
             "-i",
             str(src),
@@ -192,7 +572,8 @@ def extract_segment(src: Path, out: Path, start: float, end: float) -> Path:
             "-c",
             "copy",
             str(out),
-        ]
+        ],
+        summary=f"extract {out.name} [{start:.3f}, {end:.3f}]",
     )
     return out
 
@@ -206,7 +587,7 @@ def av1_encoder() -> str:
     if _AV1_ENCODER:
         return _AV1_ENCODER
     ensure_available()
-    encoders = run(["ffmpeg", "-hide_banner", "-encoders"])
+    encoders = run(["ffmpeg", "-hide_banner", "-nostdin", "-encoders"], summary="list encoders")
     for candidate in ("av1_nvenc", "libsvtav1"):
         if re.search(rf"^ V[^ ]* {candidate}", encoders, re.MULTILINE):
             _AV1_ENCODER = candidate
@@ -226,6 +607,7 @@ def mux_audio(video: Path, audio: Path, out: Path) -> Path:
     run(
         [
             "ffmpeg",
+            *BASE_FLAGS,
             "-y",
             "-i",
             str(video),
@@ -241,7 +623,8 @@ def mux_audio(video: Path, audio: Path, out: Path) -> Path:
             "aac",
             "-shortest",
             str(out),
-        ]
+        ],
+        summary=f"mux audio -> {out.name}",
     )
     return out
 
@@ -283,11 +666,12 @@ def compress_args(src: Path, out: Path, encoder: str) -> list[str]:
     else:
         msg = f"unsupported AV1 encoder {encoder!r}"
         raise FfmpegError(msg)
-    return ["ffmpeg", "-y", "-i", str(src), *codec, "-c:a", "copy", str(out)]
+    return ["ffmpeg", *BASE_FLAGS, "-y", "-i", str(src), *codec, "-c:a", "copy", str(out)]
 
 
 def compress_av1(src: Path, out: Path, encoder: str = "") -> Path:
     """Workflow 7c: re-encode to AV1 (defaults from TASK.md 7c)."""
     ensure_available()
-    run(compress_args(src, out, encoder or av1_encoder()))
+    enc = encoder or av1_encoder()
+    run(compress_args(src, out, enc), summary=f"compress AV1 ({enc}) -> {out.name}")
     return out

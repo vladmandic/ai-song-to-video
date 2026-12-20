@@ -8,7 +8,7 @@ Run standalone: `python -m app.init` or via `socials init`.
 from __future__ import annotations
 
 import argparse
-import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 from app import config
@@ -52,17 +52,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _copy_media(src: Path, dst: Path) -> Path:
+def _place_media(src: Path, dst: Path, convert: Callable[[Path, Path], Path]) -> Path:
     if not src.is_file():
         msg = f"input file not found: {src}"
         raise ConfigError(msg)
     dst.parent.mkdir(parents=True, exist_ok=True)
     if _same_file(src, dst):
         # e.g. a file uploaded straight into its final season location
-        log.info("%s already in place; skipping copy", dst)
+        log.info("%s already in place; skipping", dst)
         return dst
-    shutil.copy2(src, dst)
-    log.info("copied %s -> %s", src, dst)
+    log.info("converting %s -> %s", src, dst)
+    convert(src, dst)
     return dst
 
 
@@ -81,9 +81,18 @@ def initialize(args: argparse.Namespace) -> Path:
 
     dirs = season_dirs(root, account, season)
     season_config_path = dirs["base"] / "config.json"
-    if season_config_path.exists() and not args.force:
-        msg = f"season already exists: {season_config_path} (use --force to re-init)"
-        raise ConfigError(msg)
+    if season_config_path.exists():
+        if not args.force:
+            msg = f"season already exists: {season_config_path} (use --force to re-init)"
+            raise ConfigError(msg)
+        # re-init with a new song: drop stale segments so they cannot mix with
+        # the new analysis (config is rewritten below; prompts/captions/manifests
+        # reference the old song by sha and are stale by design)
+        for stale in sorted(dirs["audio"].glob("e??-??????-??????.mp3")):
+            stale.unlink()
+        log.info("re-initializing %s/%s; removed stale episode segments", account, season)
+    else:
+        dirs["base"].mkdir(parents=True, exist_ok=True)
 
     # main config (keep an existing one unless llm args are explicitly changed)
     project_config_path = root / "config.json"
@@ -117,15 +126,23 @@ def initialize(args: argparse.Namespace) -> Path:
     for key in ("audio", "analysis", "asr", "prompt", "image", "image_analysis", "video"):
         dirs[key].mkdir(parents=True, exist_ok=True)
 
-    # media: audio renamed <account>-<season>-song.<ext>, original song name recorded
+    # media: normalized on copy - song -> 44.1 kHz mp3, images -> RGB jpeg
     audio_src = Path(args.audio)
-    song_stem = f"{account}-{season}-song{audio_src.suffix.lower()}"
-    _copy_media(audio_src, dirs["audio"] / song_stem)
+    song_stem = f"{account}-{season}-song.mp3"
+    _place_media(audio_src, dirs["audio"] / song_stem, ffmpeg_tools.normalize_song)
     char_src = Path(args.image)
-    _copy_media(char_src, dirs["image"] / f"char-{char_src.stem}{char_src.suffix.lower()}")
+    _place_media(
+        char_src,
+        dirs["image"] / f"char-{char_src.stem}.jpg",
+        ffmpeg_tools.normalize_image,
+    )
     if args.style_image:
         style_src = Path(args.style_image)
-        _copy_media(style_src, dirs["image"] / f"style-{style_src.stem}{style_src.suffix.lower()}")
+        _place_media(
+            style_src,
+            dirs["image"] / f"style-{style_src.stem}.jpg",
+            ffmpeg_tools.normalize_image,
+        )
 
     season_cfg = SeasonConfig(
         account=account,

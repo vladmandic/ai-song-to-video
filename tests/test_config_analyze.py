@@ -86,17 +86,18 @@ def test_episode_id_and_validation() -> None:
 
 
 def test_timecode_zero_padded_hhmmss() -> None:
-    assert timecode(0) == "000000"
-    assert timecode(83) == "000123"  # 00h 01m 23s
-    assert timecode(123) == "000203"  # 00h 02m 03s
-    assert timecode(3661) == "010101"
-    assert timecode(-5) == "000000"
+    assert timecode(0) == "000000.00"
+    assert timecode(83) == "000123.00"  # 00h 01m 23s
+    assert timecode(123.456) == "000203.46"  # centisecond rounding
+    assert timecode(3661) == "010101.00"
+    assert timecode(-5) == "000000.00"
+    assert timecode(59.9997) == "000100.00"  # centis carry rolls into minutes
 
 
-def test_new_episode_file_naming(tmp_path) -> None:
+def test_new_episode_file_naming(tmp_path) -> None:  # HHMMSS.cc timecodes
     path, tc = new_episode_file(tmp_path, "e01", 83.0, 105.0)
-    assert path.name == "e01-000123-000145.mp3"
-    assert tc == "000123-000145"
+    assert path.name == "e01-000123.00-000145.00.mp3"
+    assert tc == "000123.00-000145.00"
 
 
 def test_strip_code_fence() -> None:

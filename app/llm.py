@@ -27,10 +27,16 @@ from app.logger import log
 MAX_RETRIES = 3
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
 _LLM_SEQ = itertools.count(1)
+_llm_time = 0.0
 
 
 class LlmError(Exception):
     """Raised when the LLM call fails or returns unusable output."""
+
+
+def llm_time() -> float:
+    """Process-lifetime seconds spent waiting on LLM chat completions."""
+    return _llm_time
 
 
 def image_data_uri(path: Path) -> str:
@@ -82,14 +88,18 @@ def chat(
     ]
     if capture is not None:
         write_request_capture(capture, llm, messages)
+    global _llm_time  # pyrefly: ignore[bad-assignment]
+    started = time.monotonic()
     try:
         response = client.chat.completions.create(
             model=llm.model,
             messages=cast(Any, messages),  # openai TypedDict params vs dynamic dicts
         )
     except Exception as exc:  # openai API/connection errors -> retryable LlmError
+        _llm_time += time.monotonic() - started
         msg = f"LLM request failed: {exc}"
         raise LlmError(msg) from exc
+    _llm_time += time.monotonic() - started
     if not response.choices:
         msg = "LLM returned no choices"
         raise LlmError(msg)
@@ -193,6 +203,8 @@ def chat_json(
         try:
             text = chat(llm, system, full_prompt, images, capture=capture)
             data = parse_json(text)
+            if isinstance(data, dict):  # show what was analyzed and to what end
+                log.info("llm json: %s", data)
             result = validate(data) if validate is not None else data
         except (
             LlmError,

@@ -9,6 +9,7 @@ each episode segment. Idempotent: reuse artifacts newer than the source audio,
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import re
@@ -24,11 +25,14 @@ from app.logger import log
 DURATION_TOLERANCE = 0.5  # episode duration is a target +/- 50%
 DRIFT_WARN_SECONDS = 2.0
 
+SONG_SHA_NAME = "song.sha256"  # sidecar recording which song the analysis describes
+
 INSIGHTS_SYSTEM = (
     "You are a music analyst. Reply with strict JSON only, no prose."
     " Keys: genre (string), mood (string), tempo_bpm (number), key (string),"
     " energy (number 0-10), sections (array of {label, start, end} objects"
-    " describing notable sections or transitions)."
+    " describing notable sections or transitions; start/end are seconds with"
+    " up to 2 decimal places, e.g. 63.48)."
 )
 EPISODES_SYSTEM = (
     "You are a music video editor choosing episode segments. Reply with strict JSON only."
@@ -91,7 +95,7 @@ def validate_episodes(
     return spans
 
 
-_M_LUFS_RE = re.compile(r"M:(-?\d+(?:\.\d+)?)")
+_M_LUFS_RE = re.compile(r"M:\s*(-?\d+(?:\.\d+)?)")
 
 
 def summarize_ebur128(text: str) -> str:
@@ -105,6 +109,59 @@ def summarize_ebur128(text: str) -> str:
     )
 
 
+def song_sha(path: Path) -> str:
+    """sha256 of the song file bytes (analysis staleness key)."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _fmt_mmss(seconds: Any) -> str:
+    """Seconds as mm:ss.cc, tolerating missing/junk values from LLM output."""
+    if not isinstance(seconds, (int, float)):
+        return "?"
+    centis = round((seconds % 1) * 100)
+    if centis == 100:  # 59.9997 rounds up; keep it inside the same minute
+        centis = 99
+    return f"{int(seconds) // 60:02d}:{int(seconds) % 60:02d}.{centis:02d}"
+
+
+def _log_insights(insights: dict[str, Any]) -> None:
+    """Log what the LLM concluded from the audio so the run stays transparent."""
+    # long free-text values go in quotes so field boundaries are unambiguous
+    log.info(
+        "insights: genre='%s' mood='%s' key='%s' tempo=%sbpm energy=%s",
+        insights.get("genre", "?"),
+        insights.get("mood", "?"),
+        insights.get("key", "?"),
+        insights.get("tempo_bpm", "?"),
+        insights.get("energy", "?"),
+    )
+    sections = insights.get("sections")
+    if isinstance(sections, list):
+        for section in sections:
+            if isinstance(section, dict):
+                log.info(
+                    "section %s-%s: '%s'",
+                    _fmt_mmss(section.get("start")),
+                    _fmt_mmss(section.get("end")),
+                    section.get("label", "?"),
+                )
+
+
+def _analysis_is_fresh(analysis_dir: Path, song: Path, force: bool) -> bool:
+    """True only when the recorded song sha matches the current song file.
+
+    Content-based, so a re-init that swapped in a different song (even with an
+    older mtime) is correctly detected as stale.
+    """
+    if force:
+        return False
+    sha_path = analysis_dir / SONG_SHA_NAME
+    insights_path = analysis_dir / "insights.json"
+    if not sha_path.is_file() or not insights_path.is_file():
+        return False
+    return sha_path.read_text(encoding="utf-8").strip() == song_sha(song)
+
+
 def analyze(root: Path, account: str, season: str, force: bool) -> int:
     ffmpeg_tools.ensure_available()
     cfg = load_season_config(root, account, season)
@@ -116,29 +173,61 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     project = config.load_project_config(root)
     llm = project.llm
     total = ffmpeg_tools.probe_duration(song)
-    log.info("song: %s duration=%.1fs", song, total)
+    log.info("song: '%s' duration=%.1fs", song, total)
+    tags = ffmpeg_tools.probe_tags(song)
+    if tags:
+        log.info("song tags: %s", ", ".join(f"{k}='{v}'" for k, v in tags.items()))
 
     insights_path = dirs["analysis"] / "insights.json"
-    fresh = (
-        not force
-        and insights_path.is_file()
-        and insights_path.stat().st_mtime >= song.stat().st_mtime
-    )
+    fresh = _analysis_is_fresh(dirs["analysis"], song, force)
 
     if fresh:
-        log.info("reusing %s (newer than source audio; --force to redo)", insights_path.name)
+        log.info("reusing %s (song sha matches; --force to redo)", insights_path.name)
         insights = _load_json_object(insights_path)
+        _log_insights(insights)
     else:
-        ffmpeg_tools.spectrogram(song, dirs["analysis"] / "spec_full.png")
+        if (
+            not _analysis_is_fresh(dirs["analysis"], song, force=False)
+            and (dirs["analysis"] / "insights.json").is_file()
+        ):
+            log.info("song changed since last analysis; regenerating")
+        analysis = dirs["analysis"]
+        ffmpeg_tools.spectrogram(song, analysis / "spec_full.png")
+        ffmpeg_tools.cqt_spectrogram(song, analysis / "spec_cqt.png")
+        ffmpeg_tools.waveform(song, analysis / "wave.png")
+        ffmpeg_tools.spectrogram(
+            song,
+            analysis / "spec_side.png",
+            color="fire",
+            pre="pan=mono|c0=0.5*FL-0.5*FR,",
+        )
         loudness = ffmpeg_tools.loudnorm(song)
-        config.save_json(dirs["analysis"] / "loudnorm.json", loudness)
-        (dirs["analysis"] / "ebur128.txt").write_text(ffmpeg_tools.ebur128(song), encoding="utf-8")
-        ebur128_text = (dirs["analysis"] / "ebur128.txt").read_text(encoding="utf-8")
+        config.save_json(analysis / "loudnorm.json", loudness)
+        measure = ffmpeg_tools.ebur128(song)
+        ebur128_text = str(measure.pop("raw", ""))
+        (analysis / "ebur128.txt").write_text(ebur128_text, encoding="utf-8")
+        measure_sans_raw = dict(measure)
+        telemetry = {
+            "phase_correlation": ffmpeg_tools.aphasemeter(song),
+            "time_domain": ffmpeg_tools.astats_summary(song),
+            "spectral": ffmpeg_tools.spectral_stats(song),
+        }
+        (analysis / "telemetry.txt").write_text(
+            "\n".join(f"[{name}]\n{text}" for name, text in telemetry.items()), encoding="utf-8"
+        )
+        telemetry_lines = "\n".join(f"  {name}: {text.strip()}" for name, text in telemetry.items())
+        tag_line = (
+            ", ".join(f"{k}={v}" for k, v in tags.items()) if tags else "none (untagged file)"
+        )
         prompt = (
             f"Song name: {cfg.song}. Duration: {total:.1f}s.\n"
-            f"Loudness measurement JSON: {json.dumps(loudness)}\n"
+            f"Embedded file metadata (may be wrong or misleading; trust your "
+            f"analysis of the audio over it): {tag_line}\n"
+            f"Loudness measurement: {json.dumps(measure_sans_raw)}\n"
             f"Loudness summary: {summarize_ebur128(ebur128_text)}\n"
-            "The attached image is the full-track spectrogram.\n"
+            f"Stereo/spectral telemetry:\n{telemetry_lines}\n"
+            "Attached images: linear spectrogram, constant-Q (pitch-aligned) spectrogram, "
+            "L/R waveform envelope, side-only spectrogram.\n"
             "Describe genre, mood, tempo, key, energy, and notable sections/transitions."
         )
         insights = llm_tools.chat_json(
@@ -146,11 +235,18 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
             INSIGHTS_SYSTEM,
             prompt,
             validate=validate_insights,
-            images=[dirs["analysis"] / "spec_full.png"],
-            capture=dirs["analysis"],
+            images=[
+                analysis / "spec_full.png",
+                analysis / "spec_cqt.png",
+                analysis / "wave.png",
+                analysis / "spec_side.png",
+            ],
+            capture=analysis,
         )
         config.save_json(insights_path, insights)
+        (dirs["analysis"] / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
         log.info("insights: %s", insights_path)
+        _log_insights(insights)
 
     episodes_data = _load_or_request_episodes(cfg, dirs, song, insights, total, llm, fresh, force)
     if episodes_data is None:
@@ -187,12 +283,22 @@ def _load_or_request_episodes(
         log.info("reusing %s", episodes_path.name)
         existing = _load_json_object(episodes_path)["episodes"]
         if isinstance(existing, list) and existing:
+            for entry in existing:
+                if isinstance(entry, dict):
+                    log.info(
+                        "segment %s: %s-%s -> %s",
+                        entry.get("id", "?"),
+                        _fmt_mmss(entry.get("start")),
+                        _fmt_mmss(entry.get("end")),
+                        entry.get("file", "?"),
+                    )
             return existing
         log.warning("%s: unusable entries; re-requesting", episodes_path.name)
     prompt = (
-        f"Track duration: {total:.1f}s. Insights: {json.dumps(insights)}.\n"
+        f"Track duration: {total:.2f}s. Insights: {json.dumps(insights)}.\n"
         f"Pick {cfg.episode_count} episode segments of about {cfg.episode_duration:.0f}s each "
-        f"(approximate, the most engaging parts). Segments must not overlap.\n"
+        f"(the most engaging parts). Segments must not overlap.\n"
+        "Reply with start/end in seconds with up to 2 decimal places (e.g. 63.48).\n"
         'Reply: {"episodes": [{"start": <seconds>, "end": <seconds>}, ...]}'
     )
     spans = llm_tools.chat_json(
@@ -210,6 +316,14 @@ def _load_or_request_episodes(
         out, tc = new_episode_file(dirs["audio"], ep, start, end)
         entry = {"id": ep, "start": start, "end": end, "file": out.name, "timecode": tc}
         entries.append(entry)
+        log.info(
+            "segment %s: %s-%s -> %s (%s)",
+            ep,
+            _fmt_mmss(start),
+            _fmt_mmss(end),
+            out.name,
+            tc,
+        )
     # prune segment files from a previous episode selection so find_segment
     # glob fallbacks can't pick stale spans (eNN- prefix only: never the song copy)
     keep = {entry["file"] for entry in entries}

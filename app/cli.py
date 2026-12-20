@@ -7,6 +7,7 @@ thin subcommand router so both invocation styles share one parser surface.
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Callable
 
 from app.logger import log
@@ -16,14 +17,14 @@ HELP = """socials - episodic music video generator
 usage: socials <command> [options]
 
 commands:
-  init           initialize a season project (workflow 1)
-  audio          analyze season audio (workflow 2)
-  asr            extract vocals + lyrics (workflow 3)
-  image          analyze character/style images (workflow 4, needs LLM vision)
-  prompts        generate per-episode video prompts (workflow 5)
-  caption        generate per-episode post captions (workflow 6)
-  video          generate episode videos + manifest (workflow 7)
-  serve          run the REST API server (workflow 8)
+  init           initialize a season project
+  audio          analyze season audio
+  asr            extract vocals + lyrics
+  image          analyze character/style images
+  prompts        generate per-episode video prompts
+  caption        generate per-episode post captions
+  video          generate episode videos + manifest
+  serve          run the REST API server
 
 run `socials <command> --help` for per-command options.
 """
@@ -55,7 +56,18 @@ def main(argv: list[str] | None = None) -> int:
     if handler is None:
         log.error("unknown command '%s'; expected one of: %s", command, ", ".join(commands))
         return 2
-    return handler(rest)
+    from app import ffmpeg as ffmpeg_tools
+    from app import llm as llm_tools
+
+    started = time.monotonic()
+    code = handler(rest)
+    log.info(
+        "time: total=%.2f ffmpeg=%.2f llm=%.2f",
+        time.monotonic() - started,
+        ffmpeg_tools.ffmpeg_time(),
+        llm_tools.llm_time(),
+    )
+    return code
 
 
 if __name__ == "__main__":

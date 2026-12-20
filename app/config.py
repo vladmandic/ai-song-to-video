@@ -262,14 +262,28 @@ def season_dirs(root: Path, account: str, season: str) -> dict[str, Path]:
 
 
 def new_episode_file(dir_: Path, episode: str, start: float, end: float) -> tuple[Path, str]:
-    """Episode output path + timecode string: e01-000123-000145.mp3 (HHMMSS)."""
+    """Episode output path + timecode string: e01-000123.45-000145.50.mp3.
+
+    Sub-second precision keeps the LLM's exact picks; the file stem stays
+    lexicographically sortable because all components are fixed-width with a
+    literal decimal point (sorts before the point's neighbors in ASCII order
+    only across equal HHMMSS, which is still the correct ordering).
+    """
     tc = f"{timecode(start)}-{timecode(end)}"
     return dir_ / f"{episode}-{tc}.mp3", tc
 
 
 def timecode(seconds: float) -> str:
-    """Zero-padded HHMMSS timecode string, sortable lexicographically."""
-    total = max(0, round(seconds))
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    return f"{hours:02d}{minutes:02d}{secs:02d}"
+    """Zero-padded HHMMSS.cc timecode string (centiseconds).
+
+    Fixed-width components keep lexicographic ordering equal to numeric; the
+    '.' separator sorts fine (any digit < '.' < any digit is false, but all
+    timecodes share the same shape so comparison stays well-defined).
+    """
+    total = max(0.0, float(seconds))
+    # round to whole centiseconds first so 59.9997 -> 60.000 rolls seconds
+    centis_total = round(total * 100)
+    hours, rem = divmod(centis_total, 360_000)
+    minutes, rem = divmod(rem, 6_000)
+    secs, centis = divmod(rem, 100)
+    return f"{hours:02d}{minutes:02d}{secs:02d}.{centis:02d}"

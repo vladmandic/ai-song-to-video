@@ -73,6 +73,7 @@ class TestTimecode:
         assert parse_timecode_seconds("000000") == 0.0
         assert parse_timecode_seconds("000203") == 123.0
         assert parse_timecode_seconds("010000") == 3600.0
+        assert parse_timecode_seconds("000203.45") == 123.45
 
     def test_invalid(self):
         with pytest.raises(ValueError, match="invalid timecode"):
@@ -126,7 +127,7 @@ class TestRenderAndVerify:
         assert header["account"] == "testacc"
         assert header["season"] == "s01"
         assert header["episode"] == "e01"
-        assert header["span"] == "000231-000246"
+        assert header["span"] == "000231.00-000246.00"
         assert header["provider"] == "pixverse"
         assert "@character b" in body
         assert body in text
@@ -158,4 +159,4 @@ class TestRenderAndVerify:
     def test_lyrics_hint_section(self):
         text = self._render(hints=[(152.0, 154.0, "hey")])
         assert "Lyric cues" in text
-        assert "(000232) hey" in text
+        assert "(000232.00) hey" in text
