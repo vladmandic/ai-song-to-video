@@ -176,6 +176,7 @@ class SeasonConfig:
     theme: str = ""
     song: str = ""
     song_file: str = ""
+    video_file: str = ""  # source video in audio/ when the season started from --video
     path: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -235,7 +236,7 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
         if name in extra and not isinstance(extra[name], str):
             msg = f"{path}: '{name}' must be a string, got {type(extra[name]).__name__}"
             raise ConfigError(msg)
-    for name in ("song", "song_file"):
+    for name in ("song", "song_file", "video_file"):
         if name in extra and not isinstance(extra[name], str):
             msg = f"{path}: '{name}' must be a string, got {type(extra[name]).__name__}"
             raise ConfigError(msg)

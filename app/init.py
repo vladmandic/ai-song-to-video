@@ -8,6 +8,7 @@ Run standalone: `python -m app.init` or via `socials init`.
 from __future__ import annotations
 
 import argparse
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -36,10 +37,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project-root", default=DEFAULT_PROJECT_ROOT)
     parser.add_argument("--account", required=True, help="account name [a-z0-9_-]+")
     parser.add_argument("--season", required=True, help="season id, e.g. s01")
-    parser.add_argument("--audio", required=True, help="source song audio file")
+    parser.add_argument("--audio", default="", help="source song audio file")
+    parser.add_argument(
+        "--video", default="", help="source video file; its audio track is extracted to mp3"
+    )
     parser.add_argument("--image", required=True, help="character image file")
     parser.add_argument("--style-image", default="", help="optional style image file")
-    parser.add_argument("--episodes", type=int, default=8)
+    parser.add_argument(
+        "--episodes",
+        default="8",
+        help="episode count (1-99) or 'auto' (song length / episode duration)",
+    )
     parser.add_argument("--episode-duration", type=float, default=15.0)
     parser.add_argument("--provider", default=DEFAULT_PROVIDER)
     parser.add_argument("--provider-model", default=DEFAULT_PROVIDER_MODEL)
@@ -66,6 +74,21 @@ def _place_media(src: Path, dst: Path, convert: Callable[[Path, Path], Path]) ->
     return dst
 
 
+def _parse_episodes(raw: str) -> int | None:
+    """Episode count: an int, or None for the 'auto' sentinel."""
+    if raw.strip().lower() == "auto":
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        msg = f"--episodes must be an integer or 'auto', got: {raw!r}"
+        raise ConfigError(msg) from None
+    if not 1 <= value <= 99:
+        msg = f"--episodes out of range (1-99): {value}"
+        raise ConfigError(msg)
+    return value
+
+
 def _same_file(a: Path, b: Path) -> bool:
     try:
         return a.samefile(b)
@@ -77,6 +100,10 @@ def initialize(args: argparse.Namespace) -> Path:
     root = Path(args.project_root)
     account = config.validate_name(args.account, "account")
     season = config.validate_season(args.season)
+    if bool(args.audio) == bool(args.video):
+        msg = "init needs exactly one of --audio or --video"
+        raise ConfigError(msg)
+    episode_spec = _parse_episodes(str(args.episodes))
     ffmpeg_tools.ensure_available()
 
     dirs = season_dirs(root, account, season)
@@ -88,7 +115,7 @@ def initialize(args: argparse.Namespace) -> Path:
         # re-init with a new song: drop stale segments so they cannot mix with
         # the new analysis (config is rewritten below; prompts/captions/manifests
         # reference the old song by sha and are stale by design)
-        for stale in sorted(dirs["audio"].glob("e??-??????-??????.mp3")):
+        for stale in sorted(dirs["audio"].glob("e??-??????-??????.mp[34]")):
             stale.unlink()
         log.info("re-initializing %s/%s; removed stale episode segments", account, season)
     else:
@@ -126,10 +153,26 @@ def initialize(args: argparse.Namespace) -> Path:
     for key in ("audio", "analysis", "asr", "prompt", "image", "image_analysis", "video"):
         dirs[key].mkdir(parents=True, exist_ok=True)
 
-    # media: normalized on copy - song -> 44.1 kHz mp3, images -> RGB jpeg
-    audio_src = Path(args.audio)
-    song_stem = f"{account}-{season}-song.mp3"
-    _place_media(audio_src, dirs["audio"] / song_stem, ffmpeg_tools.normalize_song)
+    # media: normalized on copy - song -> 44.1 kHz mp3, images -> RGB jpeg.
+    # --video: keep the source video in audio/ (episode video segments are cut
+    # from it) and extract its audio track as the song.
+    song_stem = f"{account}-{season}-song"
+    video_file = ""
+    if args.video:
+        video_src = Path(args.video)
+        if not video_src.is_file():
+            msg = f"input file not found: {video_src}"
+            raise ConfigError(msg)
+        video_dst = dirs["audio"] / f"{song_stem}{video_src.suffix.lower()}"
+        if not _same_file(video_src, video_dst):
+            log.info('copying video file="%s" -> file="%s"', video_src, video_dst)
+            shutil.copy2(video_src, video_dst)
+        ffmpeg_tools.normalize_song(video_dst, dirs["audio"] / f"{song_stem}.mp3")
+        audio_src = video_dst
+        video_file = video_dst.name
+    else:
+        audio_src = Path(args.audio)
+        _place_media(audio_src, dirs["audio"] / f"{song_stem}.mp3", ffmpeg_tools.normalize_song)
     char_src = Path(args.image)
     _place_media(
         char_src,
@@ -144,6 +187,18 @@ def initialize(args: argparse.Namespace) -> Path:
             ffmpeg_tools.normalize_image,
         )
 
+    episodes = episode_spec
+    if episodes is None:
+        song_path = dirs["audio"] / f"{song_stem}.mp3"
+        song_duration = ffmpeg_tools.probe_duration(song_path)
+        episodes = max(1, round(song_duration / args.episode_duration))
+        log.info(
+            "episodes=auto -> %d (song duration=%.1fs target=%.1fs)",
+            episodes,
+            song_duration,
+            args.episode_duration,
+        )
+
     season_cfg = SeasonConfig(
         account=account,
         season=season,
@@ -151,11 +206,12 @@ def initialize(args: argparse.Namespace) -> Path:
         provider_model=args.provider_model,
         resolution=args.resolution,
         aspect_ratio=args.aspect_ratio,
-        episode_count=args.episodes,
+        episode_count=episodes,
         episode_duration=args.episode_duration,
         theme=args.theme,
         song=audio_src.stem,
-        song_file=song_stem,
+        song_file=f"{song_stem}.mp3",
+        video_file=video_file,
     )
     config.save_config(season_config_path, season_cfg.to_dict())
     log.info('season config: config="%s"', season_config_path)

@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from app.analyze import summarize_ebur128, validate_episodes, validate_insights
+from app.analyze import snap_to_cuts, summarize_ebur128, validate_episodes, validate_insights
 from app.analyze_image import validate_character, validate_style
 from app.config import (
     ConfigError,
@@ -192,3 +192,43 @@ def test_summarize_ebur128() -> None:
     assert "samples=2" in summary
     assert "min=-23.4" in summary
     assert summarize_ebur128("") == "no momentary loudness values found"
+
+
+def test_snap_to_cuts_moves_start_to_nearest_cut() -> None:
+    spans = [(0.0, 15.0), (30.0, 45.0)]
+    cuts = [29.2, 44.9]
+    snapped = snap_to_cuts(cuts, spans, target_duration=15.0)
+    assert snapped == [(0.0, 15.0), (29.2, 45.0)]  # ep2 snaps; ep1 start has no cut
+
+
+def test_snap_to_cuts_out_of_tolerance_is_left_alone() -> None:
+    spans = [(0.0, 15.0), (30.0, 45.0)]
+    # 20.0 and 41.0 are both >30% away from the 30.0 boundary window [21, 39]
+    assert snap_to_cuts([20.0, 41.0], spans, target_duration=15.0) == spans
+
+
+def test_snap_to_cuts_skips_candidate_not_past_previous_end() -> None:
+    spans = [(0.0, 15.4), (15.5, 30.0)]
+    # window for 15.5 is [10.85, 20.15]; cut 12.0 is inside the window but
+    # does not follow the previous episode end (15.4) -> rejected
+    assert snap_to_cuts([12.0], spans, target_duration=15.0) == spans
+
+
+def test_snap_to_cuts_skips_candidate_with_bad_duration() -> None:
+    spans = [(0.0, 15.0), (20.0, 27.0)]
+    # window [14, 26]; duration must stay within [7.5, 22.5] -> cut <= 19.5.
+    # 20.5 is nearer but yields 6.5s (too short); 15.5 (11.5s) must win.
+    snapped = snap_to_cuts([20.5, 15.5], spans, target_duration=15.0)
+    assert snapped == [(0.0, 15.0), (15.5, 27.0)]
+
+
+def test_parse_episodes() -> None:
+    from app.config import ConfigError
+    from app.init import _parse_episodes
+
+    assert _parse_episodes("8") == 8
+    assert _parse_episodes("AUTO") is None
+    assert _parse_episodes(" auto ") is None
+    for bad in ("abc", "0", "100"):
+        with pytest.raises(ConfigError):
+            _parse_episodes(bad)

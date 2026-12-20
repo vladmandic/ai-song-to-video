@@ -13,8 +13,11 @@ import hashlib
 import itertools
 import json
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from app import config
 from app import ffmpeg as ffmpeg_tools
@@ -24,6 +27,13 @@ from app.logger import log
 
 DURATION_TOLERANCE = 0.5  # episode duration is a target +/- 50%
 DRIFT_WARN_SECONDS = 2.0
+# episode boundaries are snapped to detected cut points when a cut lands within
+# +/- SNAP_TOLERANCE of the LLM pick, so episodes start on energy/scene changes
+# instead of mid-sample
+SNAP_TOLERANCE = 0.3
+_SCENE_CUT_THRESHOLD = 0.2  # scene-filter score for a hard cut; low enough to catch fades
+_CUT_SAMPLE_RATE = 22050
+_PTS_TIME_RE = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
 
 SONG_SHA_NAME = "song.sha256"  # sidecar recording which song the analysis describes
 
@@ -145,6 +155,129 @@ def _log_insights(insights: dict[str, Any]) -> None:
                     _fmt_mmss(section.get("end")),
                     section.get("label", "?"),
                 )
+
+
+def detect_audio_cuts(path: Path) -> list[float]:
+    """Onset/cut points (seconds) from spectral-flux peaks in the audio.
+
+    Decodes mono 22.05 kHz float samples, computes per-frame magnitude spectra,
+    half-wave-rectified spectral flux, and peak-picks above an adaptive
+    threshold. Near-duplicate peaks within 250 ms are collapsed.
+    """
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(path),
+        "-ac",
+        "1",
+        "-ar",
+        str(_CUT_SAMPLE_RATE),
+        "-f",
+        "f32le",
+        "-",
+    ]
+    proc = subprocess.run(cmd, check=True, capture_output=True)
+    samples = np.frombuffer(proc.stdout, dtype="<f4")
+    frame, hop = 1024, 512
+    if samples.size < 2 * frame:
+        return []
+    n_frames = 1 + (samples.size - frame) // hop
+    window = np.hanning(frame)
+    mags = np.empty((n_frames, frame // 2 + 1))
+    for i in range(n_frames):
+        chunk = samples[i * hop : i * hop + frame] * window
+        mags[i] = np.abs(np.fft.rfft(chunk))
+    flux = np.maximum(np.diff(mags, axis=0), 0.0).sum(axis=1)
+    if flux.size == 0:
+        return []
+    normalized = flux / (float(flux.mean()) + 1e-9)
+    threshold = max(float(np.median(normalized)) + 2.0 * float(np.std(normalized)), 1.5)
+    min_gap = 0.25  # don't stack near-duplicate onsets
+    times: list[float] = []
+    for index in range(1, flux.size - 1):
+        if (
+            flux[index] >= threshold
+            and flux[index] >= flux[index - 1]
+            and flux[index] > flux[index + 1]
+        ):
+            t = index * hop / _CUT_SAMPLE_RATE
+            if not times or t - times[-1] >= min_gap:
+                times.append(round(t, 3))
+    return times
+
+
+def detect_scene_cuts(video: Path) -> list[float]:
+    """Cut points (seconds) where the video contains scene changes."""
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(video),
+        "-vf",
+        f"select='gt(scene,{_SCENE_CUT_THRESHOLD})',metadata=print:file=-",
+        "-f",
+        "null",
+        "-",
+    ]
+    proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    return sorted(float(m) for m in _PTS_TIME_RE.findall(proc.stdout))
+
+
+def _cut_points(cfg: Any, dirs: dict[str, Path], song: Path) -> list[float]:
+    """Candidate cut points for snaps: scene changes when the season started
+    from a video, otherwise audio onsets. Detection failures are non-fatal."""
+    video_src = dirs["audio"] / cfg.video_file if getattr(cfg, "video_file", "") else None
+    if video_src is not None and video_src.is_file():
+        try:
+            cuts = detect_scene_cuts(video_src)
+        except subprocess.SubprocessError as exc:
+            log.warning('scene detection failed: video="%s" error=%s', video_src.name, exc)
+            cuts = []
+        if cuts:
+            log.info('scene cuts detected: video="%s" count=%d', video_src.name, len(cuts))
+            return cuts
+    try:
+        cuts = detect_audio_cuts(song)
+    except subprocess.SubprocessError as exc:
+        log.warning('onset detection failed: audio="%s" error=%s', song.name, exc)
+        return []
+    log.info('audio cuts detected: audio="%s" count=%d', song.name, len(cuts))
+    return cuts
+
+
+def snap_to_cuts(
+    cut_points: list[float], spans: list[tuple[float, float]], target_duration: float
+) -> list[tuple[float, float]]:
+    """Move each episode start to the nearest detected cut point within
+    +/- SNAP_TOLERANCE of target duration.
+
+    A candidate is rejected when it would overlap the previous episode or push
+    the resulting span outside the +/-50% duration tolerance, so the snapped
+    spans stay valid under validate_episodes.
+    """
+    result: list[tuple[float, float]] = []
+    prev_end = float("-inf")
+    for start, end in spans:
+        cut: float | None = None
+        lo = start * (1 - SNAP_TOLERANCE)
+        hi = start * (1 + SNAP_TOLERANCE)
+        for candidate in cut_points:
+            if not lo <= candidate <= hi or candidate <= prev_end:
+                continue
+            if not 0.5 * target_duration <= end - candidate <= 1.5 * target_duration:
+                continue
+            if cut is None or abs(candidate - start) < abs(cut - start):
+                cut = candidate
+        if cut is not None:
+            log.info("snapped start=%s -> %s (cut point)", _fmt_mmss(start), _fmt_mmss(cut))
+        result.append((cut if cut is not None else start, end))
+        prev_end = end
+    return result
 
 
 def _analysis_is_fresh(analysis_dir: Path, song: Path, force: bool) -> bool:
@@ -310,6 +443,11 @@ def _load_or_request_episodes(
         ),
         capture=dirs["analysis"],
     )
+    # nudge boundaries onto detected energy/scene changes within +/-30% so
+    # episodes don't start mid high-energy sample; no-op when nothing found
+    cut_points = _cut_points(cfg, dirs, song)
+    if cut_points:
+        spans = snap_to_cuts(cut_points, spans, cfg.episode_duration)
     entries: list[dict[str, Any]] = []
     for index, (start, end) in enumerate(spans, start=1):
         ep = config.episode_id(index)
@@ -325,12 +463,15 @@ def _load_or_request_episodes(
             tc,
         )
     # prune segment files from a previous episode selection so find_segment
-    # glob fallbacks can't pick stale spans (eNN- prefix only: never the song copy)
+    # glob fallbacks can't pick stale spans (eNN- prefix only: never the song
+    # copy); includes the video counterparts cut alongside the audio segments
     keep = {entry["file"] for entry in entries}
-    for stale in dirs["audio"].glob("e[0-9][0-9]-*.mp3"):
-        if stale.name not in keep:
-            stale.unlink()
-            log.info('pruned stale segment file="%s"', stale.name)
+    keep |= {Path(name).with_suffix(".mp4").name for name in keep}
+    for pattern in ("e[0-9][0-9]-*.mp3", "e[0-9][0-9]-*.mp4"):
+        for stale in dirs["audio"].glob(pattern):
+            if stale.name not in keep:
+                stale.unlink()
+                log.info('pruned stale segment file="%s"', stale.name)
     config.save_json(episodes_path, {"version": config.CONFIG_VERSION, "episodes": entries})
     log.info('episodes saved: file="%s"', episodes_path)
     return entries
@@ -339,22 +480,36 @@ def _load_or_request_episodes(
 def _extract_episodes(
     cfg: Any, dirs: dict[str, Path], song: Path, entries: list[dict[str, Any]]
 ) -> None:
+    # when the season started from a video, episode segments are cut from it
+    # alongside the audio segments (same spans, same eNN-... name, .mp4)
+    video_src = dirs["audio"] / cfg.video_file if getattr(cfg, "video_file", "") else None
+    if video_src is not None and not video_src.is_file():
+        log.warning('episode video missing: video="%s"; skipping video segments', video_src)
+        video_src = None
     for entry in entries:
+        start, end = float(entry["start"]), float(entry["end"])
         out = dirs["audio"] / entry["file"]
         if out.is_file():
             log.info('skip existing file="%s"', out.name)
+        else:
+            ffmpeg_tools.extract_segment(song, out, start, end)
+            actual = ffmpeg_tools.probe_duration(out)
+            if abs(actual - (end - start)) > DRIFT_WARN_SECONDS:
+                log.warning(
+                    'file="%s": stream-copy drift: actual=%.1fs requested=%.1fs',
+                    out.name,
+                    actual,
+                    end - start,
+                )
+            log.info('extracted file="%s" duration=%.1fs', out.name, actual)
+        if video_src is None:
             continue
-        start, end = float(entry["start"]), float(entry["end"])
-        ffmpeg_tools.extract_segment(song, out, start, end)
-        actual = ffmpeg_tools.probe_duration(out)
-        if abs(actual - (end - start)) > DRIFT_WARN_SECONDS:
-            log.warning(
-                'file="%s": stream-copy drift: actual=%.1fs requested=%.1fs',
-                out.name,
-                actual,
-                end - start,
-            )
-        log.info('extracted file="%s" duration=%.1fs', out.name, actual)
+        video_out = out.with_suffix(".mp4")
+        if video_out.is_file():
+            log.info('skip existing file="%s"', video_out.name)
+            continue
+        ffmpeg_tools.extract_video_segment(video_src, video_out, start, end)
+        log.info('extracted video file="%s"', video_out.name)
 
 
 def build_parser() -> argparse.ArgumentParser:

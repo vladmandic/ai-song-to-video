@@ -570,6 +570,29 @@ def extract_segment(src: Path, out: Path, start: float, end: float) -> Path:
     return out
 
 
+def extract_video_segment(src: Path, out: Path, start: float, end: float) -> Path:
+    """Stream-copy cut of [start, end] seconds from a video file into out."""
+    ensure_available()
+    run(
+        [
+            "ffmpeg",
+            *BASE_FLAGS,
+            "-y",
+            "-i",
+            str(src),
+            "-ss",
+            f"{start:.3f}",
+            "-to",
+            f"{end:.3f}",
+            "-c",
+            "copy",
+            str(out),
+        ],
+        summary=f'extract segment video="{out.name}" start={start:.3f} end={end:.3f}',
+    )
+    return out
+
+
 def av1_encoder() -> str:
     """Best available AV1 encoder: av1_nvenc when present, else libsvtav1.
 
