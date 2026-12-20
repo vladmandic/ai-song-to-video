@@ -6,7 +6,7 @@ app/config imports so request validation stays standalone.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -22,7 +22,7 @@ class InitRequest(BaseModel):
     audio: str  # path to the source song on the server's filesystem
     image: str  # path to the character image
     style_image: str = ""
-    episodes: int = Field(default=8, ge=1, le=99)
+    episodes: Annotated[int, Field(ge=1, le=99)] | Literal["auto"] = Field(default=8)
     episode_duration: float = Field(default=15.0, gt=0, le=60)
     provider: str = "pixverse"
     provider_model: str = "v7"

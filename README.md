@@ -1,11 +1,67 @@
 # socials
 
-Episodic music video generator: turns one song into a season of short episode video clips for social accounts. A song is analyzed (loudness, spectrogram, optional vocal/lyric extraction), split into episode segments, and each segment becomes a short generated video matched to the music with specified style and character using a generated prompt.
+Episodic music video generator: turns one song into a season of short episode video clips for social accounts.
 
 Then the original audio is reattached and the result compressed to AV1.
 A CLI, REST API and Web client manage the whole pipeline.
 
-## requirements
+## Workflow
+
+### Init
+
+- Initializes a new project and season layout
+- Converts the source song (`--audio`) or extracts the audio track from a
+  source video (`--video`, kept for episode video cuts) and normalizes
+  character/style images to the season directories
+- Episode count is explicit (`--episodes N`) or derived from the song length
+  and target episode duration (`--episodes auto`)
+
+### Audio
+
+- Extracts file metadata and probes the song duration/tagging
+- Performs spectrogram, CQT spectrogram, waveform, loudness (EBU R128)
+  and stereo/spectral telemetry analysis
+- Asks the LLM for music insights (genre, mood, tempo, key, sections) and
+  for the most engaging episode segments
+- Detects cut points (spectral-flux onsets in the audio, scene changes in
+  the source video if present) and snaps each episode boundary onto the
+  nearest cut within ±30% of the episode duration so episodes start on
+  energy/scene changes, not mid-sample
+- Stream-cuts the episode segments (audio, plus video segments when the
+  season started from a video)
+
+### ASR
+
+- Separates the vocal stem (Demucs)
+- Transcribes the lyrics (Qwen3-ASR), with an optional forced-alignment
+  pass (`--align`) producing word-level timestamps (Qwen3-ForcedAligner)
+
+### Image
+
+- Analyzes character and style images to create a "series bible" for the
+  season
+
+### Prompts
+
+- Uses hints, audio, lyrics, and image analysis to inform prompt generation
+- Generates season and episode summaries
+- Generates per-episode video prompts with clip-relative timecodes; lyric
+  cues serve as imagery clues, lip-sync moments (@character), and diegetic
+  on-screen text
+
+### Caption
+
+- Generates platform-ready social post captions for each episode
+  (optional verbatim hashtags via `--tags`)
+
+### Video
+
+- Generates the episodes with the media provider (parallelized)
+- Re-muxes the original audio segment onto each generated video
+- Compresses the result to AV1 (nvenc when available, else SVT-AV1) and
+  tracks progress in the video manifest
+
+## Requirements
 
 - Python >= 3.13 with [uv](https://docs.astral.sh/uv/)
 - [ffmpeg](https://ffmpeg.org/) on PATH
@@ -17,14 +73,14 @@ A CLI, REST API and Web client manage the whole pipeline.
   torch is only imported when an asr step actually runs)
 - For the web client: Node.js + npm
 
-## setup
+## Setup
 
 ```bash
 uv sync                       # create .venv and install all dependencies
 git submodule update --init   # client/ and lyrics/ submodules
 ```
 
-## quick start
+## Quick Start
 
 ```bash
 # 1. initialize a season (song + character image live on this machine)
@@ -45,7 +101,7 @@ uv run socials video       --account myacc --season s01  # generate the episodes
 uv run socials video --account myacc --season s01 --preview
 ```
 
-## commands
+## Commands
 
 | command | what it does |
 | --- | --- |
@@ -62,7 +118,7 @@ uv run socials video --account myacc --season s01 --preview
 runnable standalone as `python -m app.<name>` and is idempotent: completed
 work is skipped, failed or stale work is retried.
 
-## web UI
+## Web UI
 
 Build the client once, then everything is served by a single process:
 
@@ -79,7 +135,7 @@ options (force, preview, episode filter), inspects prompts/captions per
 episode — including the exact JSON request sent to the video provider — and
 plays finished videos.
 
-## configuration
+## Configuration
 
 - Project settings live in `project/<account>/config.json` and
   `project/<account>/<season>/config.json` (provider, model, episodes...).
@@ -89,7 +145,7 @@ plays finished videos.
 - API auth is off by default; set `SOCIALS_API_KEY` to require a bearer
   token on all endpoints except `/health`.
 
-## project layout
+## Project Layout
 
 ```
 project/
@@ -97,14 +153,14 @@ project/
     audio/    source song, analysis, episode segments
     prompt/   per-episode prompts + captions
     image/    character/style images
-    video/    finished <season>-<episode>-<account>-<song>.mp4 + manifest.json
+    video/    finished <season>-<episode>.mp4 + manifest.json
 ```
 
 The song audio is never uploaded to the video provider: the original mp3
 segment is re-muxed onto the generated video afterward, and the output is
 compressed to AV1 (nvidia nvenc when available, otherwise SVT-AV1).
 
-## audit trail
+## Audit Trail
 
 Every LLM call is captured next to its workflow outputs as
 `llm-request-*.json` / `llm-response-*.json` (raw responses, before parsing;
@@ -112,7 +168,7 @@ base64 images replaced by a byte-count note). Video submissions are captured
 as `<season>-<episode>.request.json` and referenced from
 `video/manifest.json`.
 
-## development
+## Development
 
 ```bash
 uv run ruff check && uv run ruff format --check app tests

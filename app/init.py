@@ -198,6 +198,13 @@ def initialize(args: argparse.Namespace) -> Path:
             song_duration,
             args.episode_duration,
         )
+        if song_duration < 0.5 * args.episode_duration:
+            log.warning(
+                "song too short for a valid episode segment: duration=%.1fs target=%.1fs;"
+                " analysis will likely fail validation",
+                song_duration,
+                args.episode_duration,
+            )
 
     season_cfg = SeasonConfig(
         account=account,

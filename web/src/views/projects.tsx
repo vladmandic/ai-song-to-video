@@ -209,7 +209,7 @@ export function CreateProjectCard(props: { onCreated: () => void }) {
         audio,
         image,
         style_image: style,
-        episodes: Number(form.episodes) || 8,
+        episodes: form.episodes.trim().toLowerCase() === "auto" ? "auto" : Number(form.episodes) || 8,
         episode_duration: Number(form.episode_duration) || 15,
         provider: form.provider,
         provider_model: form.provider_model,
@@ -244,7 +244,7 @@ export function CreateProjectCard(props: { onCreated: () => void }) {
             onInput={(v) => set("season", v)}
           />
           <TextField
-            label="episodes"
+            label="episodes (n or auto)"
             placeholder="8"
             value={form.episodes}
             onInput={(v) => set("episodes", v)}

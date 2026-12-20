@@ -44,7 +44,7 @@ export interface InitRequest {
   audio: string;
   image: string;
   style_image?: string;
-  episodes?: number;
+  episodes?: number | "auto";
   episode_duration?: number;
   provider?: string;
   provider_model?: string;

@@ -220,6 +220,7 @@ def detect_scene_cuts(video: Path) -> list[float]:
         str(video),
         "-vf",
         f"select='gt(scene,{_SCENE_CUT_THRESHOLD})',metadata=print:file=-",
+        "-an",  # scene cuts are video-only; skip audio decode
         "-f",
         "null",
         "-",
@@ -232,21 +233,32 @@ def _cut_points(cfg: Any, dirs: dict[str, Path], song: Path) -> list[float]:
     """Candidate cut points for snaps: scene changes when the season started
     from a video, otherwise audio onsets. Detection failures are non-fatal."""
     video_src = dirs["audio"] / cfg.video_file if getattr(cfg, "video_file", "") else None
+    cuts: list[float] = []
     if video_src is not None and video_src.is_file():
         try:
             cuts = detect_scene_cuts(video_src)
         except subprocess.SubprocessError as exc:
-            log.warning('scene detection failed: video="%s" error=%s', video_src.name, exc)
-            cuts = []
+            log.warning(
+                'scene detection failed: video="%s" error=%s stderr="%s"',
+                video_src.name,
+                exc,
+                (getattr(exc, "stderr", "") or "").strip()[-200:],
+            )
         if cuts:
             log.info('scene cuts detected: video="%s" count=%d', video_src.name, len(cuts))
-            return cuts
     try:
-        cuts = detect_audio_cuts(song)
+        # merge with audio onsets: scene cuts stay sparse, onsets supply the
+        # high-energy candidates in between; snap_to_cuts picks the nearest
+        cuts.extend(sorted(set(detect_audio_cuts(song))))
     except subprocess.SubprocessError as exc:
-        log.warning('onset detection failed: audio="%s" error=%s', song.name, exc)
-        return []
-    log.info('audio cuts detected: audio="%s" count=%d', song.name, len(cuts))
+        log.warning(
+            'onset detection failed: audio="%s" error=%s stderr="%s"',
+            song.name,
+            exc,
+            (getattr(exc, "stderr", "") or "").strip()[-200:],
+        )
+    cuts = sorted(set(cuts))
+    log.info("cut points: count=%d", len(cuts))
     return cuts
 
 
@@ -262,10 +274,13 @@ def snap_to_cuts(
     """
     result: list[tuple[float, float]] = []
     prev_end = float("-inf")
+    # the snap window is +/- SNAP_TOLERANCE of the episode duration, constant
+    # across the track (a start-relative window would widen with song position)
+    window = SNAP_TOLERANCE * target_duration
     for start, end in spans:
         cut: float | None = None
-        lo = start * (1 - SNAP_TOLERANCE)
-        hi = start * (1 + SNAP_TOLERANCE)
+        lo = start - window
+        hi = start + window
         for candidate in cut_points:
             if not lo <= candidate <= hi or candidate <= prev_end:
                 continue
@@ -415,7 +430,29 @@ def _load_or_request_episodes(
     if fresh and episodes_path.is_file() and not force:
         log.info('reusing episodes="%s"', episodes_path.name)
         existing = _load_json_object(episodes_path)["episodes"]
-        if isinstance(existing, list) and existing:
+        if (
+            isinstance(existing, list)
+            and existing
+            and all(isinstance(entry, dict) for entry in existing)
+        ):
+            # re-snap stored spans so cut-detection or snap-logic changes apply
+            # even without --force (idempotent when spans already sit on cuts)
+            spans = [
+                (float(entry["start"]), float(entry["end"]))
+                for entry in existing
+                if entry.get("start") is not None and entry.get("end") is not None
+            ]
+            snapped = snap_to_cuts(_cut_points(cfg, dirs, song), spans, cfg.episode_duration)
+            changed = any(sa != sb for sa, sb in itertools.zip_longest(spans, snapped))
+            if changed:
+                for entry, (start, end) in zip(existing, snapped, strict=True):
+                    entry["start"], entry["end"] = start, end
+                    out, tc = new_episode_file(dirs["audio"], entry["id"], start, end)
+                    entry["file"], entry["timecode"] = out.name, tc
+                config.save_json(
+                    episodes_path, {"version": config.CONFIG_VERSION, "episodes": existing}
+                )
+                existing = _resnap_cleanup(cfg, dirs, song, existing)
             for entry in existing:
                 if isinstance(entry, dict):
                     log.info(
@@ -465,15 +502,53 @@ def _load_or_request_episodes(
     # prune segment files from a previous episode selection so find_segment
     # glob fallbacks can't pick stale spans (eNN- prefix only: never the song
     # copy); includes the video counterparts cut alongside the audio segments
-    keep = {entry["file"] for entry in entries}
+    config.save_json(episodes_path, {"version": config.CONFIG_VERSION, "episodes": entries})
+    _prune_stale_segments(dirs, entries)
+    log.info('episodes saved: file="%s"', episodes_path)
+    return entries
+
+
+def _prune_stale_segments(dirs: dict[str, Path], entries: list[dict[str, Any]]) -> None:
+    # drop segment files from a previous episode selection so find_segment
+    # glob fallbacks can't pick stale spans (eNN- prefix only: never the song
+    # copy); includes video counterparts cut alongside the audio segments
+    keep = {entry["file"] for entry in entries if entry.get("file")}
     keep |= {Path(name).with_suffix(".mp4").name for name in keep}
     for pattern in ("e[0-9][0-9]-*.mp3", "e[0-9][0-9]-*.mp4"):
         for stale in dirs["audio"].glob(pattern):
             if stale.name not in keep:
                 stale.unlink()
                 log.info('pruned stale segment file="%s"', stale.name)
-    config.save_json(episodes_path, {"version": config.CONFIG_VERSION, "episodes": entries})
-    log.info('episodes saved: file="%s"', episodes_path)
+
+
+def _resnap_cleanup(
+    cfg: Any, dirs: dict[str, Path], song: Path, entries: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """After a reuse re-snap: extract newly named segments and prune the old
+    ones. Segment extraction failures are non-fatal (the run retries later)."""
+    for entry in entries:
+        start, end = float(entry["start"]), float(entry["end"])
+        out = dirs["audio"] / entry["file"]
+        if out.is_file():
+            continue
+        try:
+            ffmpeg_tools.extract_segment(song, out, start, end)
+            log.info('extracted file="%s" duration=%.1fs', out.name, end - start)
+        except (ffmpeg_tools.FfmpegError, OSError) as exc:
+            log.warning('extract failed file="%s" error=%s', out.name, exc)
+    video_src = dirs["audio"] / cfg.video_file if getattr(cfg, "video_file", "") else None
+    if video_src is not None and video_src.is_file():
+        for entry in entries:
+            start, end = float(entry["start"]), float(entry["end"])
+            video_out = (dirs["audio"] / entry["file"]).with_suffix(".mp4")
+            if video_out.is_file():
+                continue
+            try:
+                ffmpeg_tools.extract_video_segment(video_src, video_out, start, end)
+                log.info('extracted video file="%s"', video_out.name)
+            except (ffmpeg_tools.FfmpegError, OSError) as exc:
+                log.warning('video extract failed file="%s" error=%s', video_out.name, exc)
+    _prune_stale_segments(dirs, entries)
     return entries
 
 

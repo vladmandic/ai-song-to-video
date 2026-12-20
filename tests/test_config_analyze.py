@@ -214,6 +214,17 @@ def test_snap_to_cuts_skips_candidate_not_past_previous_end() -> None:
     assert snap_to_cuts([12.0], spans, target_duration=15.0) == spans
 
 
+def test_snap_to_cuts_window_is_target_relative_not_start_relative() -> None:
+    # late-track episode: window is start +/- 30% of the 15s target [115.5, 124.5],
+    # NOT start +/- 30% of start (which would allow [84, 156])
+    spans = [(0.0, 15.0), (120.0, 135.0)]
+    # 126.0 is only 6s from start (start-relative would accept it) but 12s > 4.5s away
+    assert snap_to_cuts([126.0], spans, target_duration=15.0) == spans
+    # 124.0 is within the target-relative window and stays accepted
+    snapped = snap_to_cuts([124.0], spans, target_duration=15.0)
+    assert snapped == [(0.0, 15.0), (124.0, 135.0)]
+
+
 def test_snap_to_cuts_skips_candidate_with_bad_duration() -> None:
     spans = [(0.0, 15.0), (20.0, 27.0)]
     # window [14, 26]; duration must stay within [7.5, 22.5] -> cut <= 19.5.
@@ -232,3 +243,52 @@ def test_parse_episodes() -> None:
     for bad in ("abc", "0", "100"):
         with pytest.raises(ConfigError):
             _parse_episodes(bad)
+
+
+def test_init_request_episodes_auto() -> None:
+    from app.api_models import InitRequest
+
+    body = InitRequest(account="a", season="s01", audio="a", image="b", episodes="auto")
+    assert body.episodes == "auto"
+    assert InitRequest(account="a", season="s01", audio="a", image="b").episodes == 8
+    with pytest.raises(ValueError):
+        InitRequest(account="a", season="s01", audio="a", image="b", episodes=0)
+
+
+def test_detect_audio_cuts_finds_segment_boundary(tmp_path) -> None:
+    """A track with a hard change at a known time yields a cut point near it."""
+    import subprocess
+
+    import numpy as np
+
+    rate = 22050
+    n = int(rate * 6)
+    rng = np.random.default_rng(7)
+    # quiet filtered section, then loud broadband noise: strong onset at 3s
+    low = np.convolve(rng.standard_normal(n), np.ones(64) / 64, mode="same")[: n // 2]
+    loud = rng.standard_normal(n - n // 2)
+    samples = np.concatenate([0.2 * low, loud]).astype("<f4")
+    audio = tmp_path / "tone.wav"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "s16le",
+            "-ar",
+            "44100",
+            "-i",
+            "-",
+            str(audio),
+        ],
+        input=(samples.astype(">f4").tobytes()),
+        check=True,
+    )
+    from app.analyze import detect_audio_cuts
+
+    cuts = detect_audio_cuts(audio)
+    assert cuts  # detection works on synthetic audio
+    assert any(abs(cut - 3.0) < 0.5 for cut in cuts)  # boundary found

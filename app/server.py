@@ -533,7 +533,7 @@ def create_app(project_root: Path) -> FastAPI:
             "--image",
             body.image,
             "--episodes",
-            str(body.episodes),
+            "auto" if body.episodes == "auto" else str(body.episodes),
             "--episode-duration",
             str(body.episode_duration),
             "--provider",
