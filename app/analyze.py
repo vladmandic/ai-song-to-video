@@ -34,6 +34,7 @@ SNAP_TOLERANCE = 0.3
 _SCENE_CUT_THRESHOLD = 0.2  # scene-filter score for a hard cut; low enough to catch fades
 _CUT_SAMPLE_RATE = 22050
 _PTS_TIME_RE = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
+_FRAME_RATE = 25.0  # fallback when r_frame_rate is unreadable
 
 SONG_SHA_NAME = "song.sha256"  # sidecar recording which song the analysis describes
 
@@ -157,34 +158,20 @@ def _log_insights(insights: dict[str, Any]) -> None:
                 )
 
 
-def detect_audio_cuts(path: Path) -> list[float]:
-    """Onset/cut points (seconds) from spectral-flux peaks in the audio.
+def _audio_cuts_from_samples(samples: np.ndarray) -> list[float]:
+    """Peak-pick onset times (seconds) from decoded float samples.
 
-    Decodes mono 22.05 kHz float samples, computes per-frame magnitude spectra,
-    half-wave-rectified spectral flux, and peak-picks above an adaptive
-    threshold. Near-duplicate peaks within 250 ms are collapsed.
+    Computes per-frame magnitude spectra, half-wave-rectified spectral flux,
+    and peak-picks above an adaptive threshold. Near-duplicate peaks within
+    250 ms are collapsed.
     """
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        str(path),
-        "-ac",
-        "1",
-        "-ar",
-        str(_CUT_SAMPLE_RATE),
-        "-f",
-        "f32le",
-        "-",
-    ]
-    proc = subprocess.run(cmd, check=True, capture_output=True)
-    samples = np.frombuffer(proc.stdout, dtype="<f4")
     frame, hop = 1024, 512
     if samples.size < 2 * frame:
         return []
+    frame, hop = 1024, 512
     n_frames = 1 + (samples.size - frame) // hop
+    if n_frames < 2:
+        return []
     window = np.hanning(frame)
     mags = np.empty((n_frames, frame // 2 + 1))
     for i in range(n_frames):
@@ -209,8 +196,61 @@ def detect_audio_cuts(path: Path) -> list[float]:
     return times
 
 
+def detect_audio_cuts(path: Path) -> list[float]:
+    """Onset/cut points (seconds) from spectral-flux peaks in the audio.
+
+    Decodes mono 22.05 kHz float samples and delegates to
+    _audio_cuts_from_samples.
+    """
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(path),
+        "-ac",
+        "1",
+        "-ar",
+        str(_CUT_SAMPLE_RATE),
+        "-f",
+        "f32le",
+        "-",
+    ]
+    proc = subprocess.run(cmd, check=True, capture_output=True)
+    return _audio_cuts_from_samples(np.frombuffer(proc.stdout, dtype="<f4"))
+
+
+def video_cuts_from_samples(samples: np.ndarray, frame_rate: float) -> list[float]:
+    """Cut points (seconds) from decoded video frames: frame-difference peaks.
+
+    Computes the mean absolute difference between consecutive frames and
+    peak-picks above median + 2 sigma - the same adaptive scheme as audio
+    onsets. Used when the season started from a video, so episode segments
+    (cut from the video) can land on real scene changes.
+    """
+    if samples.shape[0] < 3:
+        return []
+    # mean absolute difference between consecutive frames (time axis)
+    diff = np.abs(np.diff(samples.astype(np.float32, copy=False), axis=0)).mean(axis=1)
+    if diff.size == 0:
+        return []
+    threshold = float(np.median(diff)) + 2.0 * float(np.std(diff))
+    times: list[float] = []
+    for index in range(1, diff.size - 1):
+        if (
+            diff[index] >= threshold
+            and diff[index] >= diff[index - 1]
+            and diff[index] > diff[index + 1]
+        ):
+            t = (index + 1) / frame_rate
+            if not times or t - times[-1] >= 0.25:
+                times.append(round(t, 3))
+    return times
+
+
 def detect_scene_cuts(video: Path) -> list[float]:
-    """Cut points (seconds) where the video contains scene changes."""
+    """Cut points (seconds) via ffmpeg scene detection (legacy; kept for manual picks)."""
     cmd = [
         "ffmpeg",
         "-hide_banner",
@@ -229,14 +269,46 @@ def detect_scene_cuts(video: Path) -> list[float]:
     return sorted(float(m) for m in _PTS_TIME_RE.findall(proc.stdout))
 
 
-def _cut_points(cfg: Any, dirs: dict[str, Path], song: Path) -> list[float]:
-    """Candidate cut points for snaps: scene changes when the season started
-    from a video, otherwise audio onsets. Detection failures are non-fatal."""
+def _cut_points(
+    cfg: Any, dirs: dict[str, Path], song: Path, video_only: bool = False
+) -> list[float]:
+    """Candidate cut points for episode boundaries.
+
+    Video sources (seasons that started from a video) are decoded frame-wise
+    for scene changes, because their episode segments are cut from the video,
+    not the song; audio onsets are merged in unless video_only. Failures on
+    either source are non-fatal.
+    """
     video_src = dirs["audio"] / cfg.video_file if getattr(cfg, "video_file", "") else None
     cuts: list[float] = []
     if video_src is not None and video_src.is_file():
         try:
-            cuts = detect_scene_cuts(video_src)
+            # decode tiny grayscale frames at the native frame rate so cut
+            # times map 1:1 onto the video timeline
+            frame_rate = ffmpeg_tools.probe_frame_rate(video_src) or _FRAME_RATE
+            cmd = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(video_src),
+                "-vf",
+                "scale=64:64",  # fixed frame size: 64*64 gray bytes per frame
+                "-r",
+                f"{frame_rate:g}",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "gray",
+                "-",
+            ]
+            proc = subprocess.run(cmd, check=True, capture_output=True)
+            pixels = np.frombuffer(proc.stdout, dtype=np.uint8)
+            frame_size = 64 * 64
+            frames = pixels.size // frame_size
+            samples = pixels[: frames * frame_size].reshape(frames, frame_size)
+            cuts = video_cuts_from_samples(samples, frame_rate)
         except subprocess.SubprocessError as exc:
             log.warning(
                 'scene detection failed: video="%s" error=%s stderr="%s"',
@@ -246,20 +318,85 @@ def _cut_points(cfg: Any, dirs: dict[str, Path], song: Path) -> list[float]:
             )
         if cuts:
             log.info('scene cuts detected: video="%s" count=%d', video_src.name, len(cuts))
-    try:
-        # merge with audio onsets: scene cuts stay sparse, onsets supply the
-        # high-energy candidates in between; snap_to_cuts picks the nearest
-        cuts.extend(sorted(set(detect_audio_cuts(song))))
-    except subprocess.SubprocessError as exc:
-        log.warning(
-            'onset detection failed: audio="%s" error=%s stderr="%s"',
-            song.name,
-            exc,
-            (getattr(exc, "stderr", "") or "").strip()[-200:],
-        )
+    if not video_only:
+        try:
+            # merge with audio onsets: scene cuts stay sparse, onsets supply the
+            # high-energy candidates in between; snapping picks the nearest
+            cuts.extend(sorted(set(detect_audio_cuts(song))))
+        except subprocess.SubprocessError as exc:
+            log.warning(
+                'onset detection failed: audio="%s" error=%s stderr="%s"',
+                song.name,
+                exc,
+                (getattr(exc, "stderr", "") or "").strip()[-200:],
+            )
     cuts = sorted(set(cuts))
     log.info("cut points: count=%d", len(cuts))
     return cuts
+
+
+def _open_first_episode(
+    cut_points: list[float], spans: list[tuple[float, float]], target_duration: float
+) -> None:
+    """Pull a near-0 first-episode start back to 0 so the song opens the season.
+
+    Only when a detected cut at/below the current start confirms a real
+    transition (or the start is already ~0): never invents a head start
+    longer than the +/-50% duration tolerance allows.
+    """
+    start, end = spans[0]
+    confirmed = any(cut <= start for cut in cut_points)
+    if start <= 0.3 or not confirmed:
+        return
+    if end - 0.0 > 1.5 * target_duration:
+        log.info(
+            "first episode kept start=%s: opening at 0 would exceed duration tolerance",
+            _fmt_mmss(start),
+        )
+        return
+    log.info("first episode extended to track start: start=%s -> 00:00.00", _fmt_mmss(start))
+    spans[0] = (0.0, end)
+
+
+def tile_episodes(
+    cut_points: list[float], count: int, target_duration: float, total: float
+) -> list[tuple[float, float]]:
+    """Contiguous spans covering [0, total]: count episodes of
+    total / count seconds each, boundaries moved to the nearest detected cut.
+
+    Each move must keep the neighboring episodes within the +/-50% duration
+    tolerance, otherwise the even grid stands. Cuts are used in sorted order;
+    the result is monotonic, non-overlapping and gapless.
+    """
+    if count < 1:
+        return []
+    if count == 1:
+        return [(0.0, total)]
+    step = total / count
+    bounds: list[float] = []
+    for index in range(1, count):
+        ideal = index * step
+        cut: float | None = None
+        for candidate in cut_points:
+            lo = (index - 1) * step + 0.5 * target_duration
+            hi = index * step + 0.5 * target_duration
+            if not lo <= candidate <= hi:
+                continue
+            # episode before the boundary must stay within tolerance
+            if candidate - (index - 1) * step > 1.5 * target_duration:
+                continue
+            # episode after the boundary must stay within tolerance
+            if ideal - candidate > 1.5 * target_duration:
+                continue
+            if cut is None or abs(candidate - ideal) < abs(cut - ideal):
+                cut = candidate
+        if cut is None:
+            bounds.append(ideal)
+        else:
+            log.info("snapped boundary=%s -> %s (cut point)", _fmt_mmss(ideal), _fmt_mmss(cut))
+            bounds.append(cut)
+    bounds.sort()
+    return [(0.0, bounds[0]), *itertools.pairwise(bounds), (bounds[-1], total)]
 
 
 def snap_to_cuts(
@@ -318,10 +455,19 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     if not song.is_file():
         msg = f"source song not found: {song}"
         raise ConfigError(msg)
+    # when the season started from a video, episode segments are cut from it:
+    # coverage is measured over the video, not the (possibly shorter) song
+    video_path = (
+        dirs["audio"] / cfg.video_file
+        if getattr(cfg, "video_file", "") and (dirs["audio"] / cfg.video_file).is_file()
+        else None
+    )
+    media = video_path if video_path is not None else song
+    video_only = video_path is not None and getattr(cfg, "auto_episodes", False)
     project = config.load_project_config(root)
     llm = project.llm
-    total = ffmpeg_tools.probe_duration(song)
-    log.info('song: audio="%s" duration=%.1fs', song, total)
+    total = ffmpeg_tools.probe_duration(media)
+    log.info('song: audio="%s" duration=%.1fs', media.name, total)
     tags = ffmpeg_tools.probe_tags(song)
     if tags:
         log.info("song tags: %s", ", ".join(f"{k}='{v}'" for k, v in tags.items()))
@@ -396,7 +542,9 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
         log.info('insights saved: file="%s"', insights_path)
         _log_insights(insights)
 
-    episodes_data = _load_or_request_episodes(cfg, dirs, song, insights, total, llm, fresh, force)
+    episodes_data = _load_or_request_episodes(
+        cfg, dirs, song, insights, total, llm, fresh, force, video_only
+    )
     if episodes_data is None:
         return 0
     _extract_episodes(cfg, dirs, song, episodes_data)
@@ -425,6 +573,7 @@ def _load_or_request_episodes(
     llm: Any,
     fresh: bool,
     force: bool,
+    video_only: bool = False,
 ) -> list[dict[str, Any]] | None:
     episodes_path = dirs["analysis"] / "episodes.json"
     if fresh and episodes_path.is_file() and not force:
@@ -435,14 +584,21 @@ def _load_or_request_episodes(
             and existing
             and all(isinstance(entry, dict) for entry in existing)
         ):
-            # re-snap stored spans so cut-detection or snap-logic changes apply
-            # even without --force (idempotent when spans already sit on cuts)
+            # re-derive stored spans so cut-detection or snap-logic changes apply
+            # even without --force (idempotent when spans already settled):
+            # auto seasons re-tile the whole track; manual picks re-snap
             spans = [
                 (float(entry["start"]), float(entry["end"]))
                 for entry in existing
                 if entry.get("start") is not None and entry.get("end") is not None
             ]
-            snapped = snap_to_cuts(_cut_points(cfg, dirs, song), spans, cfg.episode_duration)
+            cut_points = _cut_points(cfg, dirs, song, video_only)
+            if len(spans) == cfg.episode_count and getattr(cfg, "auto_episodes", False):
+                snapped = tile_episodes(cut_points, cfg.episode_count, cfg.episode_duration, total)
+            else:
+                snapped = snap_to_cuts(cut_points, spans, cfg.episode_duration)
+                if snapped:
+                    _open_first_episode(cut_points, snapped, cfg.episode_duration)
             changed = any(sa != sb for sa, sb in itertools.zip_longest(spans, snapped))
             if changed:
                 for entry, (start, end) in zip(existing, snapped, strict=True):
@@ -464,10 +620,18 @@ def _load_or_request_episodes(
                     )
             return existing
         log.warning("%s: unusable entries; re-requesting", episodes_path.name)
+    if getattr(cfg, "auto_episodes", False):
+        # auto seasons tile the whole track deterministically: no LLM episode
+        # selection, boundaries snapped to cut points, full start-to-end coverage
+        cut_points = _cut_points(cfg, dirs, song, video_only)
+        tiles = tile_episodes(cut_points, cfg.episode_count, cfg.episode_duration, total)
+        return _entries_from_spans(cfg, dirs, tiles, episodes_path)
     prompt = (
         f"Track duration: {total:.2f}s. Insights: {json.dumps(insights)}.\n"
         f"Pick {cfg.episode_count} episode segments of about {cfg.episode_duration:.0f}s each "
-        f"(the most engaging parts). Segments must not overlap.\n"
+        f"(the most engaging parts). Segments must not overlap. The first episode "
+        "must start at the beginning of the track: its start is 0.0 (or close "
+        "to it, snapped to the first strong transition).\n"
         "Reply with start/end in seconds with up to 2 decimal places (e.g. 63.48).\n"
         'Reply: {"episodes": [{"start": <seconds>, "end": <seconds>}, ...]}'
     )
@@ -485,6 +649,13 @@ def _load_or_request_episodes(
     cut_points = _cut_points(cfg, dirs, song)
     if cut_points:
         spans = snap_to_cuts(cut_points, spans, cfg.episode_duration)
+        _open_first_episode(cut_points, spans, cfg.episode_duration)
+    return _entries_from_spans(cfg, dirs, spans, episodes_path)
+
+
+def _entries_from_spans(
+    cfg: Any, dirs: dict[str, Path], spans: list[tuple[float, float]], episodes_path: Path
+) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for index, (start, end) in enumerate(spans, start=1):
         ep = config.episode_id(index)

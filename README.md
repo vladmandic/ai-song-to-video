@@ -22,11 +22,13 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Performs spectrogram, CQT spectrogram, waveform, loudness (EBU R128)
   and stereo/spectral telemetry analysis
 - Asks the LLM for music insights (genre, mood, tempo, key, sections) and
-  for the most engaging episode segments
-- Detects cut points (spectral-flux onsets in the audio, scene changes in
-  the source video if present) and snaps each episode boundary onto the
-  nearest cut within ±30% of the episode duration so episodes start on
-  energy/scene changes, not mid-sample
+  for the most engaging episode segments (skipped for `--episodes auto`
+  seasons, which tile the whole track deterministically: contiguous spans
+  from 0 to the end, no gaps)
+- Detects cut points (spectral-flux onsets in the audio, frame-difference
+  scene cuts in the source video when present) and snaps each episode
+  boundary onto the nearest cut within ±30% of the episode duration so
+  episodes start on energy/scene changes, not mid-sample
 - Stream-cuts the episode segments (audio, plus video segments when the
   season started from a video)
 
@@ -60,6 +62,12 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Re-muxes the original audio segment onto each generated video
 - Compresses the result to AV1 (nvenc when available, else SVT-AV1) and
   tracks progress in the video manifest
+- Concatenates all finished episode videos into a single seamless
+  `<season>-full.mp4` (rebuilt automatically when any episode changes)
+
+### Serve
+
+- Start API and web UI server
 
 ## Requirements
 
@@ -111,7 +119,7 @@ uv run socials video --account myacc --season s01 --preview
 | `image` | character "series bible" + style analysis from images |
 | `prompts` | per-episode video prompts (sha-verified, `--force` to redo) |
 | `caption` | platform-ready post captions per episode |
-| `video` | provider video generation, audio re-mux, AV1 compression |
+| `video` | provider video generation, audio re-mux, AV1 compression, full-season concat |
 | `serve` | REST API + web UI |
 
 `socials <command> --help` lists per-command options. Every step is also
@@ -153,7 +161,7 @@ project/
     audio/    source song, analysis, episode segments
     prompt/   per-episode prompts + captions
     image/    character/style images
-    video/    finished <season>-<episode>.mp4 + manifest.json
+    video/    finished <season>-<episode>.mp4, <season>-full.mp4 + manifest.json
 ```
 
 The song audio is never uploaded to the video provider: the original mp3

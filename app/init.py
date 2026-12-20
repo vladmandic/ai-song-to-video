@@ -200,8 +200,8 @@ def initialize(args: argparse.Namespace) -> Path:
         )
         if song_duration < 0.5 * args.episode_duration:
             log.warning(
-                "song too short for a valid episode segment: duration=%.1fs target=%.1fs;"
-                " analysis will likely fail validation",
+                "song much shorter than the episode target: duration=%.1fs target=%.1fs;"
+                " tiling will produce short segments",
                 song_duration,
                 args.episode_duration,
             )
@@ -215,6 +215,7 @@ def initialize(args: argparse.Namespace) -> Path:
         aspect_ratio=args.aspect_ratio,
         episode_count=episodes,
         episode_duration=args.episode_duration,
+        auto_episodes=episode_spec is None,
         theme=args.theme,
         song=audio_src.stem,
         song_file=f"{song_stem}.mp3",

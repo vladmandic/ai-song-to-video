@@ -134,6 +134,15 @@ def video_name(cfg: Any, episode: str) -> str:
     return f"{cfg.season}-{episode}.mp4"
 
 
+def full_name(cfg: Any) -> str:
+    """Name of the whole-season concatenated video."""
+    return f"{cfg.season}-full.mp4"
+
+
+def _latest_mtime(paths: list[Path]) -> float:
+    return max((p.stat().st_mtime for p in paths), default=0.0)
+
+
 def prompt_sha256(prompt_file: Path) -> str:
     """sha256 of the full prompt file bytes (stale detection key)."""
     return hashlib.sha256(prompt_file.read_bytes()).hexdigest()
@@ -600,7 +609,46 @@ def video(
     if failures:
         log.error("%d episode(s) failed", failures)
         return 1
+    maybe_concat_full(cfg, dirs, manifest, episodes, preview, force)
     return 0
+
+
+def maybe_concat_full(
+    cfg: Any,
+    dirs: dict[str, Path],
+    manifest: Manifest,
+    episodes: list[dict[str, Any]],
+    preview: bool,
+    force: bool,
+) -> None:
+    """Build <season>-full.mp4 from the finished episode videos (7d).
+
+    Skipped in preview mode. Idempotent: regenerated when any episode video
+    is newer than the full file (or --force). Concat failure is logged but
+    does not fail the season - a later run retries.
+    """
+    if preview:
+        return
+    full = dirs["video"] / full_name(cfg)
+    parts: list[Path] = []
+    for entry in episodes:
+        ep = str(entry.get("id", ""))
+        line = manifest.entries.get(ep)
+        name = line.file if line and line.file else video_name(cfg, ep)
+        part = dirs["video"] / name
+        if part.is_file():
+            parts.append(part)
+        else:
+            log.warning('skip concat: episode=%s missing video="%s"', ep, name)
+    if len(parts) < len(episodes):
+        return
+    if full.is_file() and not force and full.stat().st_mtime >= _latest_mtime(parts):
+        log.info('full video up to date: video="%s" (skip; --force to redo)', full.name)
+        return
+    try:
+        ffmpeg_tools.concat_videos(parts, full)
+    except ffmpeg_tools.FfmpegError as exc:
+        log.warning('full video concat failed: video="%s" error=%s', full.name, exc)
 
 
 def build_parser() -> argparse.ArgumentParser:

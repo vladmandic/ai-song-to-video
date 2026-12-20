@@ -173,6 +173,7 @@ class SeasonConfig:
     aspect_ratio: str = DEFAULT_ASPECT_RATIO
     episode_count: int = 8
     episode_duration: float = 15.0
+    auto_episodes: bool = False  # init --episodes auto: tile the whole track start to end
     theme: str = ""
     song: str = ""
     song_file: str = ""
@@ -236,6 +237,10 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
         if name in extra and not isinstance(extra[name], str):
             msg = f"{path}: '{name}' must be a string, got {type(extra[name]).__name__}"
             raise ConfigError(msg)
+    if "auto_episodes" in extra and not isinstance(extra["auto_episodes"], bool):
+        value = type(extra["auto_episodes"]).__name__
+        msg = f"{path}: 'auto_episodes' must be a boolean, got {value}"
+        raise ConfigError(msg)
     for name in ("song", "song_file", "video_file"):
         if name in extra and not isinstance(extra[name], str):
             msg = f"{path}: '{name}' must be a string, got {type(extra[name]).__name__}"

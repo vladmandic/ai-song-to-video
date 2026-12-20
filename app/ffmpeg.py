@@ -126,6 +126,31 @@ def probe_duration(path: Path) -> float:
         raise FfmpegError(msg) from exc
 
 
+def probe_frame_rate(path: Path) -> float:
+    """Return the dominant video stream frame rate as a float via ffprobe (0 when none)."""
+    out = run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=r_frame_rate",
+            "-of",
+            "json",
+            str(path),
+        ],
+        summary=f'probe frame rate video="{path.name}"',
+    )
+    try:
+        numerator, _, denominator = json.loads(out)["streams"][0]["r_frame_rate"].partition("/")
+        rate = float(numerator) / float(denominator or 1)
+        return rate if rate > 0 else 0.0
+    except (KeyError, IndexError, ValueError, ZeroDivisionError):
+        return 0.0
+
+
 def probe_sample_rate(path: Path) -> int:
     """Return the audio sample rate in Hz via ffprobe (0 when unreadable)."""
     out = run(
@@ -590,6 +615,38 @@ def extract_video_segment(src: Path, out: Path, start: float, end: float) -> Pat
         ],
         summary=f'extract segment video="{out.name}" start={start:.3f} end={end:.3f}',
     )
+    return out
+
+
+def concat_videos(paths: list[Path], out: Path) -> Path:
+    """Seamlessly concatenate episode videos into one file.
+
+    Stream-copies when every clip shares codec/parameters (the common case:
+    all renders come from the same provider settings); falls back to an
+    H.264/AAC re-encode when the concat demuxer rejects mixed streams.
+    """
+    ensure_available()
+    if len(paths) < 2:
+        paths[0].replace(out)
+        return out
+    list_file = out.with_name(out.name + ".concat.txt")
+    list_file.write_text("".join(f"file '{p.resolve()}'\n" for p in paths), encoding="utf-8")
+    base = ["ffmpeg", *BASE_FLAGS, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file)]
+    try:
+        try:
+            run(
+                [*base, "-c", "copy", str(out)],
+                summary=f'concat videos parts={len(paths)} -> video="{out.name}"',
+            )
+        except FfmpegError:
+            log.info("concat stream-copy failed; re-encoding instead")
+            run(
+                [*base, "-c:v", "libx264", "-crf", "20", "-c:a", "aac", str(out)],
+                summary=f'concat videos parts={len(paths)} -> video="{out.name}" (re-encoded)',
+            )
+    finally:
+        list_file.unlink(missing_ok=True)
+    log.info("concat video=%s parts=%d", out.name, len(paths))
     return out
 
 

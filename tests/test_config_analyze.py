@@ -233,6 +233,37 @@ def test_snap_to_cuts_skips_candidate_with_bad_duration() -> None:
     assert snapped == [(0.0, 15.0), (15.5, 27.0)]
 
 
+def test_open_first_episode_pulls_start_to_zero() -> None:
+    from app.analyze import _open_first_episode
+
+    # a confirmed cut at/below the start allows extending the first episode
+    spans = [(5.11, 20.2), (20.6, 35.6)]
+    _open_first_episode([5.11, 20.6], spans, target_duration=15.0)
+    assert spans[0] == (0.0, 20.2)  # 20.2 <= 1.5 * 15
+
+
+def test_open_first_episode_respects_duration_tolerance() -> None:
+    from app.analyze import _open_first_episode
+
+    # opening at 0 would make the span 26.5s > 1.5 * 15 -> keep the start
+    spans = [(5.11, 26.5)]
+    _open_first_episode([5.11], spans, target_duration=15.0)
+    assert spans[0] == (5.11, 26.5)
+
+
+def test_open_first_episode_needs_confirmation() -> None:
+    from app.analyze import _open_first_episode
+
+    # no cut at/below 5.11 (all later) -> don't invent a head start
+    spans = [(5.11, 20.2)]
+    _open_first_episode([12.0, 20.0], spans, target_duration=15.0)
+    assert spans[0] == (5.11, 20.2)
+    # already ~0 -> untouched
+    spans = [(0.2, 15.5)]
+    _open_first_episode([0.2], spans, target_duration=15.0)
+    assert spans[0] == (0.2, 15.5)
+
+
 def test_parse_episodes() -> None:
     from app.config import ConfigError
     from app.init import _parse_episodes
@@ -292,3 +323,62 @@ def test_detect_audio_cuts_finds_segment_boundary(tmp_path) -> None:
     cuts = detect_audio_cuts(audio)
     assert cuts  # detection works on synthetic audio
     assert any(abs(cut - 3.0) < 0.5 for cut in cuts)  # boundary found
+
+
+def test_tile_episodes_covers_whole_track() -> None:
+    from app.analyze import tile_episodes
+
+    spans = tile_episodes([], count=4, target_duration=15.0, total=61.3)
+    assert len(spans) == 4
+    assert spans[0][0] == 0.0
+    assert spans[-1][1] == 61.3
+    # contiguous: end of each episode is exactly the start of the next
+    import itertools
+
+    for (_s1, e1), (s2, _e2) in itertools.pairwise(spans):
+        assert e1 == s2
+
+
+def test_tile_episodes_snaps_boundaries_to_nearest_cut() -> None:
+    from app.analyze import tile_episodes
+
+    # even grid boundaries at 15/30/45; cuts in each snap window move them
+    spans = tile_episodes([7.9, 29.9, 45.2], count=4, target_duration=15.0, total=60.0)
+    assert spans == [(0.0, 7.9), (7.9, 29.9), (29.9, 45.2), (45.2, 60.0)]
+    # nearest cut wins when several land in one window
+    spans = tile_episodes([8.0, 16.0], count=4, target_duration=15.0, total=60.0)
+    assert spans[0] == (0.0, 16.0)  # |16-15| < |8-15|
+
+
+def test_tile_episodes_ignores_cuts_outside_windows() -> None:
+    from app.analyze import tile_episodes
+
+    all_windows = [(7.5, 22.5), (22.5, 37.5), (37.5, 52.5)]
+    outside = [2.0, 25.0 - 0.0, 55.0]
+    cuts = [c for c in outside if not any(lo < c < hi for lo, hi in all_windows)]
+    spans = tile_episodes(cuts, count=4, target_duration=15.0, total=60.0)
+    # 2.0 and 55.0 are outside every boundary window -> even grid stands
+    assert spans == [(0.0, 15.0), (15.0, 30.0), (30.0, 45.0), (45.0, 60.0)]
+    # even the in-window 25.0 never appears because it was filtered above;
+    # a run with it included would snap boundary 2 instead
+    spans = tile_episodes([25.0], count=4, target_duration=15.0, total=60.0)
+    assert spans[1][1] == 25.0
+
+
+def test_tile_episodes_edge_counts() -> None:
+    from app.analyze import tile_episodes
+
+    assert tile_episodes([3.0], count=1, target_duration=15.0, total=61.3) == [(0.0, 61.3)]
+    assert tile_episodes([], count=0, target_duration=15.0, total=61.3) == []
+
+
+def test_video_cuts_from_samples_finds_hard_cut() -> None:
+    import numpy as np
+    from app.analyze import video_cuts_from_samples
+
+    # stable gradient section (near-zero frame diffs) then a flat bright frame:
+    # a single big cut near frame 50
+    gradient = np.tile(np.arange(32, dtype=np.uint8)[None, :] * 4, (50, 1))
+    frames = np.vstack([gradient, np.full((30, 32), 40, dtype=np.uint8)])
+    cuts = video_cuts_from_samples(frames, frame_rate=25.0)
+    assert cuts and abs(cuts[0] - 50 / 25) < 0.2
