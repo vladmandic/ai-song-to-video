@@ -56,17 +56,11 @@ def main(argv: list[str] | None = None) -> int:
     if handler is None:
         log.error("unknown command '%s'; expected one of: %s", command, ", ".join(commands))
         return 2
-    from app import ffmpeg as ffmpeg_tools
-    from app import llm as llm_tools
+    from app import timing
 
     started = time.monotonic()
     code = handler(rest)
-    log.info(
-        "time: total=%.2f ffmpeg=%.2f llm=%.2f",
-        time.monotonic() - started,
-        ffmpeg_tools.ffmpeg_time(),
-        llm_tools.llm_time(),
-    )
+    timing.log_time(time.monotonic() - started)
     return code
 
 

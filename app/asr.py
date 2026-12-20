@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from app import config
+from app import config, timing
 
 if TYPE_CHECKING:
     import torch  # ty: ignore[import-not-found] # pyrefly: ignore[missing-import]
@@ -145,14 +146,20 @@ def run_asr(args: argparse.Namespace) -> int:
     dirs["asr"].mkdir(parents=True, exist_ok=True)
 
     if not lyrics.is_file() or args.force:
+        started = time.monotonic()
         separate_vocals(song, vocals, device, args.compile)
+        timing.mark("demucs", time.monotonic() - started)
         genre = args.genre or load_insight_genre(dirs["analysis"])
+        started = time.monotonic()
         transcribe(vocals, lyrics, genre, device)
+        timing.mark("asr", time.monotonic() - started)
     else:
         log.info("skip asr (lyrics exist): %s", lyrics)
 
     if args.align and (not aligned.is_file() or args.force):
+        started = time.monotonic()
         align(vocals, lyrics, aligned, device)
+        timing.mark("align", time.monotonic() - started)
     return 0
 
 

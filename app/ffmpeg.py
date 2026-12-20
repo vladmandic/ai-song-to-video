@@ -15,19 +15,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from app import timing
 from app.logger import log
 
 
 class FfmpegError(Exception):
     """Raised when an ffmpeg/ffprobe invocation is missing or fails."""
-
-
-_ffmpeg_time = 0.0
-
-
-def ffmpeg_time() -> float:
-    """Process-lifetime seconds spent inside ffmpeg/ffprobe subprocesses."""
-    return _ffmpeg_time
 
 
 # common flags: quiet banner + stats, no interactive stdin, errors only
@@ -83,12 +76,11 @@ def run_full(
     filters only ever trim what is *returned/raised*; they never suppress the
     error output. The full process (with complete stderr) is returned.
     """
-    global _ffmpeg_time  # pyrefly: ignore[bad-assignment]
     started = time.monotonic()
     try:
         proc = subprocess.run(args, capture_output=True, text=True, check=False)
     finally:
-        _ffmpeg_time += time.monotonic() - started
+        timing.mark("ffmpeg", time.monotonic() - started)
     _ = drop_stderr_filter, keep_stderr_filter  # kept for parse-side callers
     if proc.returncode != 0:
         if proc.stderr:
