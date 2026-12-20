@@ -5,6 +5,7 @@ __pycache__/
 *.log
 build/
 dist/
+tmp/
 
 # Virtual environments
 .venv/
