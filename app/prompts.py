@@ -27,10 +27,13 @@ PROMPT_SYSTEM = (
     "You are a short-form music video director. Reply with strict JSON only."
     ' Schema: {"sequences": [{"start": <seconds>, "end": <seconds>,'
     ' "prompt": "<text>"}, ...]} with 3-5 sequences covering the episode'
-    " span without gaps or overlap. Sequence prompts describe camera, action,"
-    " lighting, and sync with the music energy. When the character appears,"
-    " refer to them with the literal token @character and nothing else."
-    " The user prompt may include lyric cues with absolute song timecodes;"
+    " span without gaps or overlap. Each episode is rendered as its own"
+    " silent video clip: ALL timecodes are relative to the clip start,"
+    " 00:00.00 is the first frame, and timecodes run from 0 up to the"
+    " episode duration - never song-absolute times. Sequence prompts"
+    " describe camera, action, lighting, and sync with the music energy."
+    " When the character appears, refer to them with the literal token"
+    " @character and nothing else. The user prompt may include lyric cues;"
     " when present, use them three ways: (1) as clues for imagery and story"
     " beats, (2) for lip-sync - the character mouths those exact words at"
     " those timecodes, (3) as diegetic text placed somewhere in the frame"
@@ -113,12 +116,14 @@ def validate_sequences(data: Any, start: float, end: float) -> list[dict[str, An
 
 
 def extract_lyric_hints(
-    aligned: dict[str, Any], start: float, end: float
+    aligned: dict[str, Any], start: float, end: float, offset: float = 0.0
 ) -> list[tuple[float, float, str]]:
     """Lyric chunks overlapping [start, end] from aligned-lyrics timestamps.
 
     Tolerant of timestamp entry shapes ([start, end, text]) and ({start, end,
-    text}); returns nothing when the file carries no usable timestamps.
+    text}); returns nothing when the file carries no usable timestamps. When
+    *offset* is given it is subtracted from the returned timestamps, mapping
+    song-absolute times to clip-relative times (episode start -> 0).
     """
     hints: list[tuple[float, float, str]] = []
     for entry in aligned.get("timestamps") or []:
@@ -131,7 +136,7 @@ def extract_lyric_hints(
         else:
             continue
         if chunk_start < end and chunk_end > start and text.strip():
-            hints.append((chunk_start, chunk_end, text.strip()))
+            hints.append((chunk_start - offset, chunk_end - offset, text.strip()))
     return hints
 
 
@@ -144,9 +149,10 @@ def render_body(sequences: list[dict[str, Any]], hints: list[tuple[float, float,
     if hints:
         lines.append("")
         lines.append(
-            "Lyric cues (absolute song timecodes) - use each as a story clue,"
-            " for lip-sync at that moment, and placed as on-screen text"
-            " somewhere in the scene (graffiti, sign, caption...):"
+            "Lyric cues (clip-relative timecodes, 00:00.00 = first frame) -"
+            " use each as a story clue, for lip-sync at that moment, and"
+            " placed as on-screen text somewhere in the scene (graffiti,"
+            " sign, caption...):"
         )
         for chunk_start, _, text in hints:
             lines.append(f"  ({timecode(chunk_start)}) {text}")
@@ -235,7 +241,7 @@ def _season_summary(
     if out.is_file() and not force:
         cached = _load_optional_json(out)
         if cached:
-            log.info("reuse %s (--force to redo)", out.name)
+            log.info('reuse file="%s" (--force to redo)', out.name)
             return cached
     parts = [
         f"Season theme: {cfg.theme or '(none given)'}",
@@ -275,7 +281,7 @@ def _episode_summary(
     if out.is_file() and not force:
         cached = _load_optional_json(out)
         if cached:
-            log.info("reuse %s (--force to redo)", out.name)
+            log.info('reuse file="%s" (--force to redo)', out.name)
             return cached
     parts = [
         f"Season bible: {json.dumps(season_summary)}",
@@ -295,7 +301,7 @@ def _episode_summary(
     )
     config.save_json(out, data)
     log.info(
-        "episode %s summary: '%s'",
+        "episode id=%s summary='%s'",
         episode["id"],
         str(data.get("summary", ""))[:120],
     )
@@ -407,8 +413,9 @@ def _build_user_prompt(
         f"Song: {cfg.song}. Insights: {json.dumps(insights)}",
         f"Season bible: {json.dumps(season_summary)}",
         (
-            f"Episode {episode['id']} covers [{episode['start']}, {episode['end']}] seconds"
-            f" of the song."
+            f"Episode {episode['id']} is song seconds [{episode['start']}, {episode['end']}]"
+            " but the video clip is standalone: its own timeline runs 0 to"
+            f" {float(episode['end']) - float(episode['start']):.2f} seconds."
         ),
         f"Episode summary: {json.dumps(episode_summary)}",
         f"Series bible: {json.dumps(character)}",
@@ -419,7 +426,8 @@ def _build_user_prompt(
     if hints:
         cue_lines = [f"  ({timecode(item[0])}) {item[2]}" for item in hints]
         parts.append(
-            "Lyrics overlapping this episode, with absolute song timecodes.\n"
+            "Lyrics overlapping this episode, with clip-relative timecodes"
+            " (0 = clip start).\n"
             "Use every cue in three ways:\n"
             " 1. as clues for imagery and story beats that fit the words;\n"
             " 2. lip-sync: @character mouths those exact words at those times;\n"
@@ -427,9 +435,11 @@ def _build_user_prompt(
             " diegetic text (graffiti on a wall, a sign, text on an object) -"
             " creative, not only literal captions.\n" + "\n".join(cue_lines)
         )
+    duration = float(episode["end"]) - float(episode["start"])
     parts.append(
-        f"Write {MIN_SEQUENCES}-{MAX_SEQUENCES} sequences with absolute second timecodes"
-        f" inside [{episode['start']}, {episode['end']}]. Each prompt: camera, action,"
+        f"Write {MIN_SEQUENCES}-{MAX_SEQUENCES} sequences with clip-relative"
+        f" second timecodes inside [0, {duration:.2f}]"
+        " (0 = the clip's first frame). Each prompt: camera, action,"
         " lighting, music-energy sync. Unique engaging visual narrative;"
         " character need not appear in every sequence. JSON only."
     )
@@ -449,7 +459,8 @@ def _prompt_for_episode(
     capture: Path | None = None,
 ) -> str:
     start, end = float(episode["start"]), float(episode["end"])
-    hints = extract_lyric_hints(aligned, start, end) if aligned else []
+    # song span for overlap filtering; emitted timestamps are clip-relative
+    hints = extract_lyric_hints(aligned, start, end, offset=start) if aligned else []
     prompt = _build_user_prompt(
         cfg, insights, episode, character, style, hints, season_summary, episode_summary
     )
@@ -457,7 +468,8 @@ def _prompt_for_episode(
         llm,
         PROMPT_SYSTEM,
         prompt,
-        validate=lambda data: validate_sequences(data, start, end),
+        # each clip has its own timeline: validate [0, duration]
+        validate=lambda data: validate_sequences(data, 0.0, end - start),
         capture=capture,
     )
     return render_prompt(
@@ -499,9 +511,9 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
         raw = _load_optional_json(dirs["asr"] / f"{song_stem}-lyrics.json")
         if raw is not None:
             aligned = {"timestamps": _merge_word_timestamps(raw.get("timestamps") or [])}
-            log.info("lyrics: %s-lyrics.json (unaligned; word timing merged)", song_stem)
+            log.info('lyrics: file="%s-lyrics.json" (unaligned; word timing merged)', song_stem)
     else:
-        log.info("lyrics: %s", lyrics_path.name)
+        log.info('lyrics: file="%s"', lyrics_path.name)
 
     project = config.load_project_config(root)
     prompt_dir = dirs["prompt"]
@@ -514,7 +526,7 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
             episode_id = config.validate_episode(str(episode.get("id", "")))
             out = prompt_dir / f"{cfg.season}-{episode_id}.txt"
             if out.is_file() and not force and not dry_run:
-                log.info("skip existing %s (--force to redo)", out.name)
+                log.info('skip existing file="%s" (--force to redo)', out.name)
                 continue
             start, end = float(episode["start"]), float(episode["end"])
             hints = extract_lyric_hints(aligned, start, end) if aligned else []
@@ -547,11 +559,11 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
             log.error("episode %s: %s", label, exc)
             continue
         if dry_run:
-            log.info("=== %s ===\n%s", out.name, text)
+            log.info('=== "%s" ===\n%s', out.name, text)
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
-        log.info("prompt: %s", out)
+        log.info('prompt saved: file="%s"', out)
     if failures:
         msg = f"{failures} episode prompt(s) failed"
         log.error(msg)

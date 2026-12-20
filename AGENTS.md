@@ -85,7 +85,7 @@ Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format ap
   validation at JSON boundaries over untyped dicts.
 - Line length 100; ruff rule set: E, W, F, I, B, UP, SIM, RUF (see `pyproject.toml`).
 - Season ids are `s01`-`s99`; episode ids are `e01`-`e99`; output video naming is
-  `<season>-<episode>-<account>-<song>.mp4`.
+  `<season>-<episode>.mp4` (account + song are implied by the season directory).
 - LLM access: OpenAI-compatible API, default base URL `http://localhost:8080`.
   Settings resolve from project `config.json` first, then env overrides
   (`SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY`, `SOCIALS_LLM_MODEL`).
@@ -107,7 +107,7 @@ project/
       audio/                     # source audio, analysis, episode segments
       prompt/                    # per-episode prompt files
       image/                     # character + style images
-      video/                     # final media <season>-<episode>-<account>-<song>.mp4
+      video/                     # final media <season>-<episode>.mp4
 ```
 
 ## Working with submodules

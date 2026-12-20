@@ -59,9 +59,9 @@ def _place_media(src: Path, dst: Path, convert: Callable[[Path, Path], Path]) ->
     dst.parent.mkdir(parents=True, exist_ok=True)
     if _same_file(src, dst):
         # e.g. a file uploaded straight into its final season location
-        log.info("%s already in place; skipping", dst)
+        log.info('file="%s" already in place; skipping', dst)
         return dst
-    log.info("converting %s -> %s", src, dst)
+    log.info('converting file="%s" -> file="%s"', src, dst)
     convert(src, dst)
     return dst
 
@@ -113,7 +113,7 @@ def initialize(args: argparse.Namespace) -> Path:
         )
         config.save_config(project_config_path, project.to_dict())
     project = config.load_project_config(root)
-    log.info("project config: %s", project_config_path)
+    log.info('project config: config="%s"', project_config_path)
 
     # account config
     account_dir = root / account
@@ -158,7 +158,7 @@ def initialize(args: argparse.Namespace) -> Path:
         song_file=song_stem,
     )
     config.save_config(season_config_path, season_cfg.to_dict())
-    log.info("season config: %s", season_config_path)
+    log.info('season config: config="%s"', season_config_path)
 
     # non-fatal endpoint ping
     if not llm_tools.ping(project.llm):

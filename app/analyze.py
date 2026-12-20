@@ -140,7 +140,7 @@ def _log_insights(insights: dict[str, Any]) -> None:
         for section in sections:
             if isinstance(section, dict):
                 log.info(
-                    "section %s-%s: '%s'",
+                    'section start=%s end=%s label="%s"',
                     _fmt_mmss(section.get("start")),
                     _fmt_mmss(section.get("end")),
                     section.get("label", "?"),
@@ -173,7 +173,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     project = config.load_project_config(root)
     llm = project.llm
     total = ffmpeg_tools.probe_duration(song)
-    log.info("song: '%s' duration=%.1fs", song, total)
+    log.info('song: audio="%s" duration=%.1fs', song, total)
     tags = ffmpeg_tools.probe_tags(song)
     if tags:
         log.info("song tags: %s", ", ".join(f"{k}='{v}'" for k, v in tags.items()))
@@ -182,7 +182,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     fresh = _analysis_is_fresh(dirs["analysis"], song, force)
 
     if fresh:
-        log.info("reusing %s (song sha matches; --force to redo)", insights_path.name)
+        log.info('reusing insights="%s" (song sha matches; --force to redo)', insights_path.name)
         insights = _load_json_object(insights_path)
         _log_insights(insights)
     else:
@@ -245,7 +245,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
         )
         config.save_json(insights_path, insights)
         (dirs["analysis"] / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
-        log.info("insights: %s", insights_path)
+        log.info('insights saved: file="%s"', insights_path)
         _log_insights(insights)
 
     episodes_data = _load_or_request_episodes(cfg, dirs, song, insights, total, llm, fresh, force)
@@ -280,13 +280,13 @@ def _load_or_request_episodes(
 ) -> list[dict[str, Any]] | None:
     episodes_path = dirs["analysis"] / "episodes.json"
     if fresh and episodes_path.is_file() and not force:
-        log.info("reusing %s", episodes_path.name)
+        log.info('reusing episodes="%s"', episodes_path.name)
         existing = _load_json_object(episodes_path)["episodes"]
         if isinstance(existing, list) and existing:
             for entry in existing:
                 if isinstance(entry, dict):
                     log.info(
-                        "segment %s: %s-%s -> %s",
+                        'segment id=%s start=%s end=%s file="%s"',
                         entry.get("id", "?"),
                         _fmt_mmss(entry.get("start")),
                         _fmt_mmss(entry.get("end")),
@@ -317,7 +317,7 @@ def _load_or_request_episodes(
         entry = {"id": ep, "start": start, "end": end, "file": out.name, "timecode": tc}
         entries.append(entry)
         log.info(
-            "segment %s: %s-%s -> %s (%s)",
+            'segment id=%s start=%s end=%s file="%s" timecode=%s',
             ep,
             _fmt_mmss(start),
             _fmt_mmss(end),
@@ -330,9 +330,9 @@ def _load_or_request_episodes(
     for stale in dirs["audio"].glob("e[0-9][0-9]-*.mp3"):
         if stale.name not in keep:
             stale.unlink()
-            log.info("pruned stale segment %s", stale.name)
+            log.info('pruned stale segment file="%s"', stale.name)
     config.save_json(episodes_path, {"version": config.CONFIG_VERSION, "episodes": entries})
-    log.info("episodes: %s", episodes_path)
+    log.info('episodes saved: file="%s"', episodes_path)
     return entries
 
 
@@ -342,19 +342,19 @@ def _extract_episodes(
     for entry in entries:
         out = dirs["audio"] / entry["file"]
         if out.is_file():
-            log.info("skip existing %s", out.name)
+            log.info('skip existing file="%s"', out.name)
             continue
         start, end = float(entry["start"]), float(entry["end"])
         ffmpeg_tools.extract_segment(song, out, start, end)
         actual = ffmpeg_tools.probe_duration(out)
         if abs(actual - (end - start)) > DRIFT_WARN_SECONDS:
             log.warning(
-                "%s: stream-copy drift: actual %.1fs vs requested %.1fs",
+                'file="%s": stream-copy drift: actual=%.1fs requested=%.1fs',
                 out.name,
                 actual,
                 end - start,
             )
-        log.info("extracted %s (%.1fs)", out.name, actual)
+        log.info('extracted file="%s" duration=%.1fs', out.name, actual)
 
 
 def build_parser() -> argparse.ArgumentParser:

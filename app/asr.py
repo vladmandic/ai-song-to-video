@@ -42,7 +42,7 @@ def load_insight_genre(analysis_dir: Path) -> str:
     """Best-guess genre from insights.json; 'auto' when absent or unset."""
     path = analysis_dir / "insights.json"
     if not path.is_file():
-        log.info("no insights.json in %s; using genre 'auto'", analysis_dir)
+        log.info('no insights.json in dir="%s"; using genre "auto"', analysis_dir)
         return "auto"
     insights = json.loads(path.read_text(encoding="utf-8"))
     genre = str(insights.get("genre", "") or "auto")
@@ -55,7 +55,7 @@ def separate_vocals(song: Path, vocals: Path, device: str, compile_model: bool) 
     from src.split import Demucs
 
     if vocals.is_file():
-        log.info("skip vocals separation (exists): %s", vocals)
+        log.info('skip vocals separation (exists): file="%s"', vocals)
         return vocals
     log.info(
         "demucs separating vocals (device=%s, model first init may download weights)...", device
@@ -72,7 +72,7 @@ def separate_vocals(song: Path, vocals: Path, device: str, compile_model: bool) 
             waveform = cast("torch.Tensor", stem["waveform"])  # dict values are object-typed
             sr = VOCALS_SR  # demucs resamples to target_sr; keep the known value typed
             splitter.save(str(vocals), waveform, sr, mode="wav")
-            log.info("vocals saved: %s (sr=%d)", vocals, sr)
+            log.info('vocals saved: file="%s" sample_rate=%d', vocals, sr)
             return vocals
     msg = f"demucs produced no vocals stem; got {[s['type'] for s in result]}"
     raise ConfigError(msg)
@@ -91,7 +91,7 @@ def transcribe(vocals: Path, output: Path, genre: str, device: str) -> dict[str,
     extractor = LyricsExtract(device=torch.device(device), dtype=torch.float32)
     result = extractor(str(vocals), genre=genre)
     extractor.save(str(output), result)
-    log.info("lyrics saved: %s", output)
+    log.info('lyrics saved: file="%s"', output)
     return result
 
 
@@ -103,7 +103,7 @@ def align(vocals: Path, lyrics: Path, output: Path, device: str) -> Path:
     aligner = LyricsAlign(device=torch.device(device), dtype=torch.float32)
     result = aligner(str(vocals), str(lyrics))
     aligner.save(str(output), result)
-    log.info("aligned lyrics saved: %s", output)
+    log.info('aligned lyrics saved: file="%s"', output)
     return output
 
 
@@ -154,7 +154,7 @@ def run_asr(args: argparse.Namespace) -> int:
         transcribe(vocals, lyrics, genre, device)
         timing.mark("asr", time.monotonic() - started)
     else:
-        log.info("skip asr (lyrics exist): %s", lyrics)
+        log.info('skip asr (lyrics exist): file="%s"', lyrics)
 
     if args.align and (not aligned.is_file() or args.force):
         started = time.monotonic()

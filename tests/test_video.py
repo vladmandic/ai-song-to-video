@@ -205,7 +205,7 @@ class TestTransitions:
 
 class TestVideoName:
     def test_name(self):
-        assert video_name(FakeCfg(), "e01") == "s01-e01-testacc-testacc-s01-song.mp4"
+        assert video_name(FakeCfg(), "e01") == "s01-e01.mp4"
 
 
 class TestStubDataUri:

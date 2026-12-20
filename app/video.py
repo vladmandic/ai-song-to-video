@@ -130,8 +130,8 @@ def parse_episodes_filter(text: str) -> list[str]:
 
 
 def video_name(cfg: Any, episode: str) -> str:
-    stem = Path(cfg.song_file).stem if cfg.song_file else cfg.song
-    return f"{cfg.season}-{episode}-{cfg.account}-{stem}.mp4"
+    # account + song are already implied: files live in <project>/<account>/<season>/
+    return f"{cfg.season}-{episode}.mp4"
 
 
 def prompt_sha256(prompt_file: Path) -> str:
@@ -252,7 +252,13 @@ def submit_episode(
             **base_kwargs,
         )
     except Exception as exc:  # provider rejects data URI refs -> upload once
-        log.warning("data-URI reference rejected (%s); retrying with uploaded img_id", exc)
+        # provider errors can embed the whole request (the base64 data URI is
+        # megabytes); keep only the error type and message head.
+        log.warning(
+            "data-URI reference rejected (%s: %.120s); retrying with uploaded img_id",
+            type(exc).__name__,
+            str(exc),
+        )
         result = adapter.submit(
             model=cfg.provider_model,
             prompt=prompt_body,
@@ -288,7 +294,9 @@ def finalize(
             entry.file = name
             entry.compress = "pending"  # retry when the segment appears later
             entry.compress_error = f"no audio segment for {episode}"
-            log.warning("%s: %s (retry once the segment exists)", episode, entry.compress_error)
+            log.warning(
+                "episode=%s: %s (retry once the segment exists)", episode, entry.compress_error
+            )
         else:
             entry.compress = "failed"
             entry.compress_error = f"no audio segment and no raw file for {episode}"
@@ -297,7 +305,7 @@ def finalize(
     if not raw.is_file():
         entry.compress = "failed"
         entry.compress_error = f"raw file missing for {episode}: {raw.name}"
-        log.error("%s: %s", episode, entry.compress_error)
+        log.error('episode=%s raw="%s" missing', episode, entry.compress_error)
         return
     muxed = dirs["video"] / name
     try:
@@ -333,7 +341,7 @@ def find_segment(audio_dir: Path, episode: str, episodes: list[dict[str, Any]]) 
             candidate = audio_dir / name
             if candidate.is_file():
                 return candidate
-            log.warning("segment missing for %s: %s", episode, candidate)
+            log.warning('episode=%s segment missing: file="%s"', episode, candidate)
             return None
     # fall back to the eNN- prefix glob when episodes.json lacks the file
     matches = sorted(audio_dir.glob(f"{episode}-*.mp3"))

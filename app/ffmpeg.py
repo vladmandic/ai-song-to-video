@@ -116,7 +116,7 @@ def probe_duration(path: Path) -> float:
             "json",
             str(path),
         ],
-        summary=f"probe duration {path.name}",
+        summary=f'probe duration audio="{path.name}"',
     )
     try:
         data = json.loads(out)
@@ -141,7 +141,7 @@ def probe_sample_rate(path: Path) -> int:
             "json",
             str(path),
         ],
-        summary=f"probe sample rate {path.name}",
+        summary=f'probe sample rate audio="{path.name}"',
     )
     try:
         return int(json.loads(out)["streams"][0]["sample_rate"])
@@ -166,7 +166,7 @@ def probe_tags(path: Path) -> dict[str, str]:
             "json",
             str(path),
         ],
-        summary=f"probe tags {path.name}",
+        summary=f'probe tags audio="{path.name}"',
     )
     try:
         tags = json.loads(out)["format"].get("tags") or {}
@@ -182,7 +182,7 @@ def normalize_song(src: Path, dst: Path) -> Path:
     """Convert src to 44.1 kHz mp3; stream-copy when it already matches."""
     ensure_available()
     if src.suffix.lower() == ".mp3" and probe_sample_rate(src) == _SONG_SAMPLE_RATE:
-        log.info("%s is already 44.1 kHz mp3; copying as-is", src)
+        log.info('audio="%s" is already 44.1 kHz mp3; copying as-is', src)
         shutil.copy2(src, dst)
         return dst
     run(
@@ -201,7 +201,7 @@ def normalize_song(src: Path, dst: Path) -> Path:
             str(_SONG_SAMPLE_RATE),
             str(dst),
         ],
-        summary=f"normalize song -> {dst.name} (44.1 kHz mp3)",
+        summary=f'normalize song -> audio="{dst.name}" (44.1 kHz mp3)',
     )
     return dst
 
@@ -226,7 +226,7 @@ def normalize_image(src: Path, dst: Path) -> Path:
             "2",
             str(dst),
         ],
-        summary=f"normalize image -> {dst.name} (rgb jpeg)",
+        summary=f'normalize image -> image="{dst.name}" (rgb jpeg)',
     )
     return dst
 
@@ -261,7 +261,7 @@ def spectrogram(
         args += ["-lavfi", lavfi]
     run(
         [*args, str(out)],
-        summary=f"spectrogram image -> {out.name} {size[0]}x{size[1]}",
+        summary=f'spectrogram image -> image="{out.name}" resolution={size[0]}x{size[1]}',
     )
     return out
 
@@ -282,7 +282,7 @@ def cqt_spectrogram(src: Path, out: Path) -> Path:
             "1",
             str(out),
         ],
-        summary=f"cqt spectrogram image -> {out.name}",
+        summary=f'cqt spectrogram image -> image="{out.name}"',
     )
     return out
 
@@ -301,7 +301,7 @@ def waveform(src: Path, out: Path) -> Path:
             "showwavespic=s=1280x320:colors=white|cyan:split_channels=1",
             str(out),
         ],
-        summary=f"waveform image -> {out.name}",
+        summary=f'waveform image -> image="{out.name}"',
     )
     return out
 
@@ -565,7 +565,7 @@ def extract_segment(src: Path, out: Path, start: float, end: float) -> Path:
             "copy",
             str(out),
         ],
-        summary=f"extract {out.name} [{start:.3f}, {end:.3f}]",
+        summary=f'extract segment audio="{out.name}" start={start:.3f} end={end:.3f}',
     )
     return out
 
@@ -583,7 +583,7 @@ def av1_encoder() -> str:
     for candidate in ("av1_nvenc", "libsvtav1"):
         if re.search(rf"^ V[^ ]* {candidate}", encoders, re.MULTILINE):
             _AV1_ENCODER = candidate
-            log.info("av1 encoder: %s", candidate)
+            log.info("av1 encoder=%s", candidate)
             return candidate
     msg = "no AV1 encoder found (neither av1_nvenc nor libsvtav1)"
     raise FfmpegError(msg)
@@ -616,7 +616,7 @@ def mux_audio(video: Path, audio: Path, out: Path) -> Path:
             "-shortest",
             str(out),
         ],
-        summary=f"mux audio -> {out.name}",
+        summary=(f'mux audio: video="{video.name}" segment="{audio.name}" -> video="{out.name}"'),
     )
     return out
 
@@ -665,5 +665,8 @@ def compress_av1(src: Path, out: Path, encoder: str = "") -> Path:
     """Workflow 7c: re-encode to AV1 (defaults from TASK.md 7c)."""
     ensure_available()
     enc = encoder or av1_encoder()
-    run(compress_args(src, out, enc), summary=f"compress AV1 ({enc}) -> {out.name}")
+    run(
+        compress_args(src, out, enc),
+        summary=f'compress AV1: encoder={enc} video="{out.name}"',
+    )
     return out

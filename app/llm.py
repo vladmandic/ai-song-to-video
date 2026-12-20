@@ -91,7 +91,9 @@ def chat(
         )
     except Exception as exc:  # openai API/connection errors -> retryable LlmError
         timing.mark("llm", time.monotonic() - started)
-        msg = f"LLM request failed: {exc}"
+        # openai error strings can embed the request body (base64 image
+        # payloads); log only the type and a message head.
+        msg = f"LLM request failed: {type(exc).__name__}: {str(exc)[:200]}"
         raise LlmError(msg) from exc
     timing.mark("llm", time.monotonic() - started)
     if not response.choices:
@@ -136,7 +138,7 @@ def write_request_capture(
             ],
         }
         path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        log.debug("llm capture: %s", path.name)
+        log.debug('llm capture: request="%s"', path.name)
         return path
     except (OSError, KeyError, TypeError) as exc:
         log.warning("llm capture failed (%s); continuing without it", exc)
@@ -151,7 +153,7 @@ def write_response_capture(directory: Path, llm: LlmConfig, text: str | None) ->
         path = directory / f"llm-response-{stamp}-{next(_LLM_SEQ):03d}.json"
         payload: dict[str, Any] = {"model": llm.model, "raw_text": text}
         path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        log.debug("llm capture: %s", path.name)
+        log.debug('llm capture: response="%s"', path.name)
         return path
     except (OSError, TypeError) as exc:
         log.warning("llm capture failed (%s); continuing without it", exc)
