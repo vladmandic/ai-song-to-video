@@ -90,6 +90,69 @@ class TestManifestRoundtrip:
             load_manifest({"video": tmp_path})
 
 
+class TestPlanJobs:
+    def _setup(self, tmp_path):
+        prompt_dir = tmp_path / "prompt"
+        prompt_dir.mkdir()
+        (prompt_dir / "s01-e01.txt").write_text("prompt e01\n", encoding="utf-8")
+        (prompt_dir / "s01-e02.txt").write_text("prompt e02\n", encoding="utf-8")
+        return prompt_dir
+
+    def test_missing_prompt_file_counts_as_failure(self, tmp_path):
+        prompt_dir = self._setup(tmp_path)
+        (prompt_dir / "s01-e02.txt").unlink()
+        manifest = Manifest()
+        jobs, failures = video_module.plan_jobs(
+            ["e01", "e02"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False
+        )
+        assert failures == 1
+        assert [job.episode for job in jobs] == ["e01"]
+        assert not jobs[0].compress_only
+
+    def test_completed_entry_skipped(self, tmp_path):
+        prompt_dir = self._setup(tmp_path)
+        sha = video_module.prompt_sha256(prompt_dir / "s01-e01.txt")
+        manifest = Manifest()
+        entry = manifest.entry("e01")
+        entry.status = "completed"
+        entry.prompt_sha256 = sha
+        entry.file = "s01-e01-testacc-song.mp4"
+        entry.compress = "done"
+        (tmp_path / entry.file).write_bytes(b"x")
+        jobs, failures = video_module.plan_jobs(
+            ["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False
+        )
+        assert failures == 0
+        assert jobs == []
+
+    def test_failed_entry_queued(self, tmp_path):
+        prompt_dir = self._setup(tmp_path)
+        manifest = Manifest()
+        manifest.entry("e01").status = "failed"
+        jobs, failures = video_module.plan_jobs(
+            ["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False
+        )
+        assert failures == 0
+        assert [job.episode for job in jobs] == ["e01"]
+
+    def test_compress_only_retry(self, tmp_path):
+        prompt_dir = self._setup(tmp_path)
+        sha = video_module.prompt_sha256(prompt_dir / "s01-e01.txt")
+        manifest = Manifest()
+        entry = manifest.entry("e01")
+        entry.status = "completed"
+        entry.prompt_sha256 = sha
+        entry.file = "s01-e01-testacc-song.mp4"
+        entry.compress = "failed"
+        (tmp_path / entry.file).write_bytes(b"x")
+        jobs, _failures = video_module.plan_jobs(
+            ["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False
+        )
+        assert len(jobs) == 1
+        assert jobs[0].compress_only
+        assert not jobs[0].force
+
+
 class TestTransitions:
     def test_skip_completed_matching_sha(self, tmp_path):
         manifest = Manifest()

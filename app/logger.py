@@ -1,5 +1,6 @@
 import logging
 import socket
+import time
 
 from rich.console import Console
 from rich.theme import Theme
@@ -16,15 +17,23 @@ theme = Theme(
         "logging.level.trace": "dark_blue",
     }
 )
+LOG_TIME_FORMAT = "%H:%M:%S-%f"
 console = Console(
     log_time=True,
-    log_time_format="%H:%M:%S-%f",
+    log_time_format=LOG_TIME_FORMAT,
     tab_size=4,
     soft_wrap=True,
     safe_box=True,
     theme=theme,
 )
 initialized = False
+
+# file log format is built in init() via ConsoleFormatter (identical to the
+# console line). The ring buffer keeps its own machine-readable JSON format.
+BUFFER_FORMAT = (
+    '{ "asctime":"%(asctime)s", "created":%(created)f, "pid":%(process)d, '
+    '"level":"%(levelname)s", "module":"%(module)s", "msg":"%(message)s" }'
+)
 
 
 def install_traceback(suppress: list | None = None):
@@ -48,7 +57,7 @@ def install_traceback(suppress: list | None = None):
     pretty_install(console=console)
 
 
-def init(log_file: str | None = None):
+def init(log_file: str = "socials.log"):
     from functools import partial, partialmethod
     from logging.handlers import RotatingFileHandler
 
@@ -58,15 +67,27 @@ def init(log_file: str | None = None):
     from rich.padding import Padding
     from rich.segment import Segment
 
+    class ConsoleFormatter(logging.Formatter):
+        """Formats a record exactly like the console line:
+        HH:MM:SS-microseconds LEVEL module message."""
+
+        def formatTime(self, record, datefmt=None):
+            created = self.converter(record.created)
+            text = time.strftime("%H:%M:%S", created)
+            # console shows HH:MM:SS-<6-digit microseconds> (rich %f = time
+            # microseconds field); logging's msecs float rounds imprecisely,
+            # so rebuild the value from the exact record.created fraction.
+            microseconds = round(record.created % 1 * 1_000_000)
+            return f"{text}-{microseconds:06d}"
+
+    console_fmt = ConsoleFormatter("%(asctime)s %(levelname)s %(module)s %(message)s")
+
     class RingBuffer(logging.StreamHandler):
         def __init__(self, capacity):
             super().__init__()
             self.capacity = capacity
             self.buffer = []
-            self.formatter = logging.Formatter(
-                '{ "asctime":"%(asctime)s", "created":%(created)f, "pid":%(process)d, '
-                '"level":"%(levelname)s", "module":"%(module)s", "msg":"%(message)s" }'
-            )
+            self.formatter = logging.Formatter(BUFFER_FORMAT)
 
         def emit(self, record):
             if record.msg is not None and not isinstance(record.msg, str):
@@ -143,7 +164,7 @@ def init(log_file: str | None = None):
         show_path=False,
         markup=False,
         rich_tracebacks=True,
-        log_time_format="%H:%M:%S-%f",
+        log_time_format=LOG_TIME_FORMAT,
         level=level,
         console=console,
     )
@@ -156,7 +177,7 @@ def init(log_file: str | None = None):
         fh = RotatingFileHandler(  # 32MB per file for log rotation
             log_file, maxBytes=32 * 1024 * 1024, backupCount=9, encoding="utf-8", delay=True
         )
-        fh.formatter = logging.Formatter("")
+        fh.formatter = console_fmt
         fh.addFilter(log_filter)
         fh.setLevel(logging.DEBUG)
         log.addHandler(fh)
@@ -173,8 +194,6 @@ def init(log_file: str | None = None):
             log.debug(*args, **kwargs)
 
     log.quiet = quiet_log  # ty: ignore[missing-attribute] # pyrefly: ignore[missing-attribute]
-
-    # logging.getLogger("urllib3").setLevel(logging.ERROR)
 
 
 if not initialized:

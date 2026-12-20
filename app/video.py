@@ -14,7 +14,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ DURATION_MAX = 15
 MANIFEST_NAME = "manifest.json"
 RAW_DIR = "raw"
 REF_STRATEGY = "data-uri"  # set once any episode succeeds with it (logged)
+MAX_WORKERS = 10  # concurrent provider renders (one thread per worker)
 
 
 @dataclass
@@ -101,8 +104,15 @@ def load_manifest(dirs: dict[str, Path]) -> Manifest:
     return Manifest.from_dict(config.load_json(path))
 
 
+_MANIFEST_LOCK = threading.Lock()
+
+
 def save_manifest(dirs: dict[str, Path], manifest: Manifest) -> None:
-    config.save_json(manifest_path(dirs), manifest.to_dict())
+    # lock around both the snapshot and the write: worker threads mutate the
+    # shared manifest, so concurrent saves must not interleave.
+    with _MANIFEST_LOCK:
+        data = manifest.to_dict()
+    config.save_json(manifest_path(dirs), data)
 
 
 def clamp_duration(episode_duration: float) -> int:
@@ -334,6 +344,69 @@ def _iso_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
 
 
+@dataclass
+class EpisodeJob:
+    """One episode planned for generation (see plan_jobs)."""
+
+    episode: str
+    prompt_file: Path
+    compress_only: bool
+    force: bool
+
+
+def plan_jobs(
+    targets: list[str],
+    manifest: Manifest,
+    prompt_dir: Path,
+    cfg: Any,
+    dirs: dict[str, Path],
+    preview: bool,
+    force: bool,
+) -> tuple[list[EpisodeJob], int]:
+    """Decide per episode what to run; returns (jobs, failure count).
+
+    Sequential planning only (no provider calls): skips up-to-date entries,
+    queues compress-only retries, and flags episodes needing generation.
+    """
+    jobs: list[EpisodeJob] = []
+    failures = 0
+    for episode in targets:
+        entry = manifest.entry(episode)
+        sha_source = prompt_dir / f"{cfg.season}-{episode}.txt"
+        if not sha_source.is_file():
+            failures += 1
+            log.error("%s: no prompt file %s", episode, sha_source.name)
+            continue
+        sha = prompt_sha256(sha_source)
+        # a 480p preview doesn't count as the final render; regenerate on the full run.
+        # a completed entry whose artifact was deleted must also regenerate, not skip.
+        missing_artifact = bool(
+            entry.status == "completed" and entry.file and not entry_is_current(entry, sha, dirs)
+        )
+        # a cached 480p preview must be re-rendered even on a non-forced run
+        preview_stale = entry.status == "completed" and entry.preview and not preview
+        if (
+            not force
+            and not missing_artifact
+            and not preview_stale
+            and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha))
+        ):
+            if needs_compress(entry):
+                jobs.append(EpisodeJob(episode, sha_source, compress_only=True, force=False))
+            else:
+                log.info("%s: up to date (skip; --force to redo)", episode)
+            continue
+        jobs.append(
+            EpisodeJob(
+                episode,
+                sha_source,
+                compress_only=False,
+                force=force or preview_stale or missing_artifact,
+            )
+        )
+    return jobs, failures
+
+
 def run_episode(
     adapter: Any,
     cfg: Any,
@@ -481,63 +554,40 @@ def video(
 
     import cli as client_pkg
 
-    adapter = client_pkg.Client(cfg.provider)
-    failures = 0
-    for episode in targets:
-        entry = manifest.entry(episode)
-        sha_source = prompt_dir / f"{cfg.season}-{episode}.txt"
-        if not sha_source.is_file():
-            failures += 1
-            log.error("%s: no prompt file %s", episode, sha_source.name)
-            continue
-        sha = prompt_sha256(sha_source)
-        # a 480p preview doesn't count as the final render; regenerate on the full run.
-        # a completed entry whose artifact was deleted must also regenerate, not skip.
-        missing_artifact = bool(
-            entry.status == "completed" and entry.file and not entry_is_current(entry, sha, dirs)
+    jobs, failures = plan_jobs(targets, manifest, prompt_dir, cfg, dirs, preview, force)
+    if jobs:
+        workers = min(MAX_WORKERS, len(jobs))
+        log.info(
+            "generating %d episode(s) in parallel (%d worker%s)",
+            len(jobs),
+            workers,
+            "" if workers == 1 else "s",
         )
-        preview_stale = entry.status == "completed" and entry.preview and not preview
-        if (
-            not force
-            and not missing_artifact
-            and not preview_stale
-            and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha))
-        ):
-            if needs_compress(entry):
-                ok = run_episode(
+
+        def run_job(job: EpisodeJob) -> bool:
+            # one adapter per worker: provider clients poll inline and are
+            # not safe to share across threads.
+            adapter = client_pkg.Client(cfg.provider)
+            try:
+                return run_episode(
                     adapter,
                     cfg,
                     dirs,
                     manifest,
-                    episode,
-                    sha_source,
+                    job.episode,
+                    job.prompt_file,
                     char_image,
                     episodes,
                     preview,
                     no_compress,
-                    force=False,
+                    force=job.force,
                 )
-                if not ok:
-                    failures += 1
-                continue
-            log.info("%s: up to date (skip; --force to redo)", episode)
-            continue
-        ok = run_episode(
-            adapter,
-            cfg,
-            dirs,
-            manifest,
-            episode,
-            sha_source,
-            char_image,
-            episodes,
-            preview,
-            no_compress,
-            force=force or preview_stale or missing_artifact,
-        )
-        if not ok:
-            failures += 1
-    adapter.close()
+            finally:
+                adapter.close()
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(run_job, jobs))
+        failures += sum(1 for ok in results if not ok)
     client_pkg.Client.close_all()
     if failures:
         log.error("%d episode(s) failed", failures)
