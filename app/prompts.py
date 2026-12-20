@@ -30,6 +30,25 @@ PROMPT_SYSTEM = (
     " span without gaps or overlap. Sequence prompts describe camera, action,"
     " lighting, and sync with the music energy. When the character appears,"
     " refer to them with the literal token @character and nothing else."
+    " The user prompt may include lyric cues with absolute song timecodes;"
+    " when present, use them three ways: (1) as clues for imagery and story"
+    " beats, (2) for lip-sync - the character mouths those exact words at"
+    " those timecodes, (3) as diegetic text placed somewhere in the frame"
+    " (graffiti, a sign, writing on a surface, subtitles - be creative, not"
+    " always a literal caption)."
+)
+SEASON_SUMMARY_SYSTEM = (
+    "You are a music video series producer. Condense the song analysis into a"
+    " season series bible. Reply with strict JSON only."
+    ' Schema: {"synopsis": "<the narrative arc of the season in 2-3 sentences>",'
+    ' "visual_direction": "<consistent look/mood/palette for the whole season>",'
+    ' "motifs": ["<recurring visual motifs>", ...]}.'
+)
+EPISODE_SUMMARY_SYSTEM = (
+    "You are a music video storyboard editor. Summarize one episode within the"
+    " season arc. Reply with strict JSON only."
+    ' Schema: {"summary": "<what this episode shows, 2-3 sentences>",'
+    ' "beats": ["<key visual beat>", ...]} aligned to the song section.'
 )
 MIN_SEQUENCES = 3
 MAX_SEQUENCES = 5
@@ -111,7 +130,7 @@ def extract_lyric_hints(
             text = str(entry.get("text", "") or entry.get("word", ""))
         else:
             continue
-        if chunk_start >= start and chunk_end <= end and text.strip():
+        if chunk_start < end and chunk_end > start and text.strip():
             hints.append((chunk_start, chunk_end, text.strip()))
     return hints
 
@@ -124,7 +143,11 @@ def render_body(sequences: list[dict[str, Any]], hints: list[tuple[float, float,
         lines.append(f"[{tc}] {item['prompt']}")
     if hints:
         lines.append("")
-        lines.append("Lyric cues (lip-sync/visual hints, use where they fit):")
+        lines.append(
+            "Lyric cues (absolute song timecodes) - use each as a story clue,"
+            " for lip-sync at that moment, and placed as on-screen text"
+            " somewhere in the scene (graffiti, sign, caption...):"
+        )
         for chunk_start, _, text in hints:
             lines.append(f"  ({timecode(chunk_start)}) {text}")
     return "\n".join(lines) + "\n"
@@ -156,6 +179,127 @@ def render_prompt(
         f"{SHA_PREFIX} {digest}",
     ]
     return "\n".join(header) + "\n" + BODY_SEP + body
+
+
+def _string_list(data: dict[str, Any], key: str) -> list[str]:
+    """Validate a non-empty list of non-empty strings under *key*."""
+    values = data.get(key)
+    if (
+        not isinstance(values, list)
+        or not values
+        or not all(isinstance(v, str) and v.strip() for v in values)
+    ):
+        msg = f"'{key}' must be a non-empty list of strings"
+        raise ValueError(msg)
+    return [str(v).strip() for v in values]
+
+
+def validate_season_summary(data: Any) -> dict[str, Any]:
+    """Validate the LLM season-bible JSON; chat_json retries on failure."""
+    if not isinstance(data, dict):
+        msg = "season summary must be a JSON object"
+        raise ValueError(msg)
+    for key in ("synopsis", "visual_direction"):
+        value = data.get(key)
+        if not isinstance(value, str) or not value.strip():
+            msg = f"season summary missing string field '{key}'"
+            raise ValueError(msg)
+    _string_list(data, "motifs")
+    return data
+
+
+def validate_episode_summary(data: Any) -> dict[str, Any]:
+    """Validate the LLM episode-summary JSON; chat_json retries on failure."""
+    if not isinstance(data, dict):
+        msg = "episode summary must be a JSON object"
+        raise ValueError(msg)
+    value = data.get("summary")
+    if not isinstance(value, str) or not value.strip():
+        msg = "episode summary missing string field 'summary'"
+        raise ValueError(msg)
+    _string_list(data, "beats")
+    return data
+
+
+def _season_summary(
+    cfg: Any,
+    llm: Any,
+    insights: dict[str, Any],
+    character: dict[str, Any],
+    style: dict[str, Any] | None,
+    prompt_dir: Path,
+    force: bool,
+) -> dict[str, Any]:
+    """Season series bible: cached JSON, one LLM call when absent or forced."""
+    out = prompt_dir / f"{cfg.season}-summary.json"
+    if out.is_file() and not force:
+        cached = _load_optional_json(out)
+        if cached:
+            log.info("reuse %s (--force to redo)", out.name)
+            return cached
+    parts = [
+        f"Season theme: {cfg.theme or '(none given)'}",
+        f"Song analysis: {json.dumps(insights)}",
+        f"Character bible: {json.dumps(character)}",
+    ]
+    if style:
+        parts.append(f"Visual style: {json.dumps(style)}")
+    parts.append(
+        "Write the season synopsis, the consistent visual direction, and the"
+        " recurring motifs. JSON only."
+    )
+    data = llm_tools.chat_json(
+        llm, SEASON_SUMMARY_SYSTEM, "\n".join(parts), validate=validate_season_summary
+    )
+    config.save_json(out, data)
+    log.info(
+        "season summary: '%s'",
+        str(data.get("synopsis", ""))[:120],
+    )
+    return data
+
+
+def _episode_summary(
+    cfg: Any,
+    llm: Any,
+    season_summary: dict[str, Any],
+    insights: dict[str, Any],
+    character: dict[str, Any],
+    episode: dict[str, Any],
+    hints: list[tuple[float, float, str]],
+    prompt_dir: Path,
+    force: bool,
+) -> dict[str, Any]:
+    """Per-episode summary within the season arc: cached JSON, LLM when needed."""
+    out = prompt_dir / f"{cfg.season}-{episode['id']}-summary.json"
+    if out.is_file() and not force:
+        cached = _load_optional_json(out)
+        if cached:
+            log.info("reuse %s (--force to redo)", out.name)
+            return cached
+    parts = [
+        f"Season bible: {json.dumps(season_summary)}",
+        f"Song analysis: {json.dumps(insights)}",
+        f"Episode {episode['id']} covers [{episode['start']}, {episode['end']}] seconds.",
+        f"Character bible: {json.dumps(character)}",
+    ]
+    if hints:
+        cue_lines = [f"  ({item[0]:.1f}s) {item[2]}" for item in hints]
+        parts.append("Aligned lyrics in this span:\n" + "\n".join(cue_lines))
+    parts.append(
+        "Summarize what this episode shows within the season arc, with the"
+        " key visual beats in song order. JSON only."
+    )
+    data = llm_tools.chat_json(
+        llm, EPISODE_SUMMARY_SYSTEM, "\n".join(parts), validate=validate_episode_summary
+    )
+    config.save_json(out, data)
+    log.info(
+        "episode %s summary: '%s'",
+        episode["id"],
+        str(data.get("summary", ""))[:120],
+    )
+    return data
 
 
 def prompt_body_text(path: Path) -> str:
@@ -209,6 +353,45 @@ def _load_optional_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def _merge_word_timestamps(
+    entries: list[Any], max_gap: float = 1.5, max_words: int = 10
+) -> list[tuple[float, float, str]]:
+    """Collapse word-level timestamps into phrase-level lines.
+
+    Unaligned qwen3-asr output has one timestamp per word; one-word lyric cues
+    are noise. Join consecutive words that follow within `max_gap` seconds and
+    end a phrase after `max_words` words.
+    """
+    words: list[tuple[float, float, str]] = []
+    for entry in entries:
+        if isinstance(entry, (list, tuple)) and len(entry) >= 3 and entry[0] <= entry[1]:
+            words.append((float(entry[0]), float(entry[1]), str(entry[2])))
+        elif isinstance(entry, dict):
+            words.append(
+                (
+                    float(entry.get("start", -1.0)),
+                    float(entry.get("end", -1.0)),
+                    str(entry.get("text", "") or entry.get("word", "")),
+                )
+            )
+    phrases: list[tuple[float, float, str]] = []
+    group: list[tuple[float, float, str]] = []
+    for word in words:
+        if group and (word[0] - group[-1][1] > max_gap or len(group) >= max_words):
+            phrases.append(_join_phrase(group))
+            group = []
+        group.append(word)
+    if group:
+        phrases.append(_join_phrase(group))
+    return phrases
+
+
+def _join_phrase(group: list[tuple[float, float, str]]) -> tuple[float, float, str]:
+    start, end = group[0][0], group[-1][1]
+    text = " ".join(text.strip() for _, _, text in group).strip()
+    return (start, max(end, start), text)
+
+
 def _build_user_prompt(
     cfg: Any,
     insights: dict[str, Any],
@@ -216,24 +399,33 @@ def _build_user_prompt(
     character: dict[str, Any],
     style: dict[str, Any] | None,
     hints: list[tuple[float, float, str]],
+    season_summary: dict[str, Any],
+    episode_summary: dict[str, Any],
 ) -> str:
     parts = [
         f"Season theme: {cfg.theme or '(none given)'}",
         f"Song: {cfg.song}. Insights: {json.dumps(insights)}",
+        f"Season bible: {json.dumps(season_summary)}",
         (
             f"Episode {episode['id']} covers [{episode['start']}, {episode['end']}] seconds"
             f" of the song."
         ),
+        f"Episode summary: {json.dumps(episode_summary)}",
         f"Series bible: {json.dumps(character)}",
         "Reference the character in sequence prompts ONLY via the literal token @character.",
     ]
     if style:
         parts.append(f"Visual style to keep consistent: {json.dumps(style)}")
     if hints:
-        cue_lines = [f"  ({item[0]:.1f}s) {item[2]}" for item in hints]
+        cue_lines = [f"  ({timecode(item[0])}) {item[2]}" for item in hints]
         parts.append(
-            "Aligned lyrics overlapping this episode (optional lip-sync cues):\n"
-            + "\n".join(cue_lines)
+            "Lyrics overlapping this episode, with absolute song timecodes.\n"
+            "Use every cue in three ways:\n"
+            " 1. as clues for imagery and story beats that fit the words;\n"
+            " 2. lip-sync: @character mouths those exact words at those times;\n"
+            " 3. placement: put the phrase somewhere in the scene as on-screen"
+            " diegetic text (graffiti on a wall, a sign, text on an object) -"
+            " creative, not only literal captions.\n" + "\n".join(cue_lines)
         )
     parts.append(
         f"Write {MIN_SEQUENCES}-{MAX_SEQUENCES} sequences with absolute second timecodes"
@@ -252,11 +444,15 @@ def _prompt_for_episode(
     style: dict[str, Any] | None,
     aligned: dict[str, Any] | None,
     episode: dict[str, Any],
+    season_summary: dict[str, Any],
+    episode_summary: dict[str, Any],
     capture: Path | None = None,
 ) -> str:
     start, end = float(episode["start"]), float(episode["end"])
     hints = extract_lyric_hints(aligned, start, end) if aligned else []
-    prompt = _build_user_prompt(cfg, insights, episode, character, style, hints)
+    prompt = _build_user_prompt(
+        cfg, insights, episode, character, style, hints, season_summary, episode_summary
+    )
     sequences = llm_tools.chat_json(
         llm,
         PROMPT_SYSTEM,
@@ -296,17 +492,43 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
         raise ConfigError(msg)
     style = _load_optional_json(dirs["image_analysis"] / "style.json")
     song_stem = Path(cfg.song_file).stem if cfg.song_file else "song"
-    aligned = _load_optional_json(dirs["asr"] / f"{song_stem}-lyrics-aligned.json")
+    # prefer word-aligned lyrics; fall back to plain qwen3-asr output
+    lyrics_path = dirs["asr"] / f"{song_stem}-lyrics-aligned.json"
+    aligned = _load_optional_json(lyrics_path)
+    if aligned is None:
+        raw = _load_optional_json(dirs["asr"] / f"{song_stem}-lyrics.json")
+        if raw is not None:
+            aligned = {"timestamps": _merge_word_timestamps(raw.get("timestamps") or [])}
+            log.info("lyrics: %s-lyrics.json (unaligned; word timing merged)", song_stem)
+    else:
+        log.info("lyrics: %s", lyrics_path.name)
 
     project = config.load_project_config(root)
+    prompt_dir = dirs["prompt"]
+    season_summary = _season_summary(
+        cfg, project.llm, insights, character, style, prompt_dir, force
+    )
     failures = 0
     for episode in episodes:
         try:
             episode_id = config.validate_episode(str(episode.get("id", "")))
-            out = dirs["prompt"] / f"{cfg.season}-{episode_id}.txt"
+            out = prompt_dir / f"{cfg.season}-{episode_id}.txt"
             if out.is_file() and not force and not dry_run:
                 log.info("skip existing %s (--force to redo)", out.name)
                 continue
+            start, end = float(episode["start"]), float(episode["end"])
+            hints = extract_lyric_hints(aligned, start, end) if aligned else []
+            episode_summary = _episode_summary(
+                cfg,
+                project.llm,
+                season_summary,
+                insights,
+                character,
+                episode,
+                hints,
+                prompt_dir,
+                force,
+            )
             text = _prompt_for_episode(
                 cfg,
                 project.llm,
@@ -315,7 +537,9 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
                 style,
                 aligned,
                 episode,
-                capture=dirs["prompt"],
+                season_summary,
+                episode_summary,
+                capture=prompt_dir,
             )
         except (llm_tools.LlmError, ConfigError, KeyError, ValueError) as exc:
             failures += 1

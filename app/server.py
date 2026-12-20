@@ -208,7 +208,9 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
     if workflow == "caption":
         from app import caption
 
-        return caption.captions(root, account, season, body.force)
+        return caption.captions(
+            root, account, season, body.force, caption.normalize_tags(body.tags)
+        )
     if workflow == "video":
         from app import video
 

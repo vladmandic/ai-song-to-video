@@ -41,6 +41,7 @@ class RunRequest(BaseModel):
     device: str = ""  # asr device override
     align: bool = False  # asr alignment pass
     no_compress: bool = False  # video: skip 7c compression
+    tags: str = ""  # caption: verbatim hashtags instead of auto-generated
 
 
 class RunStatus(BaseModel):

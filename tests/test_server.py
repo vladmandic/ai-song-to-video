@@ -176,7 +176,9 @@ class TestRunTrigger:
 
         seen: list[str] = []
 
-        def fake_captions(root: Path, account: str, season: str, force: bool) -> int:
+        def fake_captions(
+            root: Path, account: str, season: str, force: bool, tags: str = ""
+        ) -> int:
             seen.append(f"{account}/{season}:{force}")
             return 0
 
@@ -196,7 +198,7 @@ class TestRunTrigger:
     ):
         from app import caption
 
-        def boom(root: Path, account: str, season: str, force: bool) -> int:
+        def boom(root: Path, account: str, season: str, force: bool, tags: str = "") -> int:
             msg = "deliberate failure"
             raise RuntimeError(msg)
 
@@ -216,7 +218,7 @@ class TestPhase7Endpoints:
         from app import caption
         from app.logger import log
 
-        def noisy(root: Path, account: str, season: str, force: bool) -> int:
+        def noisy(root: Path, account: str, season: str, force: bool, tags: str = "") -> int:
             import time
 
             log.warning("hello from run %s", season)

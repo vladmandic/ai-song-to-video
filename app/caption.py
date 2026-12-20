@@ -42,17 +42,22 @@ def prompt_body(prompt_file: Path) -> str:
     return rest.strip()
 
 
-def build_prompt(cfg: Any, character: dict[str, Any], body: str) -> str:
+def build_prompt(cfg: Any, character: dict[str, Any], body: str, tags: str = "") -> str:
     parts = [
         f"Season theme: {cfg.theme or '(none given)'}",
         f"Song: {cfg.song}. Character: {character.get('name', 'the main character')}.",
         f"Episode narrative:\n{body}",
         "Write the post for this episode.",
     ]
+    if tags:
+        parts.append(
+            f"Use exactly these hashtags at the end of the post (as given, in"
+            f" this order, do not add or drop any): {tags}"
+        )
     return "\n".join(parts)
 
 
-def captions(root: Path, account: str, season: str, force: bool) -> int:
+def captions(root: Path, account: str, season: str, force: bool, tags: str = "") -> int:
     cfg = load_season_config(root, account, config.validate_season(season))
     dirs = season_dirs(root, account, cfg.season)
     episodes = _load_episodes(dirs["analysis"] / "episodes.json")
@@ -80,15 +85,16 @@ def captions(root: Path, account: str, season: str, force: bool) -> int:
             text = llm_tools.chat(
                 project.llm,
                 CAPTION_SYSTEM,
-                build_prompt(cfg, character, body),
+                build_prompt(cfg, character, body, tags),
                 capture=dirs["prompt"],
-            ).strip()
+            )
+            text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
         except llm_tools.LlmError as exc:
             failures += 1
             log.error("episode %s: %s", episode_id, exc)
             continue
         out.write_text(text + "\n", encoding="utf-8")
-        log.info("caption: %s", out)
+        log.info("caption %s -> %s: '%s'", episode_id, out.name, text)
     if failures:
         log.error("%d caption(s) failed", failures)
         return 1
@@ -115,13 +121,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--account", required=True)
     parser.add_argument("--season", required=True)
     parser.add_argument("--force", action="store_true", help="regenerate existing captions")
+    parser.add_argument(
+        "--tags",
+        default="",
+        help="hashtags to use verbatim instead of auto-generated ones (comma or space separated)",
+    )
     return parser
+
+
+def normalize_tags(raw: str) -> str:
+    """Split on commas/whitespace and normalize to space-separated hashtags."""
+    parts = [p for p in (t.strip() for t in raw.replace(",", " ").split()) if p]
+    return " ".join(p if p.startswith("#") else f"#{p}" for p in parts)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return captions(Path(args.project_root), args.account, args.season, bool(args.force))
+        tags = normalize_tags(str(args.tags))
+        return captions(Path(args.project_root), args.account, args.season, bool(args.force), tags)
     except (ConfigError, ValueError, llm_tools.LlmError) as exc:
         log.error("%s", exc)
         return 1

@@ -34,12 +34,12 @@ uv run socials init \
   --episodes 8 --episode-duration 15
 
 # 2. run the pipeline steps in order
-uv run socials audio    --account myacc --season s01  # segments from the song
-uv run socials asr      --account myacc --season s01  # optional vocal/lyric extraction
-uv run socials image    --account myacc --season s01  # character/style bible
-uv run socials prompts  --account myacc --season s01  # per-episode video prompts
-uv run socials caption  --account myacc --season s01  # social post captions
-uv run socials video    --account myacc --season s01  # generate the episodes
+uv run socials audio       --account myacc --season s01  # segments from the song
+uv run socials asr --align --account myacc --season s01  # optional vocal/lyric extraction
+uv run socials image       --account myacc --season s01  # character/style bible
+uv run socials prompts     --account myacc --season s01  # per-episode video prompts
+uv run socials caption     --account myacc --season s01  # social post captions
+uv run socials video       --account myacc --season s01  # generate the episodes
 
 # preview first (only episode e01, 480p) before spending on everything:
 uv run socials video --account myacc --season s01 --preview
