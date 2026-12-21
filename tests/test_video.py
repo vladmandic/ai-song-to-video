@@ -305,3 +305,74 @@ class TestBackfillWireResponses:
 
         assert json.loads((tmp_path / "s01-e01.response.json").read_text()) == {"real": True}
         assert updated.entries["e01"].wire_response == "s01-e01.response.json"
+
+
+@dataclass
+class SubmitCfg:
+    provider_model: str = "v7"
+    aspect_ratio: str = "9:16"
+    episode_duration: float = 15.0
+
+
+class FakeBusyAdapter:
+    """Records submits; replays queued exceptions before returning ok."""
+
+    def __init__(self, errors: list[Exception], img_id: int = 7):
+        self.errors = list(errors)
+        self.img_id = img_id
+        self.calls: list[list[dict]] = []
+
+    def submit(self, **kwargs):
+        self.calls.append([dict(ref) for ref in kwargs["image_references"]])
+        if self.errors:
+            raise self.errors.pop(0)
+        return object()
+
+
+def _busy_error(message: str = "429: PixVerse ErrCode 500044: busy") -> Exception:
+    from cli.core import HttpProviderError
+
+    return HttpProviderError(429, message)
+
+
+class TestSubmitEpisodeRetries:
+    def test_busy_error_is_retried_not_failed(self, tmp_path, monkeypatch) -> None:
+        image = tmp_path / "char.png"
+        image.write_bytes(b"\x89PNG-fake")
+        adapter = FakeBusyAdapter([_busy_error(), _busy_error()])
+        monkeypatch.setattr(video_module.time, "sleep", lambda _s: None)
+        result = video_module.submit_episode(
+            adapter, SubmitCfg(), "prompt", image, duration=10, quality="1080p"
+        )
+        assert result is not None
+        # both submits used the same (data-uri) references; no img-id fallback
+        assert len(adapter.calls) == 3
+        assert all("image_url" in ref for call in adapter.calls for ref in call)
+
+    def test_busy_error_exhausted_raises_without_img_id_fallback(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        image = tmp_path / "char.png"
+        image.write_bytes(b"\x89PNG-fake")
+        adapter = FakeBusyAdapter([_busy_error()] * (video_module.SUBMIT_MAX_ATTEMPTS))
+        monkeypatch.setattr(video_module.time, "sleep", lambda _s: None)
+        with pytest.raises(Exception, match="500044"):
+            video_module.submit_episode(
+                adapter, SubmitCfg(), "prompt", image, duration=10, quality="1080p"
+            )
+        # exhausted on the data-uri strategy: no wasted img-id attempt
+        assert len(adapter.calls) == video_module.SUBMIT_MAX_ATTEMPTS
+
+    def test_non_busy_error_falls_back_to_img_id(self, tmp_path, monkeypatch) -> None:
+        image = tmp_path / "char.png"
+        image.write_bytes(b"\x89PNG-fake")
+        first = OSError(36, f"File name too long: {video_module.__name__}")
+        adapter = FakeBusyAdapter([first])
+        monkeypatch.setattr(video_module, "_IMG_ID_CACHE", {str(image): 42})
+        result = video_module.submit_episode(
+            adapter, SubmitCfg(), "prompt", image, duration=10, quality="1080p"
+        )
+        assert result is not None
+        assert len(adapter.calls) == 2
+        assert any("img_id" in ref for ref in adapter.calls[1])
+        assert video_module.REF_STRATEGY == "img-id"

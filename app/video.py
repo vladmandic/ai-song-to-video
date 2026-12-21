@@ -15,6 +15,7 @@ import argparse
 import base64
 import hashlib
 import json
+import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -36,7 +37,10 @@ DURATION_MAX = 15
 MANIFEST_NAME = "manifest.json"
 RAW_DIR = "raw"
 REF_STRATEGY = "data-uri"  # set once any episode succeeds with it (logged)
-MAX_WORKERS = 10  # concurrent provider renders (one thread per worker)
+MAX_WORKERS = 5  # concurrent provider renders (one thread per worker)
+SUBMIT_MAX_ATTEMPTS = 8
+SUBMIT_RETRY_MIN_DELAY = 10.0
+SUBMIT_RETRY_MAX_DELAY = 120.0
 
 
 @dataclass
@@ -348,6 +352,60 @@ def request_kwargs(cfg: Any, duration: int, quality: str) -> dict[str, Any]:
     }
 
 
+def _is_busy_error(exc: Exception) -> bool:
+    """True for provider concurrency-limit errors (HTTP 429, PixVerse ErrCode 500044).
+
+    PixVerse reports busy codes after an HTTP 200 body, so the client library's
+    own retry loop (which only sees HTTP statuses) lets them through; a busy
+    error is a transient account-slot problem, not a request problem.
+    """
+    from cli.core import HttpProviderError
+
+    return isinstance(exc, HttpProviderError) and exc.status_code == 429
+
+
+def _submit_with_refs(
+    adapter: Any,
+    cfg: Any,
+    prompt_body: str,
+    char_image: Path,
+    strategy: str,
+    duration: int,
+    quality: str,
+) -> Any:
+    """Submit with one reference strategy, retrying concurrency-limit errors.
+
+    Backs off exponentially (jittered, capped) while the provider reports its
+    concurrent-generation limit; any other exception propagates immediately.
+    """
+    references = build_references(char_image, strategy)
+    base_kwargs = request_kwargs(cfg, duration, quality)
+    delay = SUBMIT_RETRY_MIN_DELAY
+    for attempt in range(1, SUBMIT_MAX_ATTEMPTS + 1):
+        try:
+            return adapter.submit(
+                model=cfg.provider_model,
+                prompt=prompt_body,
+                workflow="reference-to-video",
+                image_references=references,
+                **base_kwargs,
+            )
+        except Exception as exc:
+            if not _is_busy_error(exc) or attempt == SUBMIT_MAX_ATTEMPTS:
+                raise
+            wait = min(delay, SUBMIT_RETRY_MAX_DELAY) + random.uniform(0.0, delay * 0.25)
+            log.warning(
+                "provider busy (%.100s); waiting %.0fs before retry (%d/%d)",
+                exc,
+                wait,
+                attempt,
+                SUBMIT_MAX_ATTEMPTS - 1,
+            )
+            time.sleep(wait)
+            delay *= 2
+    raise RuntimeError("unreachable: submit retry loop exited without result")
+
+
 def submit_episode(
     adapter: Any,
     cfg: Any,
@@ -356,17 +414,18 @@ def submit_episode(
     duration: int,
     quality: str,
 ) -> Any:
-    """One v7 r2v submit; data URI first, upload fallback once on provider error."""
-    base_kwargs = request_kwargs(cfg, duration, quality)
+    """One v7 r2v submit; data URI first, upload fallback once on provider error.
+
+    Concurrency-limit (429) errors are retried with backoff under the same
+    strategy - they say nothing about the reference format.
+    """
     try:
-        return adapter.submit(
-            model=cfg.provider_model,
-            prompt=prompt_body,
-            workflow="reference-to-video",
-            image_references=build_references(char_image, "data-uri"),
-            **base_kwargs,
+        return _submit_with_refs(
+            adapter, cfg, prompt_body, char_image, "data-uri", duration, quality
         )
     except Exception as exc:  # provider rejects data URI refs -> upload once
+        if _is_busy_error(exc):
+            raise
         # provider errors can embed the whole request (the base64 data URI is
         # megabytes); keep only the error type and message head.
         log.warning(
@@ -374,12 +433,8 @@ def submit_episode(
             type(exc).__name__,
             str(exc),
         )
-        result = adapter.submit(
-            model=cfg.provider_model,
-            prompt=prompt_body,
-            workflow="reference-to-video",
-            image_references=build_references(char_image, "img-id"),
-            **base_kwargs,
+        result = _submit_with_refs(
+            adapter, cfg, prompt_body, char_image, "img-id", duration, quality
         )
         global REF_STRATEGY
         REF_STRATEGY = "img-id"  # only stick after the retry actually succeeded
