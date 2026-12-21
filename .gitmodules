@@ -4,3 +4,6 @@
 [submodule "lyrics"]
 	path = lyrics
 	url = https://github.com/Echonos-AI/Echonos-Lyrics
+[submodule "madmom"]
+	path = madmom
+	url = https://github.com/Echonos-AI/Echonos-Madmom
