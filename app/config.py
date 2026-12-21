@@ -176,6 +176,7 @@ class SeasonConfig:
     episode_count: int = 8
     episode_duration: float = 15.0
     auto_episodes: bool = False  # init --episodes auto: tile the whole track start to end
+    ref_audio: bool = False  # video: send each episode's song segment as a v7 audio reference
     theme: str = ""
     song: str = ""
     song_file: str = ""
@@ -243,6 +244,10 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
     if "auto_episodes" in extra and not isinstance(extra["auto_episodes"], bool):
         value = type(extra["auto_episodes"]).__name__
         msg = f"{path}: 'auto_episodes' must be a boolean, got {value}"
+        raise ConfigError(msg)
+    if "ref_audio" in extra and not isinstance(extra["ref_audio"], bool):
+        value = type(extra["ref_audio"]).__name__
+        msg = f"{path}: 'ref_audio' must be a boolean, got {value}"
         raise ConfigError(msg)
     for name in ("song", "song_file", "video_file"):
         if name in extra and not isinstance(extra[name], str):

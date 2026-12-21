@@ -19,8 +19,10 @@ decisions carried over from PLAN-1/PLAN-2:
 - **provider route (confirmed by owner 2026-12-19): native `pixverse` provider,
   model `v7`, NO fallback route.** If v7/fusion fails live, the error surfaces
   in the manifest and a human decides; the workflow tries nothing else
-- V7 duration is 3-60 s (fal V7 schema); episodes are ~15 s single calls, so
-  the duration clamp lower bound is 3, not 1
+- V7 duration is 1-60 s (platform capability map,
+  docs.platform.pixverse.ai/model-capability-map); the earlier "3-60 s (fal V7
+  schema)" note conflated it with C1 (1-15 s). The duration clamp upper bound
+  is 60; the 3 s lower bound is our own floor
 - preview resolution is **480p** (V7 supports `480p`; the native adapter
   passes `quality` as-is - the first preview run verifies native acceptance)
 - **generated audio stays OFF in the video request** (confirmed 2026-12-19):

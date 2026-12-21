@@ -112,6 +112,7 @@ function WorkspaceTab(props: {
   const [force, setForce] = useState(false);
   const [preview, setPreview] = useState(false);
   const [noCompress, setNoCompress] = useState(false);
+  const [refAudio, setRefAudio] = useState(false);
   const [align, setAlign] = useState(false);
   const [episodes, setEpisodes] = useState("");
   const [busy, setBusy] = useState<string>("");
@@ -127,6 +128,7 @@ function WorkspaceTab(props: {
         force,
         preview,
         no_compress: noCompress,
+        ref_audio: refAudio,
         align,
         episodes,
       });
@@ -157,6 +159,11 @@ function WorkspaceTab(props: {
           <CheckField label="force" checked={force} onChange={setForce} />
           <CheckField label="preview (video)" checked={preview} onChange={setPreview} />
           <CheckField label="no compress (video)" checked={noCompress} onChange={setNoCompress} />
+          <CheckField
+            label="ref audio (video)"
+            checked={refAudio}
+            onChange={setRefAudio}
+          />
           <CheckField label="align (asr)" checked={align} onChange={setAlign} />
         </div>
         <div class="row" style={{ marginTop: "12px" }}>
@@ -453,6 +460,7 @@ function ConfigCard(props: { account: string; season: string }) {
     lastSaved !== null &&
     (lastSaved.episode_count !== config.episode_count ||
       lastSaved.episode_duration !== config.episode_duration ||
+      lastSaved.ref_audio !== config.ref_audio ||
       lastSaved.theme !== config.theme);
 
   async function save(e: Event) {
@@ -510,6 +518,13 @@ function ConfigCard(props: { account: string; season: string }) {
         </div>
         <div class="field-row">
           <TextField label="theme hint" value={config.theme} onInput={(v) => set("theme", v)} />
+        </div>
+        <div class="row" style={{ marginTop: "8px" }}>
+          <CheckField
+            label="ref audio (v7: send each episode's song segment as a reference audio)"
+            checked={config.ref_audio}
+            onChange={(v) => set("ref_audio", v)}
+          />
         </div>
         <p class="muted">
           song: {config.song_file || "(none)"}

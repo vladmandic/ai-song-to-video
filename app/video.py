@@ -32,8 +32,11 @@ from app.logger import log
 
 PREVIEW_EPISODE = "e01"
 PREVIEW_QUALITY = "480p"
+# PixVerse v7 accepts 1-60 s per the platform capability map
+# (docs.platform.pixverse.ai/model-capability-map); the 3 s floor is our own
+# minimum, the 60 s ceiling matches the provider.
 DURATION_MIN = 3
-DURATION_MAX = 15
+DURATION_MAX = 60
 MANIFEST_NAME = "manifest.json"
 RAW_DIR = "raw"
 REF_STRATEGY = "data-uri"  # set once any episode succeeds with it (logged)
@@ -191,8 +194,31 @@ def build_references(char_image: Path, strategy: str) -> list[dict[str, Any]]:
     ]
 
 
+def build_audio_references(ref_audio: Path | None) -> list[dict[str, Any]]:
+    """V7 reference audio for the episode's song segment (ref_name @sound).
+
+    The segment is uploaded once per file to POST /media/upload (ids are
+    account-scoped, so the same client that uploads then submits); prompts
+    should mention it as `@sound ` to steer how the model uses the audio.
+    """
+    if ref_audio is None:
+        return []
+    from cli.pixverse import Pixverse  # local import: pixverse-only path
+
+    global _UPLOADER
+    cached = _AUDIO_MEDIA_ID_CACHE.get(str(ref_audio))
+    if cached is not None:
+        return [{"ref_name": "sound", "audio_media_id": cached}]
+    if _UPLOADER is None:
+        _UPLOADER = Pixverse()
+    media_id = _UPLOADER.upload_media_file(str(ref_audio))
+    _AUDIO_MEDIA_ID_CACHE[str(ref_audio)] = media_id
+    return [{"ref_name": "sound", "audio_media_id": media_id}]
+
+
 _UPLOADER: Any = None
 _IMG_ID_CACHE: dict[str, int] = {}
+_AUDIO_MEDIA_ID_CACHE: dict[str, int] = {}
 
 
 def _upload_img_id(char_image: Path) -> int:
@@ -219,6 +245,7 @@ def capture_wire_request(
     char_image: Path,
     duration: int,
     quality: str,
+    ref_audio: Path | None = None,
 ) -> str:
     """Write the exact provider request as JSON next to the manifest.
 
@@ -242,6 +269,9 @@ def capture_wire_request(
         "image_references": references,
         **request_kwargs(cfg, duration, quality),
     }
+    audio_refs = build_audio_references(ref_audio)
+    if audio_refs:
+        payload["audio_references"] = audio_refs
     path = dirs["video"] / name
     config.save_json(path, payload)
     return name
@@ -372,6 +402,7 @@ def _submit_with_refs(
     strategy: str,
     duration: int,
     quality: str,
+    ref_audio: Path | None = None,
 ) -> Any:
     """Submit with one reference strategy, retrying concurrency-limit errors.
 
@@ -380,6 +411,9 @@ def _submit_with_refs(
     """
     references = build_references(char_image, strategy)
     base_kwargs = request_kwargs(cfg, duration, quality)
+    audio_refs = build_audio_references(ref_audio)
+    if audio_refs:
+        base_kwargs["audio_references"] = audio_refs
     delay = SUBMIT_RETRY_MIN_DELAY
     for attempt in range(1, SUBMIT_MAX_ATTEMPTS + 1):
         try:
@@ -413,6 +447,7 @@ def submit_episode(
     char_image: Path,
     duration: int,
     quality: str,
+    ref_audio: Path | None = None,
 ) -> Any:
     """One v7 r2v submit; data URI first, upload fallback once on provider error.
 
@@ -421,7 +456,7 @@ def submit_episode(
     """
     try:
         return _submit_with_refs(
-            adapter, cfg, prompt_body, char_image, "data-uri", duration, quality
+            adapter, cfg, prompt_body, char_image, "data-uri", duration, quality, ref_audio
         )
     except Exception as exc:  # provider rejects data URI refs -> upload once
         if _is_busy_error(exc):
@@ -434,7 +469,7 @@ def submit_episode(
             str(exc),
         )
         result = _submit_with_refs(
-            adapter, cfg, prompt_body, char_image, "img-id", duration, quality
+            adapter, cfg, prompt_body, char_image, "img-id", duration, quality, ref_audio
         )
         global REF_STRATEGY
         REF_STRATEGY = "img-id"  # only stick after the retry actually succeeded
@@ -597,6 +632,7 @@ def run_episode(
     preview: bool,
     no_compress: bool,
     force: bool,
+    ref_audio: bool = False,
 ) -> bool:
     """Generate + finalize one episode; returns True on success."""
     entry = manifest.entry(episode)
@@ -624,11 +660,16 @@ def run_episode(
 
     if force or stale:
         entry.status = "pending"
+        # ref audio rides along as a v7 audio reference (@sound); a missing
+        # segment silently skips it rather than failing the generation.
+        ref_path = segment if ref_audio else None
+        if ref_audio and ref_path is None:
+            log.warning("%s: ref audio requested but no segment exists", episode)
         entry.wire_request = capture_wire_request(
-            dirs, episode, cfg.season, cfg, body, char_image, duration, quality
+            dirs, episode, cfg.season, cfg, body, char_image, duration, quality, ref_path
         )
         try:
-            response = submit_episode(adapter, cfg, body, char_image, duration, quality)
+            response = submit_episode(adapter, cfg, body, char_image, duration, quality, ref_path)
         except Exception as exc:  # provider exceptions are per-episode failures
             entry.status = "failed"
             entry.error = str(exc)
@@ -692,8 +733,12 @@ def video(
     preview: bool,
     episodes_filter: str,
     no_compress: bool,
+    ref_audio: bool | None = None,
 ) -> int:
     cfg = load_season_config(root, account, config.validate_season(season))
+    # CLI flag wins over the season config (`ref_audio` in config.json); with
+    # neither, reference audio stays off.
+    ref_audio_on: bool = cfg.ref_audio if ref_audio is None else ref_audio
     dirs = season_dirs(root, account, cfg.season)
     episodes_path = dirs["analysis"] / "episodes.json"
     if not episodes_path.is_file():
@@ -760,6 +805,7 @@ def video(
                     preview,
                     no_compress,
                     force=job.force,
+                    ref_audio=ref_audio_on,
                 )
             finally:
                 adapter.close()
@@ -785,13 +831,19 @@ def maybe_concat_full(
 ) -> None:
     """Build <season>-full.mp4 from the finished episode videos (7d).
 
-    Skipped in preview mode. Idempotent: regenerated when any episode video
-    is newer than the full file (or --force). Concat failure is logged but
-    does not fail the season - a later run retries.
+    The concat carries each episode's own (segment-trimmed) audio; afterwards the
+    original song track replaces it, so the full video plays the undistorted
+    song from t=0 instead of drifted per-episode snippets (-shortest trims the
+    song tail past the video end).
+
+    Skipped in preview mode. Idempotent: regenerated when any episode video or
+    the song is newer than the full file (or --force). Failures are logged but
+    do not fail the season - a later run retries.
     """
     if preview:
         return
     full = dirs["video"] / full_name(cfg)
+    song = dirs["audio"] / cfg.song_file
     parts: list[Path] = []
     for entry in episodes:
         ep = str(entry.get("id", ""))
@@ -804,13 +856,30 @@ def maybe_concat_full(
             log.warning('skip concat: episode=%s missing video="%s"', ep, name)
     if len(parts) < len(episodes):
         return
-    if full.is_file() and not force and full.stat().st_mtime >= _latest_mtime(parts):
+    fresh_sources = [*parts, song] if song.is_file() else parts
+    if full.is_file() and not force and full.stat().st_mtime >= _latest_mtime(fresh_sources):
         log.info('full video up to date: video="%s" (skip; --force to redo)', full.name)
         return
     try:
         ffmpeg_tools.concat_videos(parts, full)
+        overlay_song_audio(full, song)
     except ffmpeg_tools.FfmpegError as exc:
-        log.warning('full video concat failed: video="%s" error=%s', full.name, exc)
+        log.warning('full video build failed: video="%s" error=%s', full.name, exc)
+
+
+def overlay_song_audio(full: Path, song: Path) -> None:
+    """Replace the full video's audio with the original song track (7d).
+
+    Muxes through a temp file and replaces on success; -shortest trims the song
+    to the video length (episode videos are provider-capped, shorter than the song).
+    """
+    if not song.is_file():
+        log.warning('full video keeps episode audio: song missing,"%s"', song.name)
+        return
+    tmp = full.with_name(full.name + ".song.mp4")
+    ffmpeg_tools.mux_audio(full, song, tmp)
+    tmp.replace(full)
+    log.info('full video audio: video="%s" song="%s"', full.name, song.name)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -822,6 +891,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--episodes", default="", help="comma-separated episode filter (e01,e03)")
     parser.add_argument("--force", action="store_true", help="redo completed entries")
     parser.add_argument("--no-compress", action="store_true", help="skip the AV1 compression step")
+    parser.add_argument(
+        "--ref-audio",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="send each episode's song segment as a v7 reference audio (default: season config)",
+    )
     return parser
 
 
@@ -836,6 +911,7 @@ def main(argv: list[str] | None = None) -> int:
             bool(args.preview),
             str(args.episodes),
             bool(args.no_compress),
+            ref_audio=args.ref_audio,
         )
     except (ConfigError, ffmpeg_tools.FfmpegError, ValueError) as exc:
         log.error("%s", exc)

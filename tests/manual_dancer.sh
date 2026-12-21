@@ -8,6 +8,6 @@ uv run socials madmom --account dancer --season s01
 uv run socials audio --account dancer --season s01
 uv run socials image --account dancer --season s01
 uv run socials asr --account dancer --season s01 --align
-uv run socials prompts --account dancer --season s01
+uv run socials prompts --account dancer --season s01 --ref-audio
 uv run socials caption --account dancer --season s01
-uv run socials video --account dancer --season s01
+uv run socials video --account dancer --season s01 --ref-audio

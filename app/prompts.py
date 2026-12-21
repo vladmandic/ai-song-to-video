@@ -4,8 +4,10 @@ One LLM call per episode turns insights/episodes/character/style into a
 reviewable prompt file (prompt/<season>-<episode>.txt) describing 3-5 internal
 sequences. Deterministic header with a sha256 self-check line; prompts
 reference the character via the literal `@character` token (PLAN-4 r2v
-ref_name). Idempotent: existing files skipped unless --force; --dry-run prints
-without writing. Run: `python -m app.prompts` or `socials prompts`.
+ref_name), and - when ref audio is enabled - the song segment via the
+literal `@sound` token (v7 audio_references ref_name). Idempotent: existing
+files skipped unless --force; --dry-run prints without writing. Run:
+`python -m app.prompts` or `socials prompts`.
 """
 
 from __future__ import annotations
@@ -171,6 +173,7 @@ def render_prompt(
     cfg: Any,
     sequences: list[dict[str, Any]],
     hints: list[tuple[float, float, str]],
+    ref_audio: bool = False,
 ) -> str:
     """Full prompt file: header, separator, body, sha256 self-check line."""
     body = render_body(sequences, hints)
@@ -409,6 +412,7 @@ def _build_user_prompt(
     hints: list[tuple[float, float, str]],
     season_summary: dict[str, Any],
     episode_summary: dict[str, Any],
+    ref_audio: bool = False,
 ) -> str:
     parts = [
         f"Season theme: {cfg.theme or '(none given)'}",
@@ -423,6 +427,16 @@ def _build_user_prompt(
         f"Series bible: {json.dumps(character)}",
         "Reference the character in sequence prompts ONLY via the literal token @character.",
     ]
+    if ref_audio:
+        parts.append(
+            "This clip is generated with the song segment attached as a"
+            " reference audio named @sound (the original song audio for"
+            " this exact span). When it helps - choreography, lip-sync,"
+            " beat/drop sync, scene energy - reference the sound in the"
+            " sequence prompts ONLY via the literal token @sound; never"
+            " narrate it as a separate uploaded track or a source of"
+            " dialogue text."
+        )
     if style:
         parts.append(f"Visual style to keep consistent: {json.dumps(style)}")
     if hints:
@@ -459,12 +473,21 @@ def _prompt_for_episode(
     season_summary: dict[str, Any],
     episode_summary: dict[str, Any],
     capture: Path | None = None,
+    ref_audio: bool = False,
 ) -> str:
     start, end = float(episode["start"]), float(episode["end"])
     # song span for overlap filtering; emitted timestamps are clip-relative
     hints = extract_lyric_hints(aligned, start, end, offset=start) if aligned else []
     prompt = _build_user_prompt(
-        cfg, insights, episode, character, style, hints, season_summary, episode_summary
+        cfg,
+        insights,
+        episode,
+        character,
+        style,
+        hints,
+        season_summary,
+        episode_summary,
+        ref_audio=ref_audio,
     )
     sequences = llm_tools.chat_json(
         llm,
@@ -484,11 +507,21 @@ def _prompt_for_episode(
         cfg,
         sequences,
         hints,
+        ref_audio=ref_audio,
     )
 
 
-def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -> int:
+def prompts(
+    root: Path,
+    account: str,
+    season: str,
+    force: bool,
+    dry_run: bool,
+    ref_audio: bool | None = None,
+) -> int:
     cfg = load_season_config(root, account, config.validate_season(season))
+    # CLI flag wins over the season config; with neither, ref audio stays off
+    ref_audio_on: bool = cfg.ref_audio if ref_audio is None else ref_audio
     dirs = season_dirs(root, account, cfg.season)
     episodes_path = dirs["analysis"] / "episodes.json"
     episodes_data = config.load_json(episodes_path)
@@ -573,6 +606,7 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
                 season_summary,
                 episode_summary,
                 capture=prompt_dir,
+                ref_audio=ref_audio_on,
             )
         except (llm_tools.LlmError, ConfigError, KeyError, ValueError) as exc:
             failures += 1
@@ -600,6 +634,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--season", required=True)
     parser.add_argument("--force", action="store_true", help="regenerate existing prompt files")
     parser.add_argument(
+        "--ref-audio",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "write prompts that reference the attached song segment as @sound"
+            " (default: season config)"
+        ),
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="log rendered prompts to stdout, write nothing"
     )
     return parser
@@ -614,6 +657,7 @@ def main(argv: list[str] | None = None) -> int:
             args.season,
             bool(args.force),
             bool(args.dry_run),
+            ref_audio=args.ref_audio,
         )
     except (ConfigError, llm_tools.LlmError) as exc:
         log.error("%s", exc)

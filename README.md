@@ -61,8 +61,10 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Uses hints, audio, lyrics, and image analysis to inform prompt generation
 - Generates season and episode summaries
 - Generates per-episode video prompts with clip-relative timecodes; lyric
-  cues serve as imagery clues, lip-sync moments (@character), and diegetic
+  cues serve as imagery clues, lip-sync moments (`@character`), and diegetic
   on-screen text
+- Optional `@sound` token guidance so prompts steer the model with the episode's
+  original song segment
 
 ### Caption
 
@@ -71,12 +73,17 @@ A CLI, REST API and Web client manage the whole pipeline.
 
 ### Video
 
-- Generates the episodes with the media provider (parallelized)
+- Generates the episodes with the media provider (parallelized); provider
+  concurrency-limit errors are retried with backoff instead of failing the
+  episode
+- Optionally sends each episode's song segment as a
+  reference audio (`@sound`)
 - Re-muxes the original audio segment onto each generated video
 - Compresses the result to AV1 (nvenc when available, else SVT-AV1) and
   tracks progress in the video manifest
-- Concatenates all finished episode videos into a single seamless
-  `<season>-full.mp4` (rebuilt automatically when any episode changes)
+- Concatenates all finished episode videos into a single `<season>-full.mp4`
+  carrying the original song track aligned from t=0 (rebuilt automatically
+  when any episode or the song changes)
 
 ### Serve
 
@@ -124,9 +131,9 @@ uv run socials audio       --account myacc --season s01  # segments from the son
 uv run socials madmom      --account myacc --season s01  # optional beat/drop analysis
 uv run socials asr --align --account myacc --season s01  # optional vocal/lyric extraction
 uv run socials image       --account myacc --season s01  # character/style bible
-uv run socials prompts     --account myacc --season s01  # per-episode video prompts
+uv run socials prompts     --account myacc --season s01 --ref-audio  # video prompts (+ @sound steering)
 uv run socials caption     --account myacc --season s01  # social post captions
-uv run socials video       --account myacc --season s01  # generate the episodes
+uv run socials video       --account myacc --season s01 --ref-audio  # generate the episodes
 
 # preview first (only episode e01, 480p) before spending on everything:
 uv run socials video --account myacc --season s01 --preview
@@ -141,9 +148,9 @@ uv run socials video --account myacc --season s01 --preview
 | `madmom` | beat/downbeat + drop analysis (deterministic timing telemetry) |
 | `asr` | voice separation + transcription (vocals + lyrics) |
 | `image` | character "series bible" + style analysis from images |
-| `prompts` | per-episode video prompts (sha-verified, `--force` to redo) |
+| `prompts` | per-episode video prompts (sha-verified, `--force` to redo, `--ref-audio` for @sound) |
 | `caption` | platform-ready post captions per episode |
-| `video` | provider video generation, audio re-mux, AV1 compression, full-season concat |
+| `video` | provider video generation (`--ref-audio`), audio re-mux, AV1 compression, full-season concat |
 | `serve` | REST API + web UI |
 
 `socials <command> --help` lists per-command options. Every step is also
@@ -170,7 +177,9 @@ plays finished videos.
 ## Configuration
 
 - Project settings live in `project/<account>/config.json` and
-  `project/<account>/<season>/config.json` (provider, model, episodes...).
+  `project/<account>/<season>/config.json` (provider, model, episodes,
+  `ref_audio`...). The `--ref-audio` / `--no-ref-audio` flags on `prompts`
+  and `video` override the per-season `ref_audio` setting for one run.
 - LLM endpoint resolution: project config first, then env overrides:
   `SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY`, `SOCIALS_LLM_MODEL`.
 - Provider keys via environment (e.g. `PIXVERSE_API_KEY`).
@@ -188,9 +197,12 @@ project/
     video/    finished <season>-<episode>.mp4, <season>-full.mp4 + manifest.json
 ```
 
-The song audio is never uploaded to the video provider: the original mp3
+The full song is never uploaded to the video provider: the original mp3
 segment is re-muxed onto the generated video afterward, and the output is
-compressed to AV1 (nvidia nvenc when available, otherwise SVT-AV1).
+compressed to AV1 (nvidia nvenc when available, otherwise SVT-AV1). With
+`--ref-audio`, the per-episode segment is additionally uploaded once (via
+`POST /media/upload`, cached per file) and sent as a pixverse v7 reference
+audio - uploads are free, only generated output seconds are billed.
 
 ## Audit Trail
 

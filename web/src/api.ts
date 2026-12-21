@@ -23,6 +23,7 @@ export interface SeasonConfig {
   aspect_ratio: string;
   episode_count: number;
   episode_duration: number;
+  ref_audio: boolean;
   theme: string;
   song: string;
   song_file: string;
@@ -95,6 +96,8 @@ export interface RunRequest {
   device?: string;
   align?: boolean;
   no_compress?: boolean;
+  /** video: send each episode's song segment as a v7 audio reference; omit = season config */
+  ref_audio?: boolean;
 }
 
 export type RunState = "queued" | "running" | "succeeded" | "failed" | "lost";

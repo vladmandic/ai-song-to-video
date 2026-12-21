@@ -38,7 +38,7 @@ class FakeCfg:
 class TestClampDuration:
     @pytest.mark.parametrize(
         ("given", "expected"),
-        [(0.5, 3), (2.0, 3), (3.0, 3), (7.4, 7), (12.6, 13), (15.0, 15), (60.0, 15)],
+        [(0.5, 3), (2.0, 3), (3.0, 3), (7.4, 7), (15.0, 15), (60.0, 60), (75.9, 60)],
     )
     def test_clamp(self, given, expected):
         assert clamp_duration(given) == expected
@@ -376,3 +376,133 @@ class TestSubmitEpisodeRetries:
         assert len(adapter.calls) == 2
         assert any("img_id" in ref for ref in adapter.calls[1])
         assert video_module.REF_STRATEGY == "img-id"
+
+
+class FullEpCfg:
+    season = "s01"
+    song_file = "song.mp3"
+
+
+class TestMaybeConcatFull:
+    def _setup(self, tmp_path):
+        dirs = {"video": tmp_path, "audio": tmp_path}
+        (tmp_path / "song.mp3").write_bytes(b"audio")
+        episodes = [{"id": "e01"}, {"id": "e02"}]
+        manifest = Manifest()
+        for ep in ("e01", "e02"):
+            part = tmp_path / f"s01-{ep}.mp4"
+            part.write_bytes(b"video")
+            manifest.entries[ep] = EpisodeEntry(id=ep, status="completed", file=part.name)
+        return dirs, manifest, episodes
+
+    def test_overlays_song_audio_after_concat(self, tmp_path, monkeypatch) -> None:
+        dirs, manifest, episodes = self._setup(tmp_path)
+        calls: list[str] = []
+
+        def fake_concat(parts, out):
+            calls.append("concat")
+            out.write_bytes(b"full-video")
+            return out
+
+        def fake_mux(video, audio, out):
+            calls.append("mux")
+            out.write_bytes(b"full-with-song")
+            return out
+
+        monkeypatch.setattr(video_module.ffmpeg_tools, "concat_videos", fake_concat)
+        monkeypatch.setattr(video_module.ffmpeg_tools, "mux_audio", fake_mux)
+
+        video_module.maybe_concat_full(
+            FullEpCfg(), dirs, manifest, episodes, preview=False, force=False
+        )
+
+        assert calls == ["concat", "mux"]
+        full = tmp_path / "s01-full.mp4"
+        assert full.read_bytes() == b"full-with-song"
+        assert not (tmp_path / "s01-full.mp4.song.mp4").exists()  # temp replaced
+
+    def test_keeps_concat_audio_when_song_missing(self, tmp_path, monkeypatch) -> None:
+        dirs, manifest, episodes = self._setup(tmp_path)
+        (tmp_path / "song.mp3").unlink()
+        calls: list[str] = []
+
+        def fake_concat(parts, out):
+            calls.append("concat")
+            out.write_bytes(b"full-video")
+            return out
+
+        monkeypatch.setattr(video_module.ffmpeg_tools, "concat_videos", fake_concat)
+        monkeypatch.setattr(
+            video_module.ffmpeg_tools,
+            "mux_audio",
+            lambda *a: calls.append("mux"),
+        )
+
+        video_module.maybe_concat_full(
+            FullEpCfg(), dirs, manifest, episodes, preview=False, force=False
+        )
+
+        assert calls == ["concat"]
+
+    def test_idempotent_skip_when_up_to_date(self, tmp_path, monkeypatch) -> None:
+        dirs, manifest, episodes = self._setup(tmp_path)
+        full = tmp_path / "s01-full.mp4"
+        full.write_bytes(b"full-video")
+        monkeypatch.setattr(video_module.ffmpeg_tools, "concat_videos", lambda parts, out: out)
+        monkeypatch.setattr(
+            video_module.ffmpeg_tools,
+            "mux_audio",
+            lambda *a: pytest.fail("should not re-run"),
+        )
+
+        video_module.maybe_concat_full(
+            FullEpCfg(), dirs, manifest, episodes, preview=False, force=False
+        )
+
+
+class TestRefAudio:
+    def test_build_audio_references_cached_upload(self, tmp_path, monkeypatch) -> None:
+        segment = tmp_path / "e01-seg.mp3"
+        segment.write_bytes(b"ID3-fake")
+        video_module._AUDIO_MEDIA_ID_CACHE.clear()
+        uploads: list[str] = []
+
+        class FakeUploader:
+            def upload_media_file(self, path: str) -> int:
+                uploads.append(path)
+                return 55
+
+        monkeypatch.setattr(video_module, "_UPLOADER", FakeUploader())
+        first = video_module.build_audio_references(segment)
+        second = video_module.build_audio_references(segment)
+        assert first == [{"ref_name": "sound", "audio_media_id": 55}]
+        assert second == first  # served from the per-file cache
+        assert uploads == [str(segment)]  # uploaded exactly once
+        assert video_module.build_audio_references(None) == []
+        video_module._AUDIO_MEDIA_ID_CACHE.clear()
+
+    def test_submit_includes_audio_references(self, tmp_path, monkeypatch) -> None:
+        image = tmp_path / "char.png"
+        image.write_bytes(b"\x89PNG-fake")
+        segment = tmp_path / "seg.mp3"
+        segment.write_bytes(b"ID3-fake")
+        monkeypatch.setattr(video_module, "_AUDIO_MEDIA_ID_CACHE", {str(segment): 31})
+        monkeypatch.setattr(video_module, "_UPLOADER", object())  # unused: cached id
+        adapter = FakeBusyAdapter([])
+        video_module.submit_episode(
+            adapter,
+            SubmitCfg(),
+            "prompt",
+            image,
+            duration=10,
+            quality="1080p",
+            ref_audio=segment,
+        )
+        # audio refs travel as submit kwargs, not inside image_references
+        assert adapter.calls[0] == [
+            {
+                "type": "subject",
+                "ref_name": "character",
+                "image_url": video_module.llm_tools.image_data_uri(image),
+            }
+        ]

@@ -160,3 +160,44 @@ class TestRenderAndVerify:
         text = self._render(hints=[(152.0, 154.0, "hey")])
         assert "Lyric cues" in text
         assert "(000232.00) hey" in text
+
+
+class TestRefAudioPrompt:
+    """ref_audio=True adds @sound steering to the user prompt (LLM-facing)."""
+
+    def _episode(self) -> dict[str, object]:
+        return {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"}
+
+    def _user_prompt(self, ref_audio: bool) -> str:
+        from app.prompts import _build_user_prompt
+
+        @dataclass
+        class ThemedCfg:
+            account: str = "testacc"
+            season: str = "s01"
+            provider: str = "pixverse"
+            provider_model: str = "v7"
+            theme: str = ""
+            song: str = "test-song"
+
+        return _build_user_prompt(
+            ThemedCfg(),
+            {"genre": "pop"},
+            self._episode(),
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+            ref_audio=ref_audio,
+        )
+
+    def test_ref_audio_mentions_sound_token(self):
+        prompt = self._user_prompt(True)
+        assert "@sound" in prompt
+        assert "reference audio named @sound" in prompt
+
+    def test_no_ref_audio_no_sound_token(self):
+        prompt = self._user_prompt(False)
+        assert "@sound" not in prompt
+        assert "@character" in prompt  # the character rule always stays

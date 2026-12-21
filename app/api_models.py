@@ -41,6 +41,9 @@ class RunRequest(BaseModel):
     device: str = ""  # asr device override
     align: bool = False  # asr alignment pass
     no_compress: bool = False  # video: skip 7c compression
+    ref_audio: bool | None = (
+        None  # video: send song segments as v7 audio refs (None = season config)
+    )
     tags: str = ""  # caption: verbatim hashtags instead of auto-generated
 
 
@@ -101,6 +104,7 @@ class SeasonConfigRequest(BaseModel):
     aspect_ratio: str = Field(min_length=1, max_length=20)
     episode_count: int = Field(ge=1, le=99)
     episode_duration: float = Field(gt=0, le=60)
+    ref_audio: bool = False  # video: send each episode's song segment as a v7 audio reference
     theme: str = Field(default="", max_length=500)
 
 

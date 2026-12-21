@@ -228,7 +228,14 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
         from app import video
 
         return video.video(
-            root, account, season, body.force, body.preview, body.episodes, body.no_compress
+            root,
+            account,
+            season,
+            body.force,
+            body.preview,
+            body.episodes,
+            body.no_compress,
+            ref_audio=body.ref_audio,
         )
     msg = f"unknown workflow {workflow!r}"
     raise ConfigError(msg)
@@ -661,6 +668,7 @@ def create_app(project_root: Path) -> FastAPI:
             "aspect_ratio": cfg.aspect_ratio,
             "episode_count": cfg.episode_count,
             "episode_duration": cfg.episode_duration,
+            "ref_audio": cfg.ref_audio,
             "theme": cfg.theme,
             "song": cfg.song,
             "song_file": cfg.song_file,
