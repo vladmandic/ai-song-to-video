@@ -1033,7 +1033,8 @@ def create_app(project_root: Path) -> FastAPI:
             raise HTTPException(status_code=404, detail="song file not found")
         cache = dirs["analysis"] / f".artwork-{int(song.stat().st_mtime)}.jpg"
         if not cache.is_file():
-            ok = await asyncio.to_thread(ffmpeg_tools.extract_artwork, song, cache.with_name("x"))
+            # extract_artwork always writes a .jpg at the given path (no subdir)
+            ok = await asyncio.to_thread(ffmpeg_tools.extract_artwork, song, cache)
             if not ok:
                 raise HTTPException(status_code=404, detail="no embedded artwork")
         return FileResponse(cache, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

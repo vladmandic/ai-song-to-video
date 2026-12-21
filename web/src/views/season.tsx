@@ -14,7 +14,7 @@ import {
 import { Badge, Card, CheckField, ErrorText, TextField, TypedConfirm } from "../components";
 import { openProjects } from "../store";
 
-type Tab = "workspace" | "audio" | "image" | "videos" | "runs" | "artifacts";
+type Tab = "workspace" | "audio" | "asr" | "image" | "videos" | "runs" | "artifacts";
 
 export function SeasonView(props: { account: string; season: string }) {
   const [tab, setTab] = useState<Tab>("workspace");
@@ -55,6 +55,7 @@ export function SeasonView(props: { account: string; season: string }) {
   const tabs: { id: Tab; label: string }[] = [
     { id: "workspace", label: "workspace" },
     { id: "audio", label: `audio${s.analysis_exists ? " · 1" : ""}` },
+    { id: "asr", label: `asr${s.asr_exists ? " · 1" : ""}` },
     { id: "image", label: `image${s.images.length ? ` · ${s.images.length}` : ""}` },
     { id: "videos", label: `videos${s.episodes.length ? ` · ${s.episodes.length}` : ""}` },
     { id: "runs", label: `history${s.runs.length ? ` · ${s.runs.length}` : ""}` },
@@ -91,6 +92,7 @@ export function SeasonView(props: { account: string; season: string }) {
         <WorkspaceTab status={s} reload={reload} onReview={() => setTab("videos")} />
       ) : null}
       {tab === "audio" ? <AudioTab status={s} /> : null}
+      {tab === "asr" ? <AsrTab status={s} /> : null}
       {tab === "image" ? <ImageTab status={s} /> : null}
       {tab === "videos" ? <VideosTab status={s} reload={reload} /> : null}
       {tab === "runs" ? <RunsTab status={s} /> : null}
@@ -888,7 +890,8 @@ function fmtPrecise(seconds: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}.${tenths % 10}`;
 }
 
-/** Play/pause + volume + precise elapsed/total; seeking lives on the images. */
+/** Play/pause + volume + precise elapsed/total, identical to the audio tab.
+ * Seeking happens on the stem images / lyric words, never on this bar. */
 function SongTransport(props: {
   playing: boolean;
   currentTime: number;
@@ -896,6 +899,7 @@ function SongTransport(props: {
   volume: number;
   onToggle: () => void;
   onVolume: (value: number) => void;
+  hint?: string;
 }) {
   return (
     <div class="transport">
@@ -921,7 +925,7 @@ function SongTransport(props: {
           onInput={(event) => props.onVolume(Number(event.currentTarget.value))}
         />
       </label>
-      <span class="muted">click or drag on the images below to move position</span>
+      {props.hint ? <span class="muted">{props.hint}</span> : null}
     </div>
   );
 }
@@ -1191,9 +1195,435 @@ function strOr(value: unknown): string {
   return value === undefined || value === null ? "—" : String(value);
 }
 
+/** One aligned word; timestamps are [start, end] seconds in song time. */
+type LyricWord = { start: number; end: number; text: string };
+
+/** Group word timestamps into display lines: new line on a silence gap or
+ * after sentence-ending punctuation followed by a short pause. */
+function groupLyricLines(words: LyricWord[]): { start: number; words: LyricWord[] }[] {
+  const lines: { start: number; words: LyricWord[] }[] = [];
+  let current: LyricWord[] = [];
+  words.forEach((word, i) => {
+    if (current.length > 0) {
+      const prev = words[i - 1] as LyricWord;
+      const gap = word.start - prev.end;
+      const sentenceEnd = /[.!?]["'’)\]]?$/.test(prev.text);
+      if (gap > 0.7 || (sentenceEnd && gap > 0.3) || gap < -0.05) {
+        lines.push({ start: current[0]?.start ?? 0, words: current });
+        current = [];
+      }
+    }
+    current.push(word);
+  });
+  if (current.length > 0) lines.push({ start: current[0]?.start ?? 0, words: current });
+  return lines;
+}
+
+function parseWords(raw: unknown): LyricWord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LyricWord[] = [];
+  for (const entry of raw) {
+    if (
+      Array.isArray(entry) &&
+      entry.length >= 3 &&
+      typeof entry[0] === "number" &&
+      typeof entry[1] === "number" &&
+      typeof entry[2] === "string"
+    ) {
+      out.push({ start: entry[0], end: entry[1], text: entry[2] });
+    }
+  }
+  return out;
+}
+
+/** Display label for a stem waveform artifact path, e.g. "Vocals". */
+function stemLabel(path: string): string {
+  const name = path.slice("audio/asr/".length).replace(/-wave\.png$/, "");
+  const kind = (name.split("-").pop() ?? "").toLowerCase();
+  const label = kind.charAt(0).toUpperCase() + kind.slice(1);
+  return label || name;
+}
+
+/** Stem waveforms + word-aligned lyrics timeline with synchronized playback. */
+function AsrTab(props: { status: SeasonStatus }) {
+  const s = props.status;
+  const [config, setConfig] = useState<SeasonConfig | null>(null);
+  const [stems, setStems] = useState<string[]>([]);
+  const [lyrics, setLyrics] = useState<Record<string, unknown> | null>(null);
+  const [aligned, setAligned] = useState(false);
+  const [error, setError] = useState("");
+  // master (song file) drives timing; stems are silent-sync slaves
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const stemRefs = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [src, setSrc] = useState("");
+  const [stemSrc, setStemSrc] = useState<Record<string, string>>({});
+  const [stemVolumes, setStemVolumes] = useState<Record<string, number>>({});
+
+  const songStem = config?.song_file ? config.song_file.replace(/\.[^.]+$/, "") : "";
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getSeasonConfig(s.account, s.season)
+      .then((config) => {
+        if (!cancelled) setConfig(config);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setError(err.message);
+      });
+    // stem waveforms = the *-wave.png artifacts the asr step renders
+    api
+      .listArtifacts(s.account, s.season)
+      .then((files) => {
+        if (cancelled) return;
+        const order = ["vocals", "drums", "bass", "other"];
+        const found = files
+          .map((f) => f.path)
+          .filter((p) => p.startsWith("audio/asr/") && p.endsWith("-wave.png"))
+          .sort((a, b) => {
+            const rank = (p: string) => {
+              const name = p.slice("audio/asr/".length).replace(/-wave\.png$/, "");
+              const idx = order.indexOf(name.split("-").pop() ?? "");
+              return idx < 0 ? 99 : idx;
+            };
+            return rank(a) - rank(b) || a.localeCompare(b);
+          });
+        setStems(found);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [s.account, s.season]);
+
+  // lyrics: aligned json preferred, plain lyrics as fallback
+  useEffect(() => {
+    if (!songStem) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const text = await api.artifactText(
+          s.account,
+          s.season,
+          `audio/asr/${songStem}-lyrics-aligned.json`,
+        );
+        if (!cancelled) {
+          setLyrics(JSON.parse(text) as Record<string, unknown>);
+          setAligned(true);
+        }
+      } catch {
+        try {
+          const text = await api.artifactText(
+            s.account,
+            s.season,
+            `audio/asr/${songStem}-lyrics.json`,
+          );
+          if (!cancelled) {
+            setLyrics(JSON.parse(text) as Record<string, unknown>);
+            setAligned(false);
+          }
+        } catch {
+          /* no lyrics yet: not an error state for this tab */
+        }
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [s.account, s.season, songStem]);
+
+  // blob-fetch the song: the master clock (muted; stems carry the sound)
+  useEffect(() => {
+    setSrc("");
+    if (!config?.song_file) return;
+    let objectUrl = "";
+    let cancelled = false;
+    api
+      .fetchArtifactBlobUrl(s.account, s.season, `audio/${config.song_file}`)
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setSrc(url);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [config?.song_file, s.account, s.season]);
+
+  // blob-fetch every stem wav next to its waveform artifact
+  useEffect(() => {
+    if (stems.length === 0) return;
+    let cancelled = false;
+    const urls: Record<string, string> = {};
+    const created: string[] = [];
+    void (async () => {
+      await Promise.all(
+        stems.map(async (path) => {
+          const wav = path.replace(/-wave\.png$/, ".wav");
+          try {
+            const url = await api.fetchArtifactBlobUrl(s.account, s.season, wav);
+            if (cancelled) URL.revokeObjectURL(url);
+            else {
+              urls[path] = url;
+              created.push(url);
+            }
+          } catch {
+            /* stem missing: that row simply stays silent */
+          }
+        }),
+      );
+      if (cancelled) created.forEach((url) => URL.revokeObjectURL(url));
+      else setStemSrc((prev) => ({ ...prev, ...urls }));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [stems, s.account, s.season]);
+
+  // set the same position on master + all stems so they never desync
+  const seekAll = (seconds: number) => {
+    const master = audioRef.current;
+    if (!master) return;
+    const t = Math.min(Math.max(0, seconds), master.duration || 0);
+    master.currentTime = t;
+    stemRefs.current.forEach((el) => {
+      el.currentTime = t;
+    });
+    setCurrentTime(t);
+  };
+
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const tick = () => {
+      const el = audioRef.current;
+      if (el) {
+        setCurrentTime(el.currentTime);
+        // keep every stem glued to the master clock (correct drift > ~2 frames)
+        stemRefs.current.forEach((slave) => {
+          if (slave.paused) return;
+          if (Math.abs(slave.currentTime - el.currentTime) > 0.07) {
+            slave.currentTime = el.currentTime;
+          }
+        });
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+
+  if (!s.asr_exists) {
+    return (
+      <Card title="asr">
+        <p class="muted">no asr yet — run “asr” in the workspace tab.</p>
+      </Card>
+    );
+  }
+
+  const words = aligned && lyrics ? parseWords(lyrics.timestamps) : [];
+  const lines = words.length > 0 ? groupLyricLines(words) : [];
+  // the active word is the latest one whose start has passed
+  let activeWord = -1;
+  if (words.length > 0) {
+    for (let i = 0; i < words.length; i++) {
+      if ((words[i] as LyricWord).start <= currentTime + 0.02) activeWord = i;
+    }
+  }
+  let wordIndex = 0;
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      // align the stems to the master before starting so playback stays in sync
+      stemRefs.current.forEach((slave) => {
+        slave.currentTime = el.currentTime;
+      });
+      void el.play();
+      stemRefs.current.forEach((slave) => void slave.play().catch(() => undefined));
+    } else {
+      el.pause();
+      stemRefs.current.forEach((slave) => slave.pause());
+    }
+  };
+
+  const setStemVolume = (path: string, value: number) => {
+    setStemVolumes((prev) => ({ ...prev, [path]: value }));
+    const el = stemRefs.current.get(path);
+    if (el) el.volume = value;
+  };
+
+  /** transport volume: scales every stem (the master is muted), keeps per-stem
+   * sliders in sync so nothing snaps when the user touches a single one. */
+  const setMasterVolume = (value: number) => {
+    setStemVolumes(Object.fromEntries(stems.map((path) => [path, value])));
+    stemRefs.current.forEach((el) => {
+      el.volume = value;
+    });
+  };
+
+  // seek by clicking/dragging anywhere on a stem image (x = track time)
+  const stemFraction = duration > 0 ? currentTime / duration : 0;
+  const stemSeekFrom = (event: { clientX: number; currentTarget: HTMLElement }) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width > 0) seekAll(((event.clientX - rect.left) / rect.width) * duration);
+  };
+
+  return (
+    <>
+      <Card title="stems">
+        {src ? (
+          <audio
+            key={src}
+            ref={audioRef}
+            src={src}
+            preload="metadata"
+            muted
+            style={{ display: "none" }}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onEnded={() => {
+              setPlaying(false);
+              stemRefs.current.forEach((slave) => slave.pause());
+            }}
+            onLoadedMetadata={(event) => setDuration(event.currentTarget.duration || 0)}
+            onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+          />
+        ) : null}
+        {stems.map((path) =>
+          stemSrc[path] ? (
+            <audio
+              key={path}
+              ref={(el) => {
+                if (el) {
+                  stemRefs.current.set(path, el);
+                  el.volume = stemVolumes[path] ?? 1;
+                } else {
+                  stemRefs.current.delete(path);
+                }
+              }}
+              src={stemSrc[path]}
+              preload="metadata"
+              style={{ display: "none" }}
+            />
+          ) : null,
+        )}
+        <SongTransport
+          playing={playing}
+          currentTime={currentTime}
+          duration={duration}
+          volume={stemVolumes[stems[0]] ?? 1}
+          onToggle={togglePlay}
+          onVolume={setMasterVolume}
+          hint="stems play synchronized — click or drag a stem image to move position"
+        />
+        {stems.length > 0 ? (
+          <div class="stem-stack">
+            {stems.map((path) => (
+              <div class="stem-row" key={path}>
+                <span class="stem-label">{stemLabel(path)}</span>
+                <div
+                  class="stem-image playhead-wrap seekable"
+                  role="slider"
+                  aria-label={`seek in ${stemLabel(path).toLowerCase()} stem`}
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(duration * 10) / 10}
+                  aria-valuenow={Math.round(currentTime * 10) / 10}
+                  onPointerDown={(event) => {
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    stemSeekFrom(event);
+                  }}
+                  onPointerMove={(event) => {
+                    if (event.buttons & 1) stemSeekFrom(event);
+                  }}
+                >
+                  <ArtifactImage account={s.account} season={s.season} path={path} />
+                  {stemFraction > 0 ? (
+                    <div class="playhead" style={{ left: `${stemFraction * 100}%` }} />
+                  ) : null}
+                </div>
+                <input
+                  type="range"
+                  class="stem-volume"
+                  aria-label={`${stemLabel(path)} volume`}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={stemVolumes[path] ?? 1}
+                  onInput={(event) => setStemVolume(path, Number(event.currentTarget.value))}
+                />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p class="muted">no stem waveforms — rerun “asr” to render them.</p>
+        )}
+        <ErrorText error={error} />
+      </Card>
+      <Card title="lyrics">
+        {lines.length > 0 ? (
+          <div class="lyrics-timeline">
+            {lines.map((line, li) => (
+              <div class="lyrics-line" key={li}>
+                <button
+                  type="button"
+                  class="lyrics-stamp mono"
+                  title="play from this line"
+                  onClick={() => {
+                    seekAll(line.start);
+                    togglePlay();
+                  }}
+                >
+                  {fmtPrecise(line.start)}
+                </button>
+                <span class="lyrics-words">
+                  {line.words.map(() => {
+                    const word = words[wordIndex++];
+                    const idx = wordIndex - 1;
+                    return (
+                      <button
+                        type="button"
+                        key={idx}
+                        class={idx === activeWord ? "lyric-word active" : "lyric-word"}
+                        title={`${fmtPrecise(word.start)} – ${fmtPrecise(word.end)}`}
+                        onClick={() => {
+                          seekAll(word.start);
+                          togglePlay();
+                        }}
+                      >
+                        {word.text}
+                      </button>
+                    );
+                  })}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : lyrics && typeof lyrics.lyrics === "string" ? (
+          <p class="muted">no timestamps — plain text only.</p>
+        ) : (
+          <p class="muted">no lyrics yet — run “asr” in the workspace tab.</p>
+        )}
+      </Card>
+    </>
+  );
+}
+
 function ImageTab(props: { status: SeasonStatus }) {
   const s = props.status;
   const [selected, setSelected] = useState("");
+  // default to the first image once the list arrives, so details show without a click
+  const active = selected || s.images[0]?.name || "";
 
   return (
     <>
@@ -1207,7 +1637,7 @@ function ImageTab(props: { status: SeasonStatus }) {
             {s.images.map((img) => (
               <button
                 key={img.name}
-                class={img.name === selected ? "pressed" : ""}
+                class={img.name === active ? "pressed" : ""}
                 onClick={() => setSelected(img.name)}
                 title={img.name}
               >
@@ -1218,7 +1648,7 @@ function ImageTab(props: { status: SeasonStatus }) {
           </div>
         )}
       </Card>
-      <ImageDetails status={s} selected={selected} />
+      <ImageDetails status={s} selected={active} />
     </>
   );
 }

@@ -103,6 +103,46 @@ def run(args: list[str], summary: str | None = None) -> str:
     return run_full(args, summary=summary).stdout
 
 
+_CROPDETECT_RE = re.compile(r"crop=(\d+):(\d+):(\d+):(\d+)")
+
+
+def detect_crop(src: Path, filterchain: str, fallback: str, limit: int = 24) -> str:
+    """Run ffmpeg with a cropdetect-enabled filterchain; return "<w>:<h>:<x>:<y>".
+
+    Executes `filterchain,loop=2,cropdetect,format=rgb24` against *src* and
+    parses the last `crop=` region ffmpeg logs at info level as a
+    "<w>:<h>:<x>:<y>" string. cropdetect needs >=2 frames to converge and
+    logs nothing below 2, so the single frame of a still image source (e.g.
+    showwavespic) is looped twice first. *limit* is the cropdetect
+    per-pixel deviation threshold (default 24); faint traces need a lower one
+    or their quiet edges get cropped away. *fallback* is returned when nothing
+    was detected instead of failing.
+    """
+    args = [
+        "ffmpeg",
+        "-hide_banner",
+        "-nostdin",
+        "-nostats",
+        "-loglevel",
+        "info",
+        "-i",
+        str(src),
+        "-lavfi",
+        f"{filterchain},loop=loop=2:size=1:start=0,"
+        f"cropdetect=limit={limit}:round=2:reset=0,format=rgb24",
+        "-f",
+        "null",
+        "-",
+    ]
+    proc = run_full(args, summary=f"cropdetect pass on {src.name}")
+    matches = _CROPDETECT_RE.findall(proc.stderr)
+    if not matches:
+        log.warning('cropdetect found no region for "%s"; using fallback', src.name)
+        return fallback
+    w, h, x, y = matches[-1]
+    return f"{w}:{h}:{x}:{y}"
+
+
 def probe_duration(path: Path) -> float:
     """Return media duration in seconds via ffprobe."""
     out = run(
@@ -400,9 +440,15 @@ def spectrogram(
     return out
 
 
-def waveform(src: Path, out: Path) -> Path:
-    """Full-track waveform envelope, L/R split for dynamics readout."""
+def waveform(src: Path, out: Path, split_channels: bool = True) -> Path:
+    """Full-track waveform envelope; L/R split for dynamics readout.
+
+    *split_channels* keeps the two-channel render (white|cyan) for stereo
+    sources; mono stems (separated voices, drums, ...) pass False so the
+    image is a single trace instead of a duplicated pair.
+    """
     ensure_available()
+    colors = "white|cyan:split_channels=1" if split_channels else "colors=white"
     run(
         [
             "ffmpeg",
@@ -411,7 +457,7 @@ def waveform(src: Path, out: Path) -> Path:
             "-i",
             str(src),
             "-lavfi",
-            "showwavespic=s=1280x320:colors=white|cyan:split_channels=1",
+            f"showwavespic=s=1280x320:{colors}",
             str(out),
         ],
         summary=f'waveform image -> image="{out.name}"',

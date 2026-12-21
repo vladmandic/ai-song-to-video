@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import struct
 import time
+import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -49,16 +51,42 @@ def load_insight_genre(analysis_dir: Path) -> str:
     return genre
 
 
-def separate_vocals(song: Path, vocals: Path, device: str, compile_model: bool) -> Path:
-    """demucs -> 16 kHz mono vocals wav; cached when the file already exists."""
+STEM_TYPES = ("vocals", "drums", "bass", "other")
+
+
+def stem_path(out_dir: Path, stem_name: str, stem: str) -> Path:
+    """Conventional path for one separated stem: `<song stem>-<type>.wav`."""
+    return out_dir / f"{stem_name}-{stem}.wav"
+
+
+def missing_stems(out_dir: Path, stem_name: str) -> list[str]:
+    """STEM_TYPES wavs that do not exist yet for the given song stem."""
+    return [stem for stem in STEM_TYPES if not stem_path(out_dir, stem_name, stem).is_file()]
+
+
+def separate_stems(
+    song: Path, out_dir: Path, stem_name: str, device: str, compile_model: bool
+) -> dict[str, Path]:
+    """demucs -> one 16 kHz mono wav per stem; cached per stem.
+
+    A single demucs forward pass already produces every stem (vocals/drums/
+    bass/other); they are all saved next to the vocals wav as
+    `<song stem>-<type>.wav`. Stems that already exist are skipped, so a later
+    run only separates when something is missing. Returns {stem: path} with a
+    guaranteed 'vocals' entry (transcription depends on it).
+    """
     import torch  # ty: ignore[import-not-found] # pyrefly: ignore[missing-import]
     from src.split import Demucs
 
-    if vocals.is_file():
-        log.info('skip vocals separation (exists): file="%s"', vocals)
-        return vocals
+    out_dir.mkdir(parents=True, exist_ok=True)
+    todo = missing_stems(out_dir, stem_name)
+    if not todo:
+        log.info('skip stem separation (all stems exist): dir="%s"', out_dir)
+        return {stem: stem_path(out_dir, stem_name, stem) for stem in STEM_TYPES}
     log.info(
-        "demucs separating vocals (device=%s, model first init may download weights)...", device
+        "demucs separating stems %s (device=%s, model first init may download weights)...",
+        ", ".join(todo),
+        device,
     )
     splitter = Demucs(
         _device=torch.device(device),
@@ -67,15 +95,144 @@ def separate_vocals(song: Path, vocals: Path, device: str, compile_model: bool) 
         _compile=compile_model,
     )
     result = splitter(str(song))  # library expects a path string, not Path
+    saved: dict[str, Path] = {
+        stem: stem_path(out_dir, stem_name, stem) for stem in STEM_TYPES if stem not in todo
+    }
     for stem in result:
-        if stem["type"] == "vocals":
-            waveform = cast("torch.Tensor", stem["waveform"])  # dict values are object-typed
-            sr = VOCALS_SR  # demucs resamples to target_sr; keep the known value typed
-            splitter.save(str(vocals), waveform, sr, mode="wav")
-            log.info('vocals saved: file="%s" sample_rate=%d', vocals, sr)
-            return vocals
-    msg = f"demucs produced no vocals stem; got {[s['type'] for s in result]}"
-    raise ConfigError(msg)
+        name = str(stem["type"])
+        if name not in STEM_TYPES or name not in todo:
+            continue
+        waveform = cast("torch.Tensor", stem["waveform"])  # dict values are object-typed
+        sr = VOCALS_SR  # demucs resamples to target_sr; keep the known value typed
+        target = stem_path(out_dir, stem_name, name)
+        splitter.save(str(target), waveform, sr, mode="wav")
+        saved[name] = target
+        log.info('stem saved: file="%s" sample_rate=%d', target, sr)
+    if not saved.get("vocals", Path()).is_file():
+        msg = f"demucs produced no vocals stem; got {[s['type'] for s in result]}"
+        raise ConfigError(msg)
+    return saved
+
+
+STEM_WAVEFORM_COLORS = {
+    "vocals": "00e5ff",
+    "drums": "ffb300",
+    "bass": "ff4d6d",
+    "other": "9e9e9e",
+}
+
+
+def write_png_text(path: Path, key: str, value: str) -> None:
+    """Append a tEXt chunk before IEND (re-serializes; pngs are small single frames)."""
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+        )
+
+    text = chunk(b"tEXt", key.encode("latin-1") + b"\x00" + value.encode("latin-1"))
+    iend = data.rfind(b"IEND")
+    if iend < 0:
+        return
+    path.write_bytes(data[: iend - 4] + text + data[iend - 4 :])
+
+
+def read_png_text(path: Path, key: str) -> str:
+    """Value of the first matching tEXt chunk, or "" (pure stdlib PNG header walk)."""
+    data = path.read_bytes()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ""
+    pos = 8
+    while pos + 8 <= len(data):
+        length = int.from_bytes(data[pos : pos + 4], "big")
+        chunk_type = data[pos + 4 : pos + 8]
+        body = data[pos + 8 : pos + 8 + length]
+        if chunk_type == b"tEXt":
+            name, _, value = body.partition(b"\x00")
+            if name.decode("latin-1") == key:
+                return value.decode("latin-1")
+        elif chunk_type == b"IEND":
+            break
+        pos += 12 + length
+    return ""
+
+
+def stem_waveform_png(stem_wav: Path, out_png: Path, color: str = "00e5ff") -> Path:
+    """Single-trace waveform image for one separated stem (mono source).
+
+    showwavespic stretches the peak amplitude to fill the whole frame, so a
+    fixed-size box leaves big empty margins around quiet stems. We render
+    tall, measure the actual content band from the rendered png (alpha),
+    then crop to that band plus a small symmetric pad.
+    """
+    ffmpeg_tools.ensure_available()
+    import numpy as np
+    from PIL import Image  # dependency of the lyrics[asr] stack; used only here
+
+    width, tall = 1280, 640
+    pad = 16
+    filterchain = f"showwavespic=s={width}x{tall}:colors={color}"
+    # render tall, then measure where the trace actually is
+    tmp_png = out_png.with_name(f"{out_png.stem}-tmp.png")
+    ffmpeg_tools.run(
+        [
+            "ffmpeg",
+            *ffmpeg_tools.BASE_FLAGS,
+            "-y",
+            "-i",
+            str(stem_wav),
+            "-lavfi",
+            filterchain,
+            str(tmp_png),
+        ],
+        summary=f'stem waveform render -> image="{out_png.name}"',
+    )
+    y0, y1 = 0, tall
+    try:
+        alpha = np.array(Image.open(tmp_png).getchannel("A"))
+        rows = np.where(alpha.max(axis=1) > 0)[0]
+        if rows.size > 0:
+            y0 = max(0, int(rows.min()) - pad)
+            y1 = min(tall, int(rows.max()) + 1 + pad)
+    finally:
+        tmp_png.unlink(missing_ok=True)
+    ffmpeg_tools.run(
+        [
+            "ffmpeg",
+            *ffmpeg_tools.BASE_FLAGS,
+            "-y",
+            "-i",
+            str(stem_wav),
+            "-lavfi",
+            f"{filterchain},crop={width}:{y1 - y0}:0:{y0}",
+            str(out_png),
+        ],
+        summary=f'stem waveform image -> image="{out_png.name}"',
+    )
+    write_png_text(out_png, "socials-stem-wave", "v6")
+    return out_png
+
+
+def ensure_stem_waveforms(out_dir: Path, stem_name: str, stems: dict[str, Path]) -> None:
+    """Render `<song stem>-<type>-wave.png` for every separated stem.
+
+    Idempotent: a wave png is re-rendered only when missing or tagged with an
+    older render scheme. The images make each stem inspectable in the
+    artifacts viewer next to the wavs they describe.
+    """
+    for name, wav in stems.items():
+        png = out_dir / f"{stem_name}-{name}-wave.png"
+        if png.is_file() and read_png_text(png, "socials-stem-wave") == "v5":
+            continue
+        if not wav.is_file():
+            continue
+        try:
+            stem_waveform_png(wav, png, STEM_WAVEFORM_COLORS.get(name, "00e5ff"))
+        except ffmpeg_tools.FfmpegError as exc:
+            log.warning('stem waveform failed: stem="%s" error=%s', name, exc)
 
 
 def transcribe(vocals: Path, output: Path, genre: str, device: str) -> dict[str, Any]:
@@ -140,21 +297,27 @@ def run_asr(args: argparse.Namespace) -> int:
         raise ConfigError(msg) from exc
 
     stem = Path(cfg.song_file).stem
-    vocals = dirs["asr"] / f"{stem}-vocals.wav"
     lyrics = dirs["asr"] / f"{stem}-lyrics.json"
     aligned = dirs["asr"] / f"{stem}-lyrics-aligned.json"
     dirs["asr"].mkdir(parents=True, exist_ok=True)
+    stems: dict[str, Path] = {}
 
     if not lyrics.is_file() or args.force:
         started = time.monotonic()
-        separate_vocals(song, vocals, device, args.compile)
+        stems = separate_stems(song, dirs["asr"], stem, device, args.compile)
         timing.mark("demucs", time.monotonic() - started)
+        vocals = stems["vocals"]
+        ensure_stem_waveforms(dirs["asr"], stem, stems)
         genre = args.genre or load_insight_genre(dirs["analysis"])
         started = time.monotonic()
         transcribe(vocals, lyrics, genre, device)
         timing.mark("asr", time.monotonic() - started)
     else:
         log.info('skip asr (lyrics exist): file="%s"', lyrics)
+        vocals = stems["vocals"] if stems else stem_path(dirs["asr"], stem, "vocals")
+        # stems may already exist from an earlier run; keep their waveforms current
+        existing = {name: stem_path(dirs["asr"], stem, name) for name in STEM_TYPES}
+        ensure_stem_waveforms(dirs["asr"], stem, existing)
 
     if args.align and (not aligned.is_file() or args.force):
         started = time.monotonic()
