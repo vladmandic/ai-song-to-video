@@ -1,4 +1,5 @@
 import { useSignal } from "@preact/signals";
+import { defaultStyles, JsonView } from "react-json-view-lite";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 import {
@@ -9,6 +10,7 @@ import {
   type SeasonConfig,
   type SeasonStatus,
   type SongInfo,
+  type VideoInfo,
   type Workflow,
 } from "../api";
 import { Badge, Card, CheckField, ErrorText, TextField, TypedConfirm } from "../components";
@@ -1965,13 +1967,43 @@ function AnalysisDetails(props: { json: Record<string, unknown> }) {
   );
 }
 
+/** Playback sizing for the inline video player. */
+type VideoFit = "actual" | "full" | "viewport" | "half";
+
+/** Human-readable bitrate from an ffprobe bit_rate string ("3145728" -> "3.1 Mb/s"). */
+function formatBitrate(bitRate: string | undefined): string {
+  const bps = Number(bitRate);
+  if (!Number.isFinite(bps) || bps <= 0) return "—";
+  return bps >= 1_000_000
+    ? `${(bps / 1_000_000).toFixed(1)} Mb/s`
+    : `${Math.round(bps / 1000)} kb/s`;
+}
+
+/**
+ * Colored, collapsible JSON viewer for captured wire payloads. Nodes deeper
+ * than four levels start collapsed; unparseable text falls back to plain.
+ */
+function JsonPanel(props: { text: string }) {
+  let parsed: object | unknown[];
+  try {
+    parsed = JSON.parse(props.text) as object | unknown[];
+  } catch {
+    return <div class="textpanel mono">{props.text}</div>;
+  }
+  return (
+    <div class="json-panel">
+      <JsonView data={parsed} style={defaultStyles} shouldExpandNode={(level) => level < 4} />
+    </div>
+  );
+}
+
 function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
   const s = props.status;
   const [selected, setSelected] = useState<string>("");
   const [promptText, setPromptText] = useState("");
   const [captionText, setCaptionText] = useState("");
   const [requestText, setRequestText] = useState("");
-  const [showRequest, setShowRequest] = useState(false);
+  const [responseText, setResponseText] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   // edit mode for prompts/captions (PLAN-UI phase 3)
@@ -1981,6 +2013,52 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
   const [playing, setPlaying] = useState("");
   const [videoSrc, setVideoSrc] = useState("");
   const [videoError, setVideoError] = useState("");
+  // playback sizing: 1:1 pixels, full card width, viewport-fit, or 50% viewport
+  const [fitMode, setFitMode] = useState<VideoFit>("actual");
+  // remembered across sessions so the preferred size sticks
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem("video-fit");
+      if (stored === "actual" || stored === "full" || stored === "viewport" || stored === "half") {
+        setFitMode(stored);
+      }
+    } catch {
+      /* storage unavailable: default size is fine */
+    }
+  }, []);
+  const chooseFit = (mode: VideoFit) => {
+    setFitMode(mode);
+    try {
+      localStorage.setItem("video-fit", mode);
+    } catch {
+      /* best-effort */
+    }
+  };
+
+  /** Fit-option icon buttons shown next to the video heading. */
+  const fitButtons = (
+    <span class="fit-buttons" role="group" aria-label="video size">
+      {(
+        [
+          ["actual", "1:1", "actual size - no scaling"],
+          ["full", "⇔", "full card width"],
+          ["viewport", "⛶", "fit viewport height"],
+          ["half", "½", "half-viewport height"],
+        ] as [VideoFit, string, string][]
+      ).map(([mode, glyph, label]) => (
+        <button
+          key={mode}
+          type="button"
+          class={`fit-button small${fitMode === mode ? " active" : ""}`}
+          aria-pressed={fitMode === mode}
+          title={label}
+          onClick={() => chooseFit(mode)}
+        >
+          {glyph}
+        </button>
+      ))}
+    </span>
+  );
 
   const loadSeqRef = useRef(0);
 
@@ -1990,7 +2068,7 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
       setPromptText("");
       setCaptionText("");
       setRequestText("");
-      setShowRequest(false);
+      setResponseText("");
       setError("");
       setEditing("");
       setDraft("");
@@ -2012,35 +2090,35 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
         .catch(() => {
           if (loadSeqRef.current === seq) setCaptionText("(no caption file)");
         });
+      // provider wire captures load automatically so the section cards show
+      // their content right away (no toggle needed - sections collapse)
+      const wire = ((s.episodes.find((item) => item.id === episode)?.video ?? {}) as Record<
+        string,
+        unknown
+      >);
+      if (wire.wire_request) {
+        api
+          .requestJson(s.account, s.season, episode)
+          .then((text) => {
+            if (loadSeqRef.current === seq) setRequestText(text);
+          })
+          .catch(() => {
+            if (loadSeqRef.current === seq) setRequestText("(no captured request)");
+          });
+      }
+      if (wire.wire_response) {
+        api
+          .responseJson(s.account, s.season, episode)
+          .then((text) => {
+            if (loadSeqRef.current === seq) setResponseText(text);
+          })
+          .catch(() => {
+            if (loadSeqRef.current === seq) setResponseText("(no captured response)");
+          });
+      }
     },
-    [s.account, s.season]
+    [s.account, s.season, s.episodes]
   );
-
-  function toggleRequest() {
-    if (showRequest) {
-      setShowRequest(false);
-      return;
-    }
-    api
-      .requestJson(s.account, s.season, selected)
-      .then((text) => {
-        setRequestText(text);
-        setShowRequest(true);
-      })
-      .catch((err: Error) => {
-        setRequestText(`(no captured request: ${err.message})`);
-        setShowRequest(true);
-      });
-  }
-
-  /** Pretty-print captured wire-request JSON; fall back to raw text. */
-  function formatRequest(): string {
-    try {
-      return JSON.stringify(JSON.parse(requestText), null, 2);
-    } catch {
-      return requestText;
-    }
-  }
 
   async function regenerate(kind: "prompts" | "caption") {
     setBusy(kind);
@@ -2088,6 +2166,13 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
     const ep = s.episodes.find((item) => item.id === episode);
     const v = (ep?.video ?? {}) as Record<string, unknown>;
     return Boolean(v.wire_request);
+  }
+
+  /** A wire response was captured when the manifest entry carries one. */
+  function hasResponse(episode: string): boolean {
+    const ep = s.episodes.find((item) => item.id === episode);
+    const v = (ep?.video ?? {}) as Record<string, unknown>;
+    return Boolean(v.wire_response);
   }
 
   /** Playable video file name for an episode, or "" when it has no video yet. */
@@ -2152,18 +2237,41 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
     };
   }, [playing, s.account, s.season]);
 
+  // technical details (resolution/codec/duration/bitrate) of the selected video
+  const [videoDetail, setVideoDetail] = useState<VideoInfo | null>(null);
+  const [videoDetailError, setVideoDetailError] = useState("");
+
   const selEp = s.episodes.find((ep) => ep.id === selected);
   const selV = ((selEp?.video ?? {}) as Record<string, unknown>);
   const selFile = selected && !selEp ? s.videos.find((v) => v.name === selected) : undefined;
+  const detailName = videoFile(selected) || selFile?.name || "";
+
+  useEffect(() => {
+    setVideoDetail(null);
+    setVideoDetailError("");
+    if (!detailName) return undefined;
+    let cancelled = false;
+    api
+      .getVideoInfo(s.account, s.season, detailName)
+      .then((info) => {
+        if (!cancelled) setVideoDetail(info);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setVideoDetailError(err.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detailName, s.account, s.season]);
 
   // stamp() is module-scope (shared with AudioTab)
 
   return (
-    <Card title="videos">
-      {s.episodes.length === 0 && s.videos.length === 0 ? (
-        <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
-      ) : (
-        <>
+    <>
+      <Card title="videos">
+        {s.episodes.length === 0 && s.videos.length === 0 ? (
+          <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
+        ) : (
           <table class="video-table">
             <thead>
               <tr>
@@ -2248,120 +2356,168 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
                 ))}
             </tbody>
           </table>
-          {selEp || selFile ? (
-            <>
-              {selEp ? (
-                <div style={{ marginTop: "14px" }}>
-                  <h3>details</h3>
-                  <table>
-                    <tbody>
+        )}
+      </Card>
+          {selEp ? (
+            <Card title="provider details">
+              <table>
+                <tbody>
+                  <tr>
+                    <td>state</td>
+                    <td>
+                      <Badge state={episodeState(selEp)} />
+                    </td>
+                  </tr>
+                  {typeof selV.provider === "string" && selV.provider ? (
+                    <tr>
+                      <td>provider</td>
+                      <td>
+                        {selV.provider} / {typeof selV.model === "string" ? selV.model : ""}
+                      </td>
+                    </tr>
+                  ) : null}
+                  {selV.request_id ? (
+                    <tr>
+                      <td>request</td>
+                      <td class="mono">{String(selV.request_id)}</td>
+                    </tr>
+                  ) : null}
+                  {typeof selV.credits === "number" ? (
+                    <tr>
+                      <td>credits</td>
+                      <td>{String(selV.credits)}</td>
+                    </tr>
+                  ) : null}
+                  {typeof selV.started_at === "string" && selV.started_at ? (
+                    <tr>
+                      <td>started</td>
+                      <td class="mono">{selV.started_at}</td>
+                    </tr>
+                  ) : null}
+                  {typeof selV.finished_at === "string" && selV.finished_at ? (
+                    <tr>
+                      <td>finished</td>
+                      <td class="mono">{selV.finished_at}</td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </Card>
+          ) : null}
+          {detailName ? (
+            <Card title="video details">
+              {videoDetailError ? (
+                <ErrorText error={videoDetailError} />
+              ) : videoDetail ? (
+                <table>
+                  <tbody>
+                    <tr>
+                      <td>file</td>
+                      <td class="mono">{detailName}</td>
+                    </tr>
+                    {videoDetail.format_name ? (
                       <tr>
-                        <td>state</td>
-                        <td>
-                          <Badge state={episodeState(selEp)} />
+                        <td>container</td>
+                        <td class="mono">{videoDetail.format_name}</td>
+                      </tr>
+                    ) : null}
+                    {videoDetail.duration ? (
+                      <tr>
+                        <td>duration</td>
+                        <td class="mono">{stamp(Number(videoDetail.duration))}</td>
+                      </tr>
+                    ) : null}
+                    {videoDetail.video_width && videoDetail.video_height ? (
+                      <tr>
+                        <td>resolution</td>
+                        <td class="mono">
+                          {videoDetail.video_width}×{videoDetail.video_height}
+                          {videoDetail.video_fps
+                            ? ` @ ${videoDetail.video_fps.toFixed(2)} fps`
+                            : ""}
                         </td>
                       </tr>
-                      {typeof selV.provider === "string" && selV.provider ? (
-                        <tr>
-                          <td>provider</td>
-                          <td>
-                            {selV.provider} / {typeof selV.model === "string" ? selV.model : ""}
-                          </td>
-                        </tr>
-                      ) : null}
-                      {selV.request_id ? (
-                        <tr>
-                          <td>request</td>
-                          <td class="mono">{String(selV.request_id)}</td>
-                        </tr>
-                      ) : null}
-                      {typeof selV.credits === "number" ? (
-                        <tr>
-                          <td>credits</td>
-                          <td>{String(selV.credits)}</td>
-                        </tr>
-                      ) : null}
-                      {typeof selV.started_at === "string" && selV.started_at ? (
-                        <tr>
-                          <td>started</td>
-                          <td class="mono">{selV.started_at}</td>
-                        </tr>
-                      ) : null}
-                      {typeof selV.finished_at === "string" && selV.finished_at ? (
-                        <tr>
-                          <td>finished</td>
-                          <td class="mono">{selV.finished_at}</td>
-                        </tr>
-                      ) : null}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
-              {selFile ? (
-                <div class="field" style={{ marginTop: "14px" }}>
-                  <h3>{selFile.name}</h3>
-                  <p class="muted">
-                    {Math.round(selFile.size / 1024 / 1024)} MB · <Badge state={selFile.state} />
-                  </p>
-                  {videoError ? (
-                    <ErrorText error={videoError} />
-                  ) : videoSrc ? (
-                    <video key={videoSrc} controls src={videoSrc} />
-                  ) : (
-                    <p class="muted">loading video…</p>
-                  )}
-                </div>
-              ) : null}
-              {videoFile(selected) ? (
-                <div class="field" style={{ marginTop: "14px" }}>
-                  <h3>video</h3>
-                  <div class="row">
-                    {playing === videoFile(selected) ? (
+                    ) : null}
+                    {videoDetail.video_codec_name ? (
+                      <tr>
+                        <td>video codec</td>
+                        <td class="mono">{videoDetail.video_codec_name}</td>
+                      </tr>
+                    ) : null}
+                    {videoDetail.audio_codec_name ? (
+                      <tr>
+                        <td>audio codec</td>
+                        <td class="mono">
+                          {videoDetail.audio_codec_name}
+                          {videoDetail.audio_sample_rate
+                            ? ` @ ${videoDetail.audio_sample_rate} Hz`
+                            : ""}
+                          {videoDetail.audio_channels
+                            ? ` · ${videoDetail.audio_channels} ch`
+                            : ""}
+                        </td>
+                      </tr>
+                    ) : null}
+                    <tr>
+                      <td>bitrate</td>
+                      <td class="mono">
+                        {formatBitrate(videoDetail.bit_rate)}
+                        {videoDetail.size ? ` · ${Math.round(Number(videoDetail.size) / 1024 / 1024)} MB` : ""}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              ) : (
+                <p class="muted">probing video…</p>
+              )}
+            </Card>
+          ) : null}
+          {selEp || selFile ? (
+            <Card title="video">
+              {detailName ? (
+                <>
+                  {selFile ? (
+                    <p class="muted">
+                      {selFile.name} · {Math.round(selFile.size / 1024 / 1024)} MB ·{" "}
+                      <Badge state={selFile.state} />
+                    </p>
+                  ) : null}
+                  <div class="video-controls-row">
+                    <div class="row" style={{ marginLeft: "auto" }}>
+                      {fitButtons}
                       <button class="subtle small" onClick={() => setPlaying("")}>
                         hide video
                       </button>
-                    ) : (
-                      <button onClick={() => setPlaying(videoFile(selected))}>
-                        play {videoFile(selected)}
-                      </button>
-                    )}
-                  </div>
-                  {playing === videoFile(selected) ? (
-                    <div style={{ marginTop: "10px" }}>
-                      {videoError ? (
-                        <ErrorText error={videoError} />
-                      ) : videoSrc ? (
-                        <video key={videoSrc} controls src={videoSrc} />
-                      ) : (
-                        <p class="muted">loading video…</p>
-                      )}
                     </div>
-                  ) : null}
-                </div>
-              ) : null}
-              {selEp ? (
-                <>
-                  <div class="row" style={{ margin: "12px 0" }}>
-                    <button disabled={Boolean(busy)} onClick={() => regenerate("prompts")}>
-                      {busy === "prompts" ? "regenerating…" : "regenerate prompt"}
-                    </button>
-                <button disabled={Boolean(busy)} onClick={() => regenerate("caption")}>
-                  {busy === "caption" ? "regenerating…" : "regenerate caption"}
-                </button>
-                {hasRequest(selected) ? (
-                  <button onClick={toggleRequest}>
-                    {showRequest ? "hide provider request" : "provider request sent"}
-                  </button>
-                ) : null}
-              </div>
-              {showRequest ? (
-                <>
-                  <h3>provider request (exact payload sent)</h3>
-                  <div class="textpanel mono">{formatRequest()}</div>
+                  </div>
+                  {videoError ? (
+                    <ErrorText error={videoError} />
+                  ) : videoSrc ? (
+                    <div class="video-native">
+                      <video key={videoSrc} class={`video-fit-${fitMode}`} controls src={videoSrc} />
+                    </div>
+                  ) : (
+                    <p class="muted">loading video…</p>
+                  )}
                 </>
-              ) : null}
-              <div class="row" style={{ marginTop: "14px" }}>
-                <h3 style={{ margin: 0 }}>prompt</h3>
+              ) : (
+                <div class="video-controls-row">
+                  <div class="row" style={{ marginLeft: "auto" }}>
+                    {fitButtons}
+                    <button onClick={() => setPlaying(videoFile(selected))}>
+                      play {videoFile(selected)}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </Card>
+          ) : null}
+          {selEp ? (
+            <Card title="prompt">
+              <div class="row" style={{ margin: "0 0 10px" }}>
+                <button disabled={Boolean(busy)} onClick={() => regenerate("prompts")}>
+                  {busy === "prompts" ? "regenerating…" : "regenerate prompt"}
+                </button>
                 {editing === "prompt" ? (
                   <>
                     {draft !== promptText ? <span class="muted">• unsaved changes</span> : null}
@@ -2387,8 +2543,14 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
               ) : (
                 <div class="textpanel mono">{promptText}</div>
               )}
-              <div class="row" style={{ marginTop: "14px" }}>
-                <h3 style={{ margin: 0 }}>caption</h3>
+            </Card>
+          ) : null}
+          {selEp ? (
+            <Card title="caption">
+              <div class="row" style={{ margin: "0 0 10px" }}>
+                <button disabled={Boolean(busy)} onClick={() => regenerate("caption")}>
+                  {busy === "caption" ? "regenerating…" : "regenerate caption"}
+                </button>
                 {editing === "caption" ? (
                   <>
                     {draft !== captionText ? <span class="muted">• unsaved changes</span> : null}
@@ -2414,14 +2576,28 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
               ) : (
                 <div class="textpanel mono">{captionText}</div>
               )}
-                </>
-              ) : null}
-            </>
+            </Card>
           ) : null}
-          <ErrorText error={error} />
-        </>
-      )}
-    </Card>
+          {selEp && hasRequest(selected) ? (
+            <Card title="provider request">
+              {requestText ? (
+                <JsonPanel text={requestText} />
+              ) : (
+                <p class="muted">loading request…</p>
+              )}
+            </Card>
+          ) : null}
+          {selEp && hasResponse(selected) ? (
+            <Card title="provider response">
+              {responseText ? (
+                <JsonPanel text={responseText} />
+              ) : (
+                <p class="muted">loading response…</p>
+              )}
+            </Card>
+          ) : null}
+      <ErrorText error={error} />
+    </>
   );
 }
 

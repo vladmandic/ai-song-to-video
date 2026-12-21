@@ -289,6 +289,60 @@ def probe_info(path: Path) -> dict[str, Any]:
     return info
 
 
+def probe_video_info(path: Path) -> dict[str, Any]:
+    """Basic technical facts about a video file via ffprobe.
+
+    Format-level facts (container, duration, size, bitrate) plus the first
+    video and audio streams. Keys are omitted when the file does not carry
+    them; raises FfmpegError when unreadable.
+    """
+    out = run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=index,codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
+            "-show_entries",
+            "format=format_name,duration,size,bit_rate",
+            "-of",
+            "json",
+            str(path),
+        ],
+        summary=f'probe info video="{path.name}"',
+    )
+    try:
+        data = json.loads(out)
+        fmt = data["format"]
+        streams = data.get("streams", [])
+    except (KeyError, ValueError) as exc:
+        msg = f"could not read video info for {path}: {exc}"
+        raise FfmpegError(msg) from exc
+    video = next((s for s in streams if s.get("codec_type") == "video"), {})
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), {})
+    info: dict[str, Any] = {
+        key: fmt[key]
+        for key in ("format_name", "duration", "size", "bit_rate")
+        if fmt.get(key) is not None
+    }
+    for key in ("codec_name", "width", "height", "r_frame_rate"):
+        if video.get(key) is not None:
+            info[f"video_{key}"] = video[key]
+    # r_frame_rate like "24000/1001" -> usable float fps
+    rate = str(video.get("r_frame_rate", ""))
+    numerator, _, denominator = rate.partition("/")
+    try:
+        fps = float(numerator) / float(denominator or 1)
+        if fps > 0:
+            info["video_fps"] = round(fps, 3)
+    except ValueError:
+        pass
+    for key in ("codec_name", "sample_rate", "channels"):
+        if audio.get(key) is not None:
+            info[f"audio_{key}"] = audio[key]
+    return info
+
+
 def extract_artwork(path: Path, dst: Path) -> bool:
     """Copy the first embedded cover image to dst; True when one exists.
 

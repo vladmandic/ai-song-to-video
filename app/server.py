@@ -35,6 +35,7 @@ from app import api_models as models
 from app import config, timing
 from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
+from app import video as video_tools
 from app.config import ConfigError, season_dirs
 from app.logger import log
 
@@ -726,8 +727,13 @@ def create_app(project_root: Path) -> FastAPI:
         dirs = _season_dirs(request, account, season)
         episodes_path = dirs["analysis"] / "episodes.json"
         episodes: list[models.EpisodeStatus] = []
-        manifest_entries: dict[str, Any] = {}
+        from app import video as video_module
+
+        # episodes generated before wire capture never wrote response sidecars;
+        # rebuild them from the manifest so the UI can show requests/responses
+        video_module.backfill_wire_responses(dirs, season)
         manifest_file = dirs["video"] / "manifest.json"
+        manifest_entries: dict[str, Any] = {}
         if manifest_file.is_file():
             data = _optional_json(manifest_file)
             manifest_entries = {
@@ -966,6 +972,20 @@ def create_app(project_root: Path) -> FastAPI:
             raise HTTPException(status_code=404, detail="wire request not captured yet")
         return FileResponse(path, media_type="application/json")
 
+    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/responses/{{episode}}")
+    async def get_response(
+        account: str, season: str, episode: str, request: Request
+    ) -> FileResponse:
+        """Captured provider response (request id, status, raw payload) for an episode."""
+        dirs = _season_dirs(request, account, season)
+        path = _safe_child(dirs["video"], f"{season}-{episode}.response.json")
+        if not path.is_file():
+            # entries recorded before wire capture: reconstruct from the manifest
+            await asyncio.to_thread(video_tools.backfill_wire_responses, dirs, season)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="wire response not captured yet")
+        return FileResponse(path, media_type="application/json")
+
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/captions/{{episode}}")
     async def get_caption(
         account: str, season: str, episode: str, request: Request
@@ -991,6 +1011,17 @@ def create_app(project_root: Path) -> FastAPI:
         if not path.is_file():
             raise HTTPException(status_code=404, detail="video not found")
         return FileResponse(path, media_type="video/mp4")
+
+    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/videos/{{name}}/info")
+    async def get_video_info(
+        account: str, season: str, name: str, request: Request
+    ) -> dict[str, Any]:
+        """Technical facts about a video file: resolution, codecs, duration, bitrate."""
+        dirs = _season_dirs(request, account, season)
+        path = _safe_child(dirs["video"], name)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="video not found")
+        return await asyncio.to_thread(ffmpeg_tools.probe_video_info, path)
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/image/{{kind}}/{{name}}")
     async def get_image(
@@ -1111,6 +1142,34 @@ def build_web(dist: Path) -> bool:
     return True
 
 
+def _install_access_log() -> None:
+    """Route uvicorn/Starlette server logs through the app's rich log so the
+    console shows one format. Uvicorn's own logs come from dedicated child
+    loggers (uvicorn.error / uvicorn.access); logging.basicConfig set the root
+    handler to NullHandler, but uvicorn.run applies its own default LOGGING_CONFIG
+    on top, so repoint these loggers at the socials logger afterwards."""
+
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logger = logging.getLogger(name)
+        logger.handlers.clear()
+        logger.propagate = True  # records reach socials' handlers via the root logger
+
+    # root starts as ERROR + NullHandler (logger.init sets basicConfig) — give it
+    # the socials handlers so propagated uvicorn records render in app format
+    # and land in the log file / ring buffer like everything else
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.setLevel(logging.DEBUG)
+    for handler in list(log.handlers):
+        root.addHandler(handler)
+
+    # httpx/httpcore2 log every wire event at DEBUG (connect_tcp.started,
+    # headers, bodies...); their summary lines are enough. httpcore2 splits
+    # into per-module loggers (httpcore2.connection, etc.).
+    for noisy in ("httpx", "httpcore", "httpcore2", "openai", "asyncio"):
+        logging.getLogger(noisy).setLevel(logging.INFO)
+
+
 def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
@@ -1129,7 +1188,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_build:
         build_web(Path(__file__).resolve().parent.parent / "web" / "dist")
     app = create_app(Path(args.project_root))
-    uvicorn.run(app, host=args.host, port=args.port, reload=args.reload)
+    _install_access_log()
+    # log_config=None makes uvicorn skip its default LOGGING_CONFIG, which
+    # would otherwise re-add its own plain-format handlers on top of ours
+    uvicorn.run(app, host=args.host, port=args.port, reload=args.reload, log_config=None)
     return 0
 
 

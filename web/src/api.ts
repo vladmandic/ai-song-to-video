@@ -43,6 +43,22 @@ export interface SongInfo {
   tags?: Record<string, string>;
 }
 
+/** Technical facts about a rendered video (matches ffmpeg.probe_video_info). */
+export interface VideoInfo {
+  format_name?: string;
+  duration?: string;
+  size?: string;
+  bit_rate?: string;
+  video_codec_name?: string;
+  video_width?: number;
+  video_height?: number;
+  video_r_frame_rate?: string;
+  video_fps?: number;
+  audio_codec_name?: string;
+  audio_sample_rate?: string;
+  audio_channels?: number;
+}
+
 export type UploadField = "audio" | "image" | "style_image";
 
 export interface MessageResponse {
@@ -236,8 +252,16 @@ export const api = {
   requestJson: (account: string, season: string, episode: string): Promise<string> =>
     fetchText(`/projects/${account}/seasons/${season}/requests/${episode}`),
 
+  /** Captured provider response (request id, status, raw payload). */
+  responseJson: (account: string, season: string, episode: string): Promise<string> =>
+    fetchText(`/projects/${account}/seasons/${season}/responses/${episode}`),
+
   videoUrl: (account: string, season: string, name: string): string =>
     `${API_PREFIX}/projects/${account}/seasons/${season}/videos/${encodeURIComponent(name)}`,
+
+  /** Technical facts about a rendered video (resolution/codecs/duration/...). */
+  getVideoInfo: (account: string, season: string, name: string): Promise<VideoInfo> =>
+    request(`/projects/${account}/seasons/${season}/videos/${encodeURIComponent(name)}/info`),
 
   /** Technical facts about the song file (codec/bitrate/channels/...). */
   getSongInfo: (account: string, season: string): Promise<SongInfo> =>

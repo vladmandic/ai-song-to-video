@@ -11,6 +11,15 @@ const proxy = {
 
 export default defineConfig({
   plugins: [preact()],
+  resolve: {
+    alias: {
+      // react-json-view-lite ships against React; preact/compat is a drop-in
+      react: "preact/compat",
+      "react-dom": "preact/compat",
+      "react-dom/test-utils": "preact/test-utils",
+      "react/jsx-runtime": "preact/jsx-runtime",
+    },
+  },
   server: { proxy },
   preview: { proxy },
 });

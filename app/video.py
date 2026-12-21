@@ -12,6 +12,7 @@ only e01 at 480p. Run: `python -m app.video` or `socials video`.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import threading
@@ -60,6 +61,7 @@ class EpisodeEntry:
     compress_error: str = ""
     preview: bool = False
     wire_request: str = ""  # JSON file with the provider request (base64 stubbed)
+    wire_response: str = ""  # JSON file with the provider response (base64 stubbed)
 
 
 @dataclass
@@ -207,6 +209,7 @@ def _upload_img_id(char_image: Path) -> int:
 def capture_wire_request(
     dirs: dict[str, Path],
     episode: str,
+    season: str,
     cfg: Any,
     prompt_body: str,
     char_image: Path,
@@ -218,7 +221,7 @@ def capture_wire_request(
     Base64 payloads (character data URIs) are replaced with a byte-count note
     so the file stays readable. Returns the file name for the manifest entry.
     """
-    name = f"s{cfg.season[1:]}-{episode}.request.json"
+    name = f"{season}-{episode}.request.json"
     references: list[dict[str, Any]] = []
     for ref in build_references(char_image, REF_STRATEGY):
         entry: dict[str, Any] = {"type": ref["type"], "ref_name": ref["ref_name"]}
@@ -238,6 +241,101 @@ def capture_wire_request(
     path = dirs["video"] / name
     config.save_json(path, payload)
     return name
+
+
+def _stub_data_uris(value: Any) -> Any:
+    """Replace data: URIs with a byte-count note so JSON stays readable."""
+    if isinstance(value, str):
+        if not value.startswith("data:"):
+            return value
+        head, _, data = value.partition(",")
+        try:
+            decoded = len(base64.b64decode(data))
+        except (ValueError, TypeError):
+            return value
+        return f"{head},<{decoded} bytes - b64 omitted>"
+    if isinstance(value, list):
+        return [_stub_data_uris(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _stub_data_uris(item) for key, item in value.items()}
+    return value
+
+
+def capture_wire_response(
+    dirs: dict[str, Path],
+    episode: str,
+    season: str,
+    response: Any,
+) -> str:
+    """Write the provider response (request id, status, raw payload) as JSON.
+
+    Base64 payloads inside the payload are stubbed like in the request file.
+    Returns the file name for the manifest entry.
+    """
+    name = f"{season}-{episode}.response.json"
+    payload = _stub_data_uris(
+        {
+            "request_id": response.request_id,
+            "status": response.status,
+            "error": response.error,
+            "fail_code": response.fail_code,
+            "media_url": _stub_data_uris(response.media_url),
+            "result": _stub_data_uris(response.result),
+            "raw_response": _stub_data_uris(response.raw_response),
+        }
+    )
+    path = dirs["video"] / name
+    config.save_json(path, payload)
+    return name
+
+
+def backfill_wire_responses(dirs: dict[str, Path], season: str) -> Manifest:
+    """Rebuild response sidecars for episodes recorded before wire_response existed.
+
+    The manifest keeps request_id / status / url / credits / error for every
+    finished entry, so the response the UI shows can be reconstructed from it
+    without regenerating the video. Entries that already have a response file
+    are left untouched. Returns the (updated) manifest.
+    """
+    try:
+        manifest = load_manifest(dirs)
+    except ConfigError:
+        return Manifest()  # corrupt manifest: status endpoint degrades on its own
+    changed = False
+    for episode, entry in sorted(manifest.entries.items()):
+        if entry.status not in ("completed", "failed"):
+            continue
+        name = f"{season}-{episode}.response.json"
+        path = dirs["video"] / name
+        if path.is_file():
+            entry.wire_response = name
+            changed = True
+            continue
+        if entry.request_id is None:
+            # never went through the provider API (hand-sorted import): nothing
+            # to reconstruct, and the manifest keeps wire_response empty so the
+            # UI does not offer a viewer for it
+            continue
+        payload = {
+            "request_id": entry.request_id,
+            "status": entry.status,
+            "error": entry.error,
+            "fail_code": None,
+            "media_url": [entry.url] if entry.url else [],
+            "credits": entry.credits,
+            "provider": entry.provider,
+            "model": entry.model,
+            "captured_at": entry.finished_at,
+            "raw_response": None,
+            "note": "reconstructed from manifest.json - recorded before wire capture",
+        }
+        config.save_json(path, payload)
+        entry.wire_response = name
+        changed = True
+        log.info("%s: backfilled wire response %s", episode, name)
+    if changed:
+        save_manifest(dirs, manifest)
+    return manifest
 
 
 def request_kwargs(cfg: Any, duration: int, quality: str) -> dict[str, Any]:
@@ -472,7 +570,7 @@ def run_episode(
     if force or stale:
         entry.status = "pending"
         entry.wire_request = capture_wire_request(
-            dirs, episode, cfg, body, char_image, duration, quality
+            dirs, episode, cfg.season, cfg, body, char_image, duration, quality
         )
         try:
             response = submit_episode(adapter, cfg, body, char_image, duration, quality)
@@ -488,6 +586,7 @@ def run_episode(
         credits = _extract_credits(response)
         if credits is not None:
             entry.credits = credits
+        entry.wire_response = capture_wire_response(dirs, episode, cfg.season, response)
         if response.status != "completed" or not response.bytes:
             entry.status = "failed"
             entry.error = (

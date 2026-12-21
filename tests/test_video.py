@@ -241,6 +241,7 @@ class TestCaptureWireRequest:
         name = video_module.capture_wire_request(
             dirs,
             "e01",
+            "s01",
             cfg,
             "PROMPT BODY",
             image,
@@ -257,3 +258,50 @@ class TestCaptureWireRequest:
         assert "64 bytes" in ref["image_url"]
         assert "base64," in ref["image_url"]
         assert payload["generate_audio"] is False
+
+
+class TestBackfillWireResponses:
+    def test_reconstructs_from_manifest(self, tmp_path):
+        dirs = {"video": tmp_path}
+        manifest = Manifest()
+        entry = manifest.entry("e01")
+        entry.status = "completed"
+        entry.request_id = "441841398045468"
+        entry.provider = "pixverse"
+        entry.model = "v7"
+        entry.url = "https://media.example.com/v.mp4"
+        entry.credits = 480.0
+        entry.file = "s01-e01.mp4"
+        entry.finished_at = "2026-12-21T16:03:52"
+        manifest.entry("e02").status = "pending"
+        save_manifest(dirs, manifest)
+
+        updated = video_module.backfill_wire_responses(dirs, "s01")
+
+        path = tmp_path / "s01-e01.response.json"
+        assert updated.entries["e01"].wire_response == "s01-e01.response.json"
+        payload = json.loads(path.read_text())
+        assert payload["request_id"] == "441841398045468"
+        assert payload["status"] == "completed"
+        assert payload["media_url"] == ["https://media.example.com/v.mp4"]
+        assert payload["credits"] == 480.0
+        assert payload["raw_response"] is None
+        assert "reconstructed" in payload["note"]
+        # pending entries are not backfilled
+        assert updated.entries["e02"].wire_response == ""
+        assert not (tmp_path / "s01-e02.response.json").exists()
+
+    def test_existing_file_not_overwritten(self, tmp_path):
+        dirs = {"video": tmp_path}
+        manifest = Manifest()
+        entry = manifest.entry("e01")
+        entry.status = "completed"
+        entry.request_id = "1"
+        entry.url = "https://media.example.com/v.mp4"
+        (tmp_path / "s01-e01.response.json").write_text('{"real": true}')
+        save_manifest(dirs, manifest)
+
+        updated = video_module.backfill_wire_responses(dirs, "s01")
+
+        assert json.loads((tmp_path / "s01-e01.response.json").read_text()) == {"real": True}
+        assert updated.entries["e01"].wire_response == "s01-e01.response.json"

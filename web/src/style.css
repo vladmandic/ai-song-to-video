@@ -937,9 +937,68 @@ tbody tr:nth-child(odd) {
   overflow: auto;
   border-radius: var(--radius-sm);
   padding: 14px;
+  line-height: 1.5em;
   box-shadow:
     inset 3px 3px 6px var(--shadow-dark),
     inset -2px -2px 5px var(--shadow-light);
+}
+
+/* captured provider JSON: colored/collapsible viewer inside an inset panel */
+.json-panel {
+  max-height: 420px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  padding: 14px;
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 1;
+  box-shadow:
+    inset 3px 3px 6px var(--shadow-dark),
+    inset -2px -2px 5px var(--shadow-light);
+}
+
+/* readability: roomier lines and gaps between entries (the package pins
+   line-height 1.2 and zero list margins on its tree) */
+.json-panel ._GzYRV {
+  line-height: 1.55;
+}
+.json-panel ._1BXBN > ._2bkNM {
+  padding-block: 2px;
+}
+
+/* the package hardcodes a light #eee backdrop on its tree wrapper
+   (._2IvMF) with no dark support — make it transparent so the themed inset
+   panel shows through in both themes */
+.json-panel ._2IvMF {
+  background: transparent;
+}
+
+/* dark theme: re-tint react-json-view-lite tokens (class names are the
+   package's hashed style ids, pinned via the lockfile) so they stay readable
+   on the dark palette */
+html.dark .json-panel ._1MGIk {
+  color: var(--text); /* keys */
+}
+html.dark .json-panel ._3eOF8 {
+  color: var(--text); /* punctuation */
+}
+html.dark .json-panel ._oLqym,
+html.dark .json-panel ._2AXVT {
+  color: var(--text-dim); /* collapse / expand arrows */
+}
+html.dark .json-panel ._vGjyY {
+  color: #8fd0a0; /* strings */
+}
+html.dark .json-panel ._1bQdo {
+  color: #82aaff; /* numbers */
+}
+html.dark .json-panel ._3zQKs {
+  color: #d9a05b; /* booleans */
+}
+html.dark .json-panel ._2T6PJ,
+html.dark .json-panel ._1Gho6 {
+  color: #e08585; /* null / undefined */
 }
 
 .error {
@@ -954,12 +1013,83 @@ tbody tr:nth-child(odd) {
   font-size: 13px;
 }
 
+/* videos play at their native resolution: no upscaling, max card width as a
+   fallback for oversized frames, centered when smaller than the card */
 video {
-  width: 100%;
+  width: auto;
+  max-width: 100%;
+}
+
+/* the wrapper scrolls when a fit mode makes the video wider than the card;
+   auto margins center the frame without clipping overflow (flex centering
+   would cut off the left edge) */
+.video-native {
+  overflow-x: auto;
+}
+
+.video-native video {
+  display: block;
+  margin-inline: auto;
   border-radius: var(--radius-sm);
   box-shadow:
     4px 4px 10px var(--shadow-dark),
     -3px -3px 8px var(--shadow-light);
+}
+
+/* fit modes selected via the icon buttons next to the video heading */
+.video-fit-full {
+  width: 100%;
+}
+
+/* the page column is capped at 1080px; "viewport" must fit BOTH window
+   dimensions: scale up/down to fill the real viewport (never the card
+   column) while the aspect ratio is preserved — replaced-element sizing
+   clamps whichever dimension would overflow */
+.video-fit-viewport {
+  width: auto;
+  height: calc(100vh - 140px);
+  max-width: calc(100vw - 70px);
+  max-height: none;
+}
+
+/* half-viewport: same replaced-element scaling as "viewport" but the video
+   is capped at half the window height (width follows the aspect ratio) */
+.video-fit-half {
+  width: auto;
+  height: calc(50vh - 70px);
+  max-width: calc(100vw - 70px);
+  max-height: none;
+}
+
+.video-fit-actual {
+  width: auto;
+  max-width: none;
+}
+
+/* fit-option icon buttons beside the video heading */
+.video-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.fit-buttons {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.fit-button {
+  padding: 3px 8px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.fit-button.active {
+  color: var(--accent);
+  box-shadow:
+    inset 2px 2px 5px var(--shadow-dark),
+    inset -2px -2px 4px var(--shadow-light);
 }
 
 /* embedded song cover art (audio tab): flush card whose artwork bleeds to
@@ -1381,6 +1511,68 @@ video {
   .step-name {
     font-size: 10px;
   }
+}
+
+/* ------------------------------------------------------------- scrollbars */
+/* neumorphic thin scrollbar: soft track, translucent thumb that darkens on
+   hover — matches the inset panels (textpanel, json-panel, video-native) */
+
+* {
+  scrollbar-width: thin; /* Firefox */
+  scrollbar-color: var(--shadow-dark) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--shadow-dark);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-dim);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* scrollbars inside sunken panels keep their own palette so the inset shadow
+   stays visible and the thumb reads on both themes */
+.textpanel::-webkit-scrollbar-thumb,
+.json-panel::-webkit-scrollbar-thumb,
+.video-native::-webkit-scrollbar-thumb {
+  background: var(--shadow-dark);
+  background-clip: padding-box;
+}
+
+.textpanel:hover::-webkit-scrollbar-thumb,
+.json-panel:hover::-webkit-scrollbar-thumb,
+.video-native:hover::-webkit-scrollbar-thumb {
+  background: var(--text-dim);
+  background-clip: padding-box;
+}
+
+.textpanel,
+.json-panel,
+.video-native {
+  scrollbar-color: var(--shadow-dark) transparent; /* Firefox */
+}
+
+.textpanel:hover,
+.json-panel:hover,
+.video-native:hover {
+  scrollbar-color: var(--text-dim) transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {
