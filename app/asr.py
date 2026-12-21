@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, cast
 from app import config, timing
 
 if TYPE_CHECKING:
-    import torch  # ty: ignore[import-not-found] # pyrefly: ignore[missing-import]
+    import torch  # pyrefly: ignore[missing-import]
 from app import ffmpeg as ffmpeg_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
@@ -33,7 +33,7 @@ def detect_device(requested: str = "") -> str:
     """Resolve torch device: explicit --device wins, else cuda if available."""
     if requested:
         return requested
-    import torch  # ty: ignore[import-not-found] # pyrefly: ignore[missing-import]
+    import torch  # pyrefly: ignore[missing-import]
 
     if torch.cuda.is_available():
         return "cuda"
@@ -75,7 +75,7 @@ def separate_stems(
     run only separates when something is missing. Returns {stem: path} with a
     guaranteed 'vocals' entry (transcription depends on it).
     """
-    import torch  # ty: ignore[import-not-found] # pyrefly: ignore[missing-import]
+    import torch  # pyrefly: ignore[missing-import]
     from src.split import Demucs
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -237,7 +237,7 @@ def ensure_stem_waveforms(out_dir: Path, stem_name: str, stems: dict[str, Path])
 
 def transcribe(vocals: Path, output: Path, genre: str, device: str) -> dict[str, Any]:
     """qwen3-asr transcription; genre hint comes from insights.json or --genre."""
-    import torch  # ty: ignore[import-not-found] # pyrefly: ignore[missing-import]
+    import torch  # pyrefly: ignore[missing-import]
     from src.lyrics import LyricsExtract
 
     log.info(
@@ -254,7 +254,7 @@ def transcribe(vocals: Path, output: Path, genre: str, device: str) -> dict[str,
 
 def align(vocals: Path, lyrics: Path, output: Path, device: str) -> Path:
     """Optional LyricsAlign pass producing word-level timestamps."""
-    import torch  # ty: ignore[import-not-found] # pyrefly: ignore[missing-import]
+    import torch  # pyrefly: ignore[missing-import]
     from src.align import LyricsAlign
 
     aligner = LyricsAlign(device=torch.device(device), dtype=torch.float32)

@@ -847,7 +847,7 @@ def av1_encoder() -> str:
     Probed once per process; raises FfmpegError when neither exists.
     """
     global _AV1_ENCODER
-    if _AV1_ENCODER:
+    if _AV1_ENCODER is not None:
         return _AV1_ENCODER
     ensure_available()
     encoders = run(["ffmpeg", "-hide_banner", "-nostdin", "-encoders"], summary="list encoders")
@@ -892,7 +892,7 @@ def mux_audio(video: Path, audio: Path, out: Path) -> Path:
     return out
 
 
-_AV1_ENCODER = ""
+_AV1_ENCODER: str | None = None
 
 
 def compress_args(src: Path, out: Path, encoder: str) -> list[str]:

@@ -314,7 +314,7 @@ def create_app(project_root: Path) -> FastAPI:
             llm_ok = await asyncio.to_thread(llm_tools.ping, project.llm)
         except (ConfigError, OSError):
             pass
-        return models.HealthResponse(llm_reachable=bool(llm_ok))
+        return models.HealthResponse(llm_reachable=llm_ok)
 
     @app.get(f"{API_PREFIX}/projects")
     async def list_projects() -> list[dict[str, Any]]:
