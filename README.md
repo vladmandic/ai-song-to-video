@@ -102,8 +102,11 @@ A CLI, REST API and Web client manage the whole pipeline.
 ```bash
 uv sync                       # create .venv and install all dependencies
 git submodule update --init   # client/, lyrics/ and madmom/ submodules
-# build the madmom Cython extensions once per machine (the vendored
-# prebuilt binaries may not match your platform/Python):
+```
+
+*Optional*: build the madmom Cython extensions once per machine (the vendored prebuilt binaries may not match your platform/Python):
+
+```bash
 cd madmom && uv pip install cython numpy setuptools wheel && ./build_cython.sh && cd ..
 ```
 
