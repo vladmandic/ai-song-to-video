@@ -46,29 +46,21 @@ export function App() {
         : ""
   );
 
+  const llmLabel = llmOk === null ? "checking llm…" : llmOk ? "llm online" : "llm offline";
+
   return (
     <div class="app">
       <header class="topbar">
-        <h1 role="button" tabIndex={0} style={{ cursor: "pointer" }} onClick={openProjects} title="back to projects">
+        <button type="button" class="brand" onClick={openProjects} title="back to projects">
+          <span class="brand-mark" aria-hidden="true" />
           socials
-        </h1>
+        </button>
         {crumbs.value ? (
-          <span class="crumbs" role="button" tabIndex={0} onClick={openProjects} title="back to projects">
+          <button type="button" class="crumbs" onClick={openProjects} title="back to projects">
             {crumbs.value} <span aria-hidden="true">✕</span>
-          </span>
+          </button>
         ) : null}
-        <span style={{ flex: 1 }} />
-        <button type="button" onClick={openSettings} title="project settings">
-          settings
-        </button>
-        <button
-          type="button"
-          onClick={cycleTheme}
-          title="theme: cycle system / light / dark"
-          style={{ padding: "8px 14px" }}
-        >
-          theme: {theme.value}
-        </button>
+        <span class="spacer" />
         {editingToken ? (
           <form
             onSubmit={(e) => {
@@ -76,20 +68,62 @@ export function App() {
               saveToken(new FormData(e.currentTarget as HTMLFormElement).get("token") as string ?? "");
             }}
           >
-            <label style={{ marginRight: "4px" }}>
-              api key{" "}
-              <input name="token" type="password" placeholder="api key" defaultValue={token} autoFocus />
-            </label>
-            <button type="submit">set</button>
+            <input
+              name="token"
+              type="password"
+              placeholder="api key"
+              defaultValue={token}
+              autoFocus
+              style={{ width: "160px" }}
+              aria-label="api key"
+            />
           </form>
         ) : (
-          <button class="subtle" onClick={() => setEditingToken(true)} title="set API key (bearer auth)">
-            {token ? "key set" : "no api key"}
+          <button
+            type="button"
+            class="iconbtn"
+            onClick={() => setEditingToken(true)}
+            title={token ? "api key set (click to change)" : "set API key (bearer auth)"}
+            aria-label={token ? "api key set" : "set api key"}
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3" />
+            </svg>
           </button>
         )}
-        <span class={`badge ${llmOk ? "ok" : llmOk === null ? "dim" : "bad"}`}>
-          {llmOk === null ? "llm…" : llmOk ? "llm online" : "llm offline"}
-        </span>
+        <button
+          type="button"
+          class="iconbtn"
+          onClick={cycleTheme}
+          title={`theme: ${theme.value} (click to cycle system / light / dark)`}
+          aria-label={`theme: ${theme.value}`}
+        >
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+          </svg>
+        </button>
+        <button type="button" class="iconbtn" onClick={openSettings} title="project settings" aria-label="settings">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <line x1="4" y1="21" x2="4" y2="14" />
+            <line x1="4" y1="10" x2="4" y2="3" />
+            <line x1="12" y1="21" x2="12" y2="12" />
+            <line x1="12" y1="8" x2="12" y2="3" />
+            <line x1="20" y1="21" x2="20" y2="16" />
+            <line x1="20" y1="12" x2="20" y2="3" />
+            <line x1="1" y1="14" x2="7" y2="14" />
+            <line x1="9" y1="8" x2="15" y2="8" />
+            <line x1="17" y1="16" x2="23" y2="16" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class={`statuspill ${llmOk ? "ok" : llmOk === null ? "" : "bad"}`}
+          onClick={openSettings}
+          title={`${llmLabel} - open settings`}
+        >
+          <span class="dot" aria-hidden="true" />
+          {llmLabel}
+        </button>
       </header>
       {nav.value.view === "projects" ? <ProjectsView /> : null}
       {nav.value.view === "season" && nav.value.account ? (

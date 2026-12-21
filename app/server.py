@@ -186,13 +186,20 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
     if workflow == "asr":
         from app import asr
 
+        # device comes from the main project settings (config.json / env); a
+        # per-run value can still pin it when explicitly set
+        try:
+            main_device = config.load_project_config(root).asr_device
+        except (ConfigError, OSError, ValueError):
+            main_device = ""
+
         args = argparse.Namespace(
             project_root=str(root),
             account=account,
             season=season,
             genre="",
             align=body.align,
-            device=body.device,
+            device=body.device or main_device,
             compile=False,
             force=body.force,
         )
@@ -314,6 +321,26 @@ def create_app(project_root: Path) -> FastAPI:
     async def list_or_create(body: dict[str, Any]) -> models.MessageResponse:
         del body
         return models.MessageResponse(message="use POST /projects/{account}/init to create seasons")
+
+    @app.get(f"{API_PREFIX}/projects/{{account}}/character")
+    async def get_character(account: str) -> FileResponse:
+        """Account-level character image: newest `char-*` image across seasons.
+
+        Used for account-card thumbnails; 404 when the account has none yet.
+        """
+        base = Path(app.state.project_root) / account
+        if not (base / "config.json").is_file():
+            raise HTTPException(status_code=404, detail=f"account not found: {account}")
+        root = Path(app.state.project_root)
+        for season_dir in sorted(base.glob("s*/"), reverse=True):
+            image_dir = season_dirs(root, account, season_dir.name)["image"]
+            candidates = sorted(
+                image_dir.glob("char-*"), key=lambda p: p.stat().st_mtime, reverse=True
+            )
+            for path in candidates:
+                if path.is_file() and path.suffix.lower() in ARTIFACT_SUFFIXES:
+                    return FileResponse(path)
+        raise HTTPException(status_code=404, detail="no character image for this account")
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons")
     async def list_seasons(account: str) -> list[str]:
@@ -657,7 +684,7 @@ def create_app(project_root: Path) -> FastAPI:
 
     @app.get(f"{API_PREFIX}/settings")
     async def get_settings() -> dict[str, Any]:
-        """Project LLM config as stored on disk (env overrides still win)."""
+        """Project LLM + asr config as stored on disk (env overrides still win)."""
         data = _optional_json(Path(app.state.project_root) / "config.json")
         llm = data.get("llm")
         llm = llm if isinstance(llm, dict) else {}
@@ -665,6 +692,7 @@ def create_app(project_root: Path) -> FastAPI:
             "model": str(llm.get("model", config.DEFAULT_LLM_MODEL)),
             "base_url": str(llm.get("base_url", config.DEFAULT_LLM_BASE_URL)),
             "api_key_env": str(llm.get("api_key_env", config.DEFAULT_LLM_API_KEY)),
+            "asr_device": str(data.get("asr_device", config.DEFAULT_ASR_DEVICE)),
         }
 
     @app.put(f"{API_PREFIX}/settings", response_model=models.MessageResponse)
@@ -679,8 +707,11 @@ def create_app(project_root: Path) -> FastAPI:
             "model": body.model,
             "base_url": body.base_url,
         }
+        data["asr_device"] = body.asr_device
         await asyncio.to_thread(config.save_config, path, data)
-        return models.MessageResponse(message="saved LLM settings (env overrides still win)")
+        return models.MessageResponse(
+            message="saved settings (env overrides still win): llm + asr device"
+        )
 
     @app.get(
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/status",
@@ -731,13 +762,37 @@ def create_app(project_root: Path) -> FastAPI:
             for p in sorted(dirs["prompt"].glob(f"{season}-e*.txt"))
             if not p.name.endswith(".caption.txt")
         ]
-        videos = [
-            {"name": p.name, "size": p.stat().st_size} for p in sorted(dirs["video"].glob("*.mp4"))
-        ]
+        from app import video as video_module
+
+        manifest_by_file = {}
+        for value in manifest_entries.values():
+            name = str(value.get("file", "") or "")
+            if name:
+                manifest_by_file[name] = value
+        videos: list[dict[str, Any]] = []
+        for p in sorted(dirs["video"].glob("*.mp4")):
+            entry = manifest_by_file.get(p.name)
+            if entry is not None:
+                # the file exists, so it is never "pending": downgrade that to manual
+                state = str(entry.get("compress", "") or "done")
+                if state == "pending":
+                    state = "manual"
+                if state == "done" and not video_module.is_av1(p):
+                    state = "manual"  # marked done but not AV1: imported by hand
+            elif p.stem.endswith("-full"):
+                state = "manual"  # concatenated season file, not per-episode output
+            else:
+                state = "manual"  # artifact exists but no manifest entry claims it
+            videos.append({"name": p.name, "size": p.stat().st_size, "state": state})
         image_analysis = {
             "character": (dirs["image_analysis"] / "character.json").is_file(),
             "style": (dirs["image_analysis"] / "style.json").is_file(),
         }
+        images = [
+            {"name": p.name, "size": p.stat().st_size}
+            for p in sorted(dirs["image"].glob("*"))
+            if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and p.is_file()
+        ]
         asr_exists = any(dirs["asr"].glob("*-lyrics*.json"))
         return models.SeasonStatus(
             account=account,
@@ -747,6 +802,7 @@ def create_app(project_root: Path) -> FastAPI:
             asr_exists=asr_exists,
             episodes=episodes,
             image_analysis=image_analysis,
+            images=images,
             captions_exist=bool(caption_files),
             prompts_exist=bool(prompt_files),
             videos=videos,
@@ -947,6 +1003,41 @@ def create_app(project_root: Path) -> FastAPI:
             raise HTTPException(status_code=404, detail="audio file not found")
         return FileResponse(path)
 
+    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/song/info")
+    async def get_song_info(account: str, season: str, request: Request) -> dict[str, Any]:
+        """Technical facts about the season song: codec, bitrate, channels, etc.
+
+        Probed live (ffprobe is fast and metadata is immutable per file), so a
+        swapped-in song never shows stale info.
+        """
+        dirs = _season_dirs(request, account, season)
+        cfg = config.load_season_config(_root(request), account, season)
+        path = _safe_child(dirs["audio"], cfg.song_file)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="song file not found")
+        info = await asyncio.to_thread(ffmpeg_tools.probe_info, path)
+        info["tags"] = await asyncio.to_thread(ffmpeg_tools.probe_tags, path)
+        return info
+
+    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/song/artwork")
+    async def get_song_artwork(account: str, season: str, request: Request) -> FileResponse:
+        """Embedded cover image of the song (404 when it carries none).
+
+        Cached under audio/analysis keyed by song mtime; re-extracted when the
+        song file is replaced.
+        """
+        dirs = _season_dirs(request, account, season)
+        cfg = config.load_season_config(_root(request), account, season)
+        song = _safe_child(dirs["audio"], cfg.song_file)
+        if not song.is_file():
+            raise HTTPException(status_code=404, detail="song file not found")
+        cache = dirs["analysis"] / f".artwork-{int(song.stat().st_mtime)}.jpg"
+        if not cache.is_file():
+            ok = await asyncio.to_thread(ffmpeg_tools.extract_artwork, song, cache.with_name("x"))
+            if not ok:
+                raise HTTPException(status_code=404, detail="no embedded artwork")
+        return FileResponse(cache, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/artifacts")
     async def list_artifacts(account: str, season: str, request: Request) -> list[dict[str, Any]]:
         """Season artifact files (PLAN-UI phase 4): viewer-friendly types only."""
@@ -969,7 +1060,9 @@ def create_app(project_root: Path) -> FastAPI:
         if not target.is_file() or target.suffix.lower() not in ARTIFACT_SUFFIXES:
             raise HTTPException(status_code=404, detail="artifact not found")
         media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        return FileResponse(target, media_type=media_type)
+        # artifacts change when workflows re-run; browsers must not serve a
+        # stale cached copy (insights/loudness/manifest refresh in the UI)
+        return FileResponse(target, media_type=media_type, headers={"Cache-Control": "no-store"})
 
     dist = Path(__file__).resolve().parent.parent / "web" / "dist"
     if dist.is_dir():

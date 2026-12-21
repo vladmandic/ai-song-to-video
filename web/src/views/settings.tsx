@@ -7,6 +7,7 @@ export function SettingsView() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [model, setModel] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
+  const [asrDevice, setAsrDevice] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -20,6 +21,7 @@ export function SettingsView() {
         setSettings(s);
         setModel(s.model);
         setBaseUrl(s.base_url);
+        setAsrDevice(s.asr_device ?? "");
       })
       .catch((err: Error) => setError(err.message));
   }, []);
@@ -30,7 +32,7 @@ export function SettingsView() {
     setError("");
     setMessage("");
     try {
-      const res = await api.putSettings({ model, base_url: baseUrl });
+      const res = await api.putSettings({ model, base_url: baseUrl, asr_device: asrDevice });
       setMessage(res.message);
     } catch (err) {
       setError((err as Error).message);
@@ -59,6 +61,12 @@ export function SettingsView() {
       <form onSubmit={save}>
         <TextField label="model" value={model} onInput={setModel} />
         <TextField label="base url" value={baseUrl} onInput={setBaseUrl} />
+        <TextField
+          label="asr device"
+          placeholder="empty = auto (cuda, else cpu)"
+          value={asrDevice}
+          onInput={setAsrDevice}
+        />
         <p class="muted">
           Stored in project config.json. Environment overrides
           (SOCIALS_LLM_MODEL / SOCIALS_LLM_BASE_URL) still win at read time.

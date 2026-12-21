@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from app import config
+from app import config, music
 from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, new_episode_file, season_dirs
@@ -43,7 +43,15 @@ INSIGHTS_SYSTEM = (
     " Keys: genre (string), mood (string), tempo_bpm (number), key (string),"
     " energy (number 0-10), sections (array of {label, start, end} objects"
     " describing notable sections or transitions; start/end are seconds with"
-    " up to 2 decimal places, e.g. 63.48)."
+    " up to 2 decimal places, e.g. 63.48), instrumentation (array of strings"
+    " naming the instruments or instrument families you can actually hear),"
+    " vocals (object {present: boolean, style: string}: voice character such"
+    " as 'male lead vocal' or 'female choir'; empty style when absent),"
+    " time_signature (string like '4/4' only when the beat grid is clearly"
+    " periodic, otherwise 'unknown'), mix_character (short factual string"
+    " about brightness, density and compression)."
+    " Only claim what the attached spectrograms, waveform and loudness data"
+    " support; answer 'unknown', empty arrays or false rather than guessing."
 )
 EPISODES_SYSTEM = (
     "You are a music video editor choosing episode segments. Reply with strict JSON only."
@@ -69,6 +77,26 @@ def validate_insights(data: Any) -> dict[str, Any]:
     if not isinstance(energy, (int, float)) or not 0 <= energy <= 10:
         msg = "insights 'energy' must be a number between 0 and 10"
         raise ValueError(msg)
+    # Tier B fields are optional (older insight files stay valid); when
+    # present they must have the shape the UI and generation prompts expect
+    instrumentation = data.get("instrumentation")
+    if instrumentation is not None and not (
+        isinstance(instrumentation, list) and all(isinstance(item, str) for item in instrumentation)
+    ):
+        msg = "insights 'instrumentation' must be an array of strings"
+        raise ValueError(msg)
+    vocals = data.get("vocals")
+    if vocals is not None:
+        if not isinstance(vocals, dict) or not isinstance(vocals.get("present"), bool):
+            msg = "insights 'vocals' must be an object with a boolean 'present'"
+            raise ValueError(msg)
+        if not isinstance(vocals.get("style"), str):
+            msg = "insights 'vocals.style' must be a string"
+            raise ValueError(msg)
+    for key in ("time_signature", "mix_character"):
+        if data.get(key) is not None and not isinstance(data.get(key), str):
+            msg = f"insights '{key}' must be a string"
+            raise ValueError(msg)
     return data
 
 
@@ -120,6 +148,90 @@ def summarize_ebur128(text: str) -> str:
     )
 
 
+def _parse_telemetry_section(name: str, text: str) -> dict[str, Any]:
+    """Pull numeric fields out of one telemetry.txt section into a dict."""
+    result: dict[str, Any] = {}
+    number = r"([-+]?\d+(?:\.\d+)?)"
+    if name == "phase_correlation":
+        for key in ("samples", "min", "max", "avg"):
+            match = re.search(rf"{key}={number}", text)
+            if match:
+                value = float(match.group(1))
+                result[key] = int(value) if key == "samples" else round(value, 3)
+    elif name == "time_domain":
+        for key in ("rms_level", "peak_level", "crest_factor", "flat_factor"):
+            match = re.search(rf"{key}:\s*{number}", text)
+            if match:
+                result[f"{key}_db"] = float(match.group(1))
+    elif name == "spectral":
+        for key in ("centroid", "spread", "crest", "flux"):
+            match = re.search(rf"{key}:\s*avg={number}\s*max={number}", text)
+            if match:
+                result[f"{key}_avg"] = float(match.group(1))
+                result[f"{key}_max"] = float(match.group(2))
+    return result
+
+
+def _measured_section(
+    analysis_dir: Path, song: Path, total: float, tags: dict[str, str]
+) -> dict[str, Any]:
+    """Deterministic measurement facts merged into insights.json.
+
+    Reads the loudness/telemetry artifacts already on disk and runs the
+    spectral-flux onset detection once; nothing here is a guess, so nothing
+    is asked of the LLM. Missing artifacts simply omit their sub-section.
+    """
+    measured: dict[str, Any] = {"duration_s": round(total, 2)}
+    if tags:
+        measured["tags"] = dict(tags)
+    loudnorm_path = analysis_dir / "loudnorm.json"
+    if loudnorm_path.is_file():
+        try:
+            loudnorm_data = json.loads(loudnorm_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            loudnorm_data = None
+        if isinstance(loudnorm_data, dict):
+            measured["loudnorm"] = loudnorm_data
+    ebur_path = analysis_dir / "ebur128.txt"
+    if ebur_path.is_file():
+        values = [float(v) for v in _M_LUFS_RE.findall(ebur_path.read_text(encoding="utf-8"))]
+        if values:
+            measured["momentary_lufs"] = {
+                "samples": len(values),
+                "min": round(min(values), 1),
+                "max": round(max(values), 1),
+                "avg": round(sum(values) / len(values), 1),
+            }
+    telemetry_path = analysis_dir / "telemetry.txt"
+    if telemetry_path.is_file():
+        text = telemetry_path.read_text(encoding="utf-8")
+        for name in ("phase_correlation", "time_domain", "spectral"):
+            match = re.search(rf"\[{name}\]\n(.*?)(?=\n\[|\Z)", text, re.S)
+            if match:
+                parsed = _parse_telemetry_section(name, match.group(1))
+                if parsed:
+                    measured[name] = parsed
+    try:
+        cuts = detect_audio_cuts(song)
+    except subprocess.SubprocessError as exc:
+        log.warning('onset detection failed: audio="%s" error=%s', song.name, exc)
+        cuts = []
+    if cuts and total > 0:
+        measured["onsets"] = {
+            "count": len(cuts),
+            "per_minute": round(len(cuts) / (total / 60), 1),
+            "points": [round(cut, 2) for cut in cuts],
+        }
+    try:
+        music_data = music.analyze_song(song)
+    except (subprocess.SubprocessError, ValueError) as exc:
+        log.warning('music analysis failed: audio="%s" error=%s', song.name, exc)
+        music_data = None
+    if music_data:
+        measured["music"] = music_data
+    return measured
+
+
 def song_sha(path: Path) -> str:
     """sha256 of the song file bytes (analysis staleness key)."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -146,6 +258,41 @@ def _log_insights(insights: dict[str, Any]) -> None:
         insights.get("tempo_bpm", "?"),
         insights.get("energy", "?"),
     )
+    vocals = insights.get("vocals")
+    if isinstance(vocals, dict):
+        log.info(
+            'insights: vocals present=%s style="%s" time_signature="%s" mix="%s"',
+            vocals.get("present"),
+            vocals.get("style", ""),
+            insights.get("time_signature", "?"),
+            insights.get("mix_character", "?"),
+        )
+    instrumentation = insights.get("instrumentation")
+    if isinstance(instrumentation, list) and instrumentation:
+        log.info("insights: instrumentation: %s", ", ".join(instrumentation))
+    measured = insights.get("measured")
+    if isinstance(measured, dict):
+        onsets = measured.get("onsets")
+        if isinstance(onsets, dict):
+            log.info("measured: onsets=%s (%s/min)", onsets.get("count"), onsets.get("per_minute"))
+        music_data = measured.get("music")
+        if isinstance(music_data, dict):
+            key = music_data.get("key")
+            if isinstance(key, dict):
+                log.info(
+                    "measured: key=%s %s (salience %s; runner-up '%s' %s)",
+                    key.get("note"),
+                    key.get("scale"),
+                    key.get("salience"),
+                    key.get("runner_up", "?"),
+                    key.get("runner_up_salience", "?"),
+                )
+            bass = music_data.get("bass")
+            if isinstance(bass, list) and bass:
+                pcs = sorted(
+                    {str(item.get("pitch_class")) for item in bass if isinstance(item, dict)}
+                )
+                log.info("measured: bass pitch classes: %s", ", ".join(pcs))
     sections = insights.get("sections")
     if isinstance(sections, list):
         for section in sections:
@@ -478,6 +625,21 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     if fresh:
         log.info('reusing insights="%s" (song sha matches; --force to redo)', insights_path.name)
         insights = _load_json_object(insights_path)
+        if "measured" not in insights:
+            insights["measured"] = _measured_section(dirs["analysis"], song, total, tags)
+            config.save_json(insights_path, insights)
+            log.info('backfilled measured section into "%s"', insights_path.name)
+        measured = insights.get("measured")
+        if isinstance(measured, dict) and "music" not in measured:
+            try:
+                music_data = music.analyze_song(song)
+            except (subprocess.SubprocessError, ValueError) as exc:
+                log.warning('music analysis failed: audio="%s" error=%s', song.name, exc)
+                music_data = None
+            if music_data:
+                measured["music"] = music_data
+                config.save_json(insights_path, insights)
+                log.info('backfilled measured.music into "%s"', insights_path.name)
         _log_insights(insights)
     else:
         if (
@@ -487,7 +649,6 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
             log.info("song changed since last analysis; regenerating")
         analysis = dirs["analysis"]
         ffmpeg_tools.spectrogram(song, analysis / "spec_full.png")
-        ffmpeg_tools.cqt_spectrogram(song, analysis / "spec_cqt.png")
         ffmpeg_tools.waveform(song, analysis / "wave.png")
         ffmpeg_tools.spectrogram(
             song,
@@ -520,9 +681,13 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
             f"Loudness measurement: {json.dumps(measure_sans_raw)}\n"
             f"Loudness summary: {summarize_ebur128(ebur128_text)}\n"
             f"Stereo/spectral telemetry:\n{telemetry_lines}\n"
-            "Attached images: linear spectrogram, constant-Q (pitch-aligned) spectrogram, "
-            "L/R waveform envelope, side-only spectrogram.\n"
-            "Describe genre, mood, tempo, key, energy, and notable sections/transitions."
+            "Attached images: linear spectrogram, L/R waveform envelope,"
+            " side-only spectrogram. Key/pitch facts are already computed in"
+            " the measured music data - report them as your key field rather"
+            " than re-deriving them from the images.\n"
+            "Describe genre, mood, tempo, key, energy, notable sections/transitions, "
+            "instrumentation, vocals, time signature, and mix character. Only claim what "
+            "the attached evidence supports."
         )
         insights = llm_tools.chat_json(
             llm,
@@ -531,12 +696,12 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
             validate=validate_insights,
             images=[
                 analysis / "spec_full.png",
-                analysis / "spec_cqt.png",
                 analysis / "wave.png",
                 analysis / "spec_side.png",
             ],
             capture=analysis,
         )
+        insights["measured"] = _measured_section(analysis, song, total, tags)
         config.save_json(insights_path, insights)
         (dirs["analysis"] / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
         log.info('insights saved: file="%s"', insights_path)

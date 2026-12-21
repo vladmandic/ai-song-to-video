@@ -75,6 +75,7 @@ class SeasonStatus(BaseModel):
     asr_exists: bool = False
     episodes: list[EpisodeStatus] = Field(default_factory=list)
     image_analysis: dict[str, bool] = Field(default_factory=dict)
+    images: list[dict[str, Any]] = Field(default_factory=list)
     captions_exist: bool = False
     prompts_exist: bool = False
     videos: list[dict[str, Any]] = Field(default_factory=list)
@@ -107,6 +108,7 @@ class SettingsRequest(BaseModel):
 
     model: str = Field(min_length=1, max_length=200)
     base_url: str = Field(min_length=1, max_length=500, pattern=r"^https?://")
+    asr_device: str = Field(default="", max_length=20)  # torch device: "" auto, cuda, cpu
 
 
 class UploadResponse(BaseModel):

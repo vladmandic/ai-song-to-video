@@ -15,7 +15,22 @@ export function ProjectsView() {
   const [reloadTick, setReloadTick] = useState(0);
   const [accountSeasons, setAccountSeasons] = useState<Record<string, string[]>>({});
   const [summary, setSummary] = useState<AccountSummary[]>([]);
+  // accounts whose character thumbnail is missing/failed: renders the card
+  // without the thumb column so content can stretch
+  const [thumbMissing, setThumbMissing] = useState<Record<string, boolean>>({});
+  // the creation panel is opt-in: opened by the hero CTA (or shown by default
+  // when there is nothing else to do) so the homepage stays uncluttered
+  const [showCreate, setShowCreate] = useState(false);
   const reload = useCallback(() => setReloadTick((t) => t + 1), []);
+
+  const openCreate = useCallback(() => {
+    setShowCreate(true);
+    // wait for the panel to mount before scrolling to it
+    setTimeout(
+      () => document.getElementById("create-season")?.scrollIntoView({ behavior: "smooth" }),
+      50,
+    );
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -70,100 +85,143 @@ export function ProjectsView() {
 
   return (
     <>
-      {summary.length > 0 ? (
-        <Card title="overview">
-          <table>
-            <thead>
-              <tr>
-                <th>account</th>
-                <th>seasons</th>
-                <th>episodes</th>
-                <th>videos done</th>
-                <th>failed runs</th>
-              </tr>
-            </thead>
-            <tbody>
-              {summary.map((row) => (
-                <tr key={row.account}>
-                  <td>
-                    <strong>{row.account}</strong>
-                  </td>
-                  <td>{row.seasons}</td>
-                  <td>{row.episodes_total}</td>
-                  <td>
-                    {row.videos_done}/{row.episodes_total}
-                  </td>
-                  <td>
-                    {row.failed_runs > 0 ? <Badge state={`${row.failed_runs} failed`} ok={false} /> : "—"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <Hero onCreate={openCreate} />
+      {loading ? (
+        <Card>
+          <p class="muted">loading projects…</p>
         </Card>
-      ) : null}
-      <Card title="accounts">
-        {loading ? (
-          <p class="muted">loading…</p>
-        ) : accounts.length === 0 ? (
-          <p class="muted">no accounts yet — create a season below.</p>
-        ) : (
-          <ul>
-            {accounts.map((p) => (
-              <li key={p.account}>
-                <strong>{p.account}</strong>{" "}
-                {(accountSeasons[p.account] ?? []).length > 0 ? (
-                  (accountSeasons[p.account] ?? []).map((season) => (
-                    <button
-                      key={season}
-                      style={{ marginLeft: "6px" }}
-                      onClick={() => openSeason(p.account, season)}
-                    >
-                      {season}
-                    </button>
-                  ))
-                ) : (
-                  <span class="muted" style={{ marginLeft: "6px" }}>
-                    no seasons
-                  </span>
-                )}{" "}
-                <button
-                  style={{ marginLeft: "6px", padding: "4px 12px" }}
-                  class="danger"
-                  onClick={() => setDeleting(p.account)}
+      ) : accounts.length === 0 ? null : (
+          <div class="accounts-grid">
+            {accounts.map((p) => {
+              const sum = summary.find((row) => row.account === p.account);
+              return (
+                <div
+                  class={`account-card ${thumbMissing[p.account] ? "no-thumb" : ""}`.trim()}
+                  key={p.account}
                 >
-                  delete
-                </button>{" "}
-                <span class="muted">{p.path}</span>
-                {deleting === p.account ? (
-                  <TypedConfirm
-                    expected={p.account}
-                    placeholder={`type ${p.account}`}
-                    onCancel={() => setDeleting("")}
-                    onConfirm={async () => {
-                      try {
-                        await api.deleteProject(p.account, p.account);
-                        setDeleting("");
-                        reload();
-                      } catch (err) {
-                        setError((err as Error).message);
-                        setDeleting("");
-                      }
-                    }}
+                  <AccountThumb
+                    account={p.account}
+                    onMissing={() =>
+                      setThumbMissing((prev) => ({ ...prev, [p.account]: true }))
+                    }
                   />
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
-        <ErrorText error={error} />
-      </Card>
-      <CreateProjectCard onCreated={reload} />
+                  <div class="account-body">
+                    <div class="account-head">
+                      <strong>{p.account}</strong>
+                      {deleting === p.account ? (
+                        <button class="subtle small" onClick={() => setDeleting("")}>
+                          cancel
+                        </button>
+                      ) : (
+                        <button
+                          class="subtle small danger"
+                          onClick={() => setDeleting(p.account)}
+                          title={`delete workspace ${p.account}`}
+                        >
+                          delete
+                        </button>
+                      )}
+                    </div>
+                    <div class="muted account-path" title={p.path}>
+                      {p.path}
+                    </div>
+                    {sum ? (
+                      <div class="statline">
+                        <span>
+                          {sum.videos_done}/{sum.episodes_total} videos
+                        </span>
+                        {sum.failed_runs > 0 ? (
+                          <Badge state={`${sum.failed_runs} failed run${sum.failed_runs > 1 ? "s" : ""}`} ok={false} />
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {deleting === p.account ? (
+                      <TypedConfirm
+                        expected={p.account}
+                        placeholder={`type ${p.account} to delete`}
+                        onCancel={() => setDeleting("")}
+                        onConfirm={async () => {
+                          try {
+                            await api.deleteProject(p.account, p.account);
+                            setDeleting("");
+                            reload();
+                          } catch (err) {
+                            setError((err as Error).message);
+                            setDeleting("");
+                          }
+                        }}
+                      />
+                    ) : (
+                      <div class="chips">
+                        {(accountSeasons[p.account] ?? []).length > 0 ? (
+                          (accountSeasons[p.account] ?? []).map((season) => (
+                            <button
+                              key={season}
+                              class="chip"
+                              title={`open season ${p.account}/${season}`}
+                              onClick={() => openSeason(p.account, season)}
+                            >
+                              {season}
+                            </button>
+                          ))
+                        ) : (
+                          <span class="muted">no projects yet — create one below</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+      )}
+      <ErrorText error={error} />
+      {showCreate || (!loading && accounts.length === 0) ? (
+        <CreateProjectCard
+          onCreated={reload}
+          onClose={accounts.length > 0 ? () => setShowCreate(false) : undefined}
+        />
+      ) : null}
     </>
   );
 }
 
-export function CreateProjectCard(props: { onCreated: () => void }) {
+/** First-run orientation: what the app does, the pipeline, and a CTA. */
+function Hero(props: { onCreate: () => void }) {
+  return (
+    <section class="hero">
+      <div class="hero-copy">
+        <h2>Turn a song into episodic music videos.</h2>
+        <p>
+          Point a season at a track and a character image. Each season is analyzed into
+          numbered episodes, drafted into visual prompts and captions, then rendered as
+          short vertical clips by your video provider.
+        </p>
+      </div>
+      <div>
+        <ol class="hero-steps" aria-label="pipeline steps">
+          <li>audio</li>
+          <li>asr</li>
+          <li>image</li>
+          <li>prompts</li>
+          <li>caption</li>
+          <li>video</li>
+        </ol>
+        <div class="row" style={{ marginTop: "12px", justifyContent: "flex-end" }}>
+          <button class="accent" type="button" onClick={props.onCreate}>
+            + new project
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function CreateProjectCard(props: {
+  onCreated: () => void;
+  /** when set, renders a cancel button that hides the panel again */
+  onClose?: () => void;
+}) {
   const [form, setForm] = useState(defaultForm());
   // upload-or-path: a picked file is uploaded first and its returned server
   // path replaces the corresponding text field at submit time
@@ -228,94 +286,120 @@ export function CreateProjectCard(props: { onCreated: () => void }) {
   }
 
   return (
-    <Card title="new season">
-      <form onSubmit={submit}>
-        <div class="field-row">
-          <TextField
-            label="account"
-            placeholder="myacc"
-            value={form.account}
-            onInput={(v) => set("account", v)}
-          />
-          <TextField
-            label="season id"
-            placeholder="s01"
-            value={form.season}
-            onInput={(v) => set("season", v)}
-          />
-          <TextField
-            label="episodes (n or auto)"
-            placeholder="8"
-            value={form.episodes}
-            onInput={(v) => set("episodes", v)}
-          />
-          <TextField
-            label="episode duration (s)"
-            placeholder="15"
-            value={form.episode_duration}
-            onInput={(v) => set("episode_duration", v)}
-          />
-        </div>
-        <div class="field-row">
-          <div>
-            <FileField label="song audio (upload)" file={audioFile} onPick={setAudioFile} />
-            <TextField
-              label="song audio path (on server)"
-              placeholder="/path/to/song.mp3"
-              value={form.audio}
-              onInput={(v) => set("audio", v)}
-            />
+    <div id="create-season">
+      <Card title="new project" action={props.onClose ? (
+        <button class="subtle small" type="button" onClick={props.onClose} title="close">
+          cancel
+        </button>
+      ) : undefined}>
+        <form onSubmit={submit}>
+          <h3>basics</h3>
+          <div class="field-row">
+            <div>
+              <TextField
+                label="account"
+                placeholder="myacc"
+                value={form.account}
+                onInput={(v) => set("account", v)}
+              />
+              <p class="hint">a social account; creates a project folder</p>
+            </div>
+            <div>
+              <TextField
+                label="season id"
+                placeholder="s01"
+                value={form.season}
+                onInput={(v) => set("season", v)}
+              />
+              <p class="hint">s01&ndash;s99</p>
+            </div>
+            <div>
+              <TextField
+                label="episodes (n or auto)"
+                placeholder="8"
+                value={form.episodes}
+                onInput={(v) => set("episodes", v)}
+              />
+              <p class="hint">&ldquo;auto&rdquo; splits the song into ~duration chunks</p>
+            </div>
+            <div>
+              <TextField
+                label="episode duration (s)"
+                placeholder="15"
+                value={form.episode_duration}
+                onInput={(v) => set("episode_duration", v)}
+              />
+            </div>
           </div>
-          <div>
-            <FileField label="character image (upload)" file={imageFile} onPick={setImageFile} />
-            <TextField
-              label="character image path"
-              placeholder="/path/to/char.jpg"
-              value={form.image}
-              onInput={(v) => set("image", v)}
-            />
+          <h3 class="card-group">media</h3>
+          <p class="hint" style={{ marginBottom: "10px" }}>
+            Upload a file, or paste a path that already exists on the server.
+          </p>
+          <div class="field-row">
+            <div>
+              <FileField label="song audio *" file={audioFile} onPick={setAudioFile} />
+              <TextField
+                label="song audio path (on server)"
+                placeholder="/path/to/song.mp3"
+                value={form.audio}
+                onInput={(v) => set("audio", v)}
+              />
+            </div>
+            <div>
+              <FileField label="character image *" file={imageFile} onPick={setImageFile} />
+              <TextField
+                label="character image path"
+                placeholder="/path/to/char.jpg"
+                value={form.image}
+                onInput={(v) => set("image", v)}
+              />
+            </div>
+            <div>
+              <FileField label="style image (optional)" file={styleFile} onPick={setStyleFile} />
+              <TextField
+                label="style image path (optional)"
+                value={form.style_image}
+                onInput={(v) => set("style_image", v)}
+              />
+            </div>
           </div>
-          <div>
-            <FileField label="style image (upload)" file={styleFile} onPick={setStyleFile} />
-            <TextField
-              label="style image path (optional)"
-              value={form.style_image}
-              onInput={(v) => set("style_image", v)}
-            />
+          <details class="advanced">
+            <summary>video provider settings</summary>
+            <div class="field-row">
+              <TextField
+                label="provider"
+                value={form.provider}
+                onInput={(v) => set("provider", v)}
+              />
+              <TextField
+                label="provider model"
+                value={form.provider_model}
+                onInput={(v) => set("provider_model", v)}
+              />
+              <TextField
+                label="resolution"
+                value={form.resolution}
+                onInput={(v) => set("resolution", v)}
+              />
+              <TextField
+                label="aspect ratio"
+                value={form.aspect_ratio}
+                onInput={(v) => set("aspect_ratio", v)}
+              />
+            </div>
+            <TextField label="theme hint (optional)" value={form.theme} onInput={(v) => set("theme", v)} />
+          </details>
+          <div class="row">
+            <button class="accent big" type="submit" disabled={busy}>
+              {busy ? "creating…" : "create project"}
+            </button>
+            <span class="hint">next: open the season and run the pipeline</span>
           </div>
-        </div>
-        <div class="field-row">
-          <TextField
-            label="provider"
-            value={form.provider}
-            onInput={(v) => set("provider", v)}
-          />
-          <TextField
-            label="provider model"
-            value={form.provider_model}
-            onInput={(v) => set("provider_model", v)}
-          />
-          <TextField
-            label="resolution"
-            value={form.resolution}
-            onInput={(v) => set("resolution", v)}
-          />
-          <TextField
-            label="aspect ratio"
-            value={form.aspect_ratio}
-            onInput={(v) => set("aspect_ratio", v)}
-          />
-        </div>
-        <TextField label="theme hint (optional)" value={form.theme} onInput={(v) => set("theme", v)} />
-        <div class="row">
-          <button class="accent" type="submit" disabled={busy}>
-            {busy ? "creating…" : "create season"}
-          </button>
-        </div>
-        <ErrorText error={error} />
-        {message ? <p class="muted">{message}</p> : null}
-      </form>
-    </Card>
+          <ErrorText error={error} />
+          {message ? <p class="muted">{message}</p> : null}
+        </form>
+      </Card>
+    </div>
   );
 }
 
@@ -330,6 +414,39 @@ function FileField(props: { label: string; file: File | null; onPick: (f: File |
       {props.file ? <span class="muted">{props.file.name}</span> : null}
     </div>
   );
+}
+
+/** Account-card full-height thumbnail: the newest character image, if the
+ *  account has one. Calls onMissing on 404 / load errors so the card drops
+ *  the thumb column and stretches the content. */
+function AccountThumb(props: { account: string; onMissing: () => void }) {
+  const [src, setSrc] = useState("");
+
+  useEffect(() => {
+    let objectUrl = "";
+    let cancelled = false;
+    api
+      .fetchCharacterBlobUrl(props.account)
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setSrc(url);
+      })
+      .catch(() => {
+        if (!cancelled) props.onMissing();
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.account]);
+
+  if (!src) return null;
+  return <img class="account-thumb" src={src} alt={`${props.account} character`} />;
 }
 
 interface InitForm {

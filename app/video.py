@@ -56,7 +56,7 @@ class EpisodeEntry:
     started_at: str = ""
     finished_at: str = ""
     error: str = ""
-    compress: str = "pending"  # pending | done | failed | skipped
+    compress: str = "pending"  # pending | done | manual | failed | skipped
     compress_error: str = ""
     preview: bool = False
     wire_request: str = ""  # JSON file with the provider request (base64 stubbed)
@@ -162,6 +162,14 @@ def needs_generation(entry: EpisodeEntry, sha: str) -> bool:
 
 def needs_compress(entry: EpisodeEntry) -> bool:
     return entry.compress in ("pending", "failed") and bool(entry.file)
+
+
+def is_av1(path: Path) -> bool:
+    """True when the file's video stream is AV1 ("" on anything unreadable)."""
+    try:
+        return ffmpeg_tools.probe_video_codec(path) == "av1"
+    except ffmpeg_tools.FfmpegError:
+        return False
 
 
 def build_references(char_image: Path, strategy: str) -> list[dict[str, Any]]:

@@ -2,10 +2,20 @@ import { useState } from "preact/hooks";
 
 import type { ComponentChildren, JSX } from "preact";
 
-export function Card(props: { title?: string; children: ComponentChildren }) {
+export function Card(props: {
+  title?: string;
+  /** optional element rendered next to the title (e.g. a cancel action) */
+  action?: ComponentChildren;
+  children: ComponentChildren;
+}) {
   return (
     <section class="card">
-      {props.title ? <h3>{props.title}</h3> : null}
+      {props.title ? (
+        <div class="card-head">
+          <h3>{props.title}</h3>
+          {props.action ?? null}
+        </div>
+      ) : null}
       {props.children}
     </section>
   );
@@ -21,6 +31,7 @@ function stateClass(state: string): string {
   switch (state) {
     case "succeeded":
     case "ok":
+    case "done":
       return "ok";
     case "failed":
     case "lost":
@@ -28,6 +39,9 @@ function stateClass(state: string): string {
       return "bad";
     case "running":
     case "queued":
+      return "warn";
+    case "manual":
+    case "skipped":
       return "warn";
     default:
       return "dim";

@@ -13,6 +13,7 @@ export interface Settings {
   model: string;
   base_url: string;
   api_key_env: string;
+  asr_device: string;
 }
 
 export interface SeasonConfig {
@@ -25,6 +26,21 @@ export interface SeasonConfig {
   theme: string;
   song: string;
   song_file: string;
+}
+
+/** ffprobe facts about the season song; keys omitted when absent. */
+export interface SongInfo {
+  format_name?: string;
+  duration?: string;
+  size?: string;
+  bit_rate?: string;
+  codec_name?: string;
+  sample_rate?: string;
+  channels?: number;
+  channel_layout?: string;
+  bits_per_raw_sample?: string;
+  /** embedded container tags (title/artist/album/...); {} when none */
+  tags?: Record<string, string>;
 }
 
 export type UploadField = "audio" | "image" | "style_image";
@@ -111,9 +127,10 @@ export interface SeasonStatus {
   asr_exists: boolean;
   episodes: EpisodeStatus[];
   image_analysis: Record<string, boolean>;
+  images: { name: string; size: number }[];
   captions_exist: boolean;
   prompts_exist: boolean;
-  videos: { name: string; size: number }[];
+  videos: { name: string; size: number; state: string }[];
   runs: RunStatus[];
 }
 
@@ -221,6 +238,14 @@ export const api = {
   videoUrl: (account: string, season: string, name: string): string =>
     `${API_PREFIX}/projects/${account}/seasons/${season}/videos/${encodeURIComponent(name)}`,
 
+  /** Technical facts about the song file (codec/bitrate/channels/...). */
+  getSongInfo: (account: string, season: string): Promise<SongInfo> =>
+    request(`/projects/${account}/seasons/${season}/song/info`),
+
+  /** Embedded cover image url (404 when the song carries none). */
+  artworkUrl: (account: string, season: string): string =>
+    `${API_PREFIX}/projects/${account}/seasons/${season}/song/artwork`,
+
   getSeasonConfig: (account: string, season: string): Promise<SeasonConfig> =>
     request(`/projects/${account}/seasons/${season}/config`),
 
@@ -263,7 +288,11 @@ export const api = {
 
   getSettings: (): Promise<Settings> => request("/settings"),
 
-  putSettings: (body: { model: string; base_url: string }): Promise<MessageResponse> =>
+  putSettings: (body: {
+    model: string;
+    base_url: string;
+    asr_device?: string;
+  }): Promise<MessageResponse> =>
     request("/settings", { method: "PUT", body: JSON.stringify(body) }),
 
   /** Upload one file (audio/image/style_image); returns the stored server path. */
@@ -300,6 +329,12 @@ export const api = {
   fetchVideoBlobUrl: (account: string, season: string, name: string): Promise<string> =>
     api.fetchBlobUrl(api.videoUrl(account, season, name)),
 
+  /** Account-level character image (newest char-* across seasons); 404 if none. */
+  characterUrl: (account: string): string => `${API_PREFIX}/projects/${account}/character`,
+
+  fetchCharacterBlobUrl: (account: string): Promise<string> =>
+    api.fetchBlobUrl(api.characterUrl(account)),
+
   listArtifacts: (account: string, season: string): Promise<ArtifactFile[]> =>
     request(`/projects/${account}/seasons/${season}/artifacts`),
 
@@ -313,6 +348,10 @@ export const api = {
   /** Fetch a text artifact (json/txt/log) as a string. */
   artifactText: (account: string, season: string, path: string): Promise<string> =>
     fetchText(`/projects/${account}/seasons/${season}/artifact?path=${encodeURIComponent(path)}`),
+
+  /** Embedded song cover art as an authenticated object URL (404 when none). */
+  fetchArtworkBlobUrl: (account: string, season: string): Promise<string> =>
+    api.fetchBlobUrl(api.artworkUrl(account, season)),
 };
 
 export interface ArtifactFile {

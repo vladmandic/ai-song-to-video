@@ -126,6 +126,29 @@ def probe_duration(path: Path) -> float:
         raise FfmpegError(msg) from exc
 
 
+def probe_video_codec(path: Path) -> str:
+    """Return the video stream codec name via ffprobe ("" when unreadable)."""
+    out = run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "json",
+            str(path),
+        ],
+        summary=f'probe codec video="{path.name}"',
+    )
+    try:
+        return str(json.loads(out)["streams"][0]["codec_name"])
+    except (KeyError, IndexError, ValueError, TypeError):
+        return ""
+
+
 def probe_frame_rate(path: Path) -> float:
     """Return the dominant video stream frame rate as a float via ffprobe (0 when none)."""
     out = run(
@@ -172,6 +195,92 @@ def probe_sample_rate(path: Path) -> int:
         return int(json.loads(out)["streams"][0]["sample_rate"])
     except (KeyError, IndexError, ValueError):
         return 0
+
+
+def probe_info(path: Path) -> dict[str, Any]:
+    """Basic technical facts about a media file via ffprobe.
+
+    Format plus first-audio-stream basics: container/codec, duration, sizes,
+    bitrates, sample rate, channels, layout and bit depth. Keys are omitted
+    when the file does not carry them; raises FfmpegError when unreadable.
+    """
+    out = run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_name,sample_rate,channels,channel_layout,bits_per_raw_sample",
+            "-show_entries",
+            "format=format_name,duration,size,bit_rate",
+            "-of",
+            "json",
+            str(path),
+        ],
+        summary=f'probe info audio="{path.name}"',
+    )
+    try:
+        data = json.loads(out)
+        fmt = data["format"]
+        stream = data["streams"][0]
+    except (KeyError, IndexError, ValueError) as exc:
+        msg = f"could not read file info for {path}: {exc}"
+        raise FfmpegError(msg) from exc
+    stream_keys = (
+        "codec_name",
+        "sample_rate",
+        "channels",
+        "channel_layout",
+        "bits_per_raw_sample",
+    )
+    format_keys = ("format_name", "duration", "size")
+    info: dict[str, Any] = {}
+    for key in stream_keys + format_keys:
+        value = stream.get(key) if key in stream_keys else fmt.get(key)
+        if value is not None:
+            info[key] = value
+    # stream bitrate is often absent (vbr or container-reported); the format
+    # aggregate is the meaningful number
+    bitrate = stream.get("bit_rate") or fmt.get("bit_rate")
+    if bitrate is not None:
+        info["bit_rate"] = bitrate
+    return info
+
+
+def extract_artwork(path: Path, dst: Path) -> bool:
+    """Copy the first embedded cover image to dst; True when one exists.
+
+    mp3/m4a/flac carry cover art as an attached_picture stream (stream_type
+    video with an mjpeg/png/webp codec or an attached_pic disposition); map
+    that stream and stream-copy when its codec can live in the target
+    extension, never transcodes. Missing artwork is not an error.
+    """
+    dst = dst.with_suffix(".jpg")
+    if dst.is_file():
+        return dst.stat().st_size > 0
+    try:
+        run(
+            [
+                "ffmpeg",
+                *BASE_FLAGS,
+                "-y",
+                "-i",
+                str(path),
+                "-map",
+                "0:v:0",  # the attached cover image; -1 when there is none
+                "-c",
+                "copy",
+                "-update",
+                "1",
+                str(dst),
+            ],
+            summary=f'extract artwork audio="{path.name}"',
+        )
+    except FfmpegError:
+        return False
+    return dst.is_file() and dst.stat().st_size > 0
 
 
 def probe_tags(path: Path) -> dict[str, str]:
@@ -287,27 +396,6 @@ def spectrogram(
     run(
         [*args, str(out)],
         summary=f'spectrogram image -> image="{out.name}" resolution={size[0]}x{size[1]}',
-    )
-    return out
-
-
-def cqt_spectrogram(src: Path, out: Path) -> Path:
-    """Constant-Q spectrogram snapshot: musical pitch axis for harmonics."""
-    ensure_available()
-    run(
-        [
-            "ffmpeg",
-            *BASE_FLAGS,
-            "-y",
-            "-i",
-            str(src),
-            "-lavfi",
-            "showcqt=s=1280x320:fps=1:count=8:csp=bt709",
-            "-frames:v",
-            "1",
-            str(out),
-        ],
-        summary=f'cqt spectrogram image -> image="{out.name}"',
     )
     return out
 

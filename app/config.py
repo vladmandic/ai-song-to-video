@@ -24,6 +24,7 @@ DEFAULT_PROJECT_ROOT = "project"
 DEFAULT_LLM_BASE_URL = "http://localhost:8080"
 DEFAULT_LLM_API_KEY = "test"
 DEFAULT_LLM_MODEL = "local-model"
+DEFAULT_ASR_DEVICE = ""  # empty = auto-detect (cuda when available, else cpu)
 DEFAULT_PROVIDER = "pixverse"
 DEFAULT_PROVIDER_MODEL = "v7"
 DEFAULT_RESOLUTION = "1080p"
@@ -138,6 +139,7 @@ class ProjectConfig:
 
     version: int = CONFIG_VERSION
     llm: LlmConfig = field(default_factory=LlmConfig)
+    asr_device: str = DEFAULT_ASR_DEVICE  # torch device for the asr workflow
     path: Path | None = None
 
     @property
@@ -145,7 +147,7 @@ class ProjectConfig:
         return self.path
 
     def to_dict(self) -> dict[str, Any]:
-        return {"version": self.version, "llm": self.llm.to_dict()}
+        return {"version": self.version, "llm": self.llm.to_dict(), "asr_device": self.asr_device}
 
 
 @dataclass
@@ -191,7 +193,8 @@ def load_project_config(root: Path) -> ProjectConfig:
     data = load_json(path)
     _check_version(data, path)
     llm = LlmConfig.from_dict(data.get("llm", {})).apply_env_overrides()
-    return ProjectConfig(version=CONFIG_VERSION, llm=llm, path=path)
+    asr_device = os.environ.get("SOCIALS_ASR_DEVICE") or str(data.get("asr_device", ""))
+    return ProjectConfig(version=CONFIG_VERSION, llm=llm, asr_device=asr_device, path=path)
 
 
 def load_account_config(root: Path, account: str) -> AccountConfig:

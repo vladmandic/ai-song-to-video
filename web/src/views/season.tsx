@@ -8,12 +8,13 @@ import {
   type RunStatus,
   type SeasonConfig,
   type SeasonStatus,
+  type SongInfo,
   type Workflow,
 } from "../api";
 import { Badge, Card, CheckField, ErrorText, TextField, TypedConfirm } from "../components";
 import { openProjects } from "../store";
 
-type Tab = "workspace" | "episodes" | "videos" | "runs" | "artifacts";
+type Tab = "workspace" | "audio" | "image" | "videos" | "runs" | "artifacts";
 
 export function SeasonView(props: { account: string; season: string }) {
   const [tab, setTab] = useState<Tab>("workspace");
@@ -51,20 +52,47 @@ export function SeasonView(props: { account: string; season: string }) {
   }
   if (!s) return <p class="muted">loading season…</p>;
 
+  const tabs: { id: Tab; label: string }[] = [
+    { id: "workspace", label: "workspace" },
+    { id: "audio", label: `audio${s.analysis_exists ? " · 1" : ""}` },
+    { id: "image", label: `image${s.images.length ? ` · ${s.images.length}` : ""}` },
+    { id: "videos", label: `videos${s.episodes.length ? ` · ${s.episodes.length}` : ""}` },
+    { id: "runs", label: `history${s.runs.length ? ` · ${s.runs.length}` : ""}` },
+    { id: "artifacts", label: "artifacts" },
+  ];
+  const doneSteps = PIPELINE_STEPS.filter((w) => stepDone(s, w)).length;
+
   return (
     <>
-      <div class="tabs">
-        {(["workspace", "episodes", "videos", "runs", "artifacts"] as Tab[]).map((t) => (
-          <button class={t === tab ? "active" : ""} onClick={() => setTab(t)}>
-            {t}
+      <div class="season-head">
+        <h2>
+          {props.account} / {props.season}
+        </h2>
+        <span class="muted">
+          {doneSteps}/{PIPELINE_STEPS.length} pipeline steps · {videosDone(s)}/{s.episodes.length} videos
+          ready
+        </span>
+      </div>
+      <div class="seg" role="tablist">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={t.id === tab}
+            class={t.id === tab ? "active" : ""}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
           </button>
         ))}
       </div>
       {tab === "workspace" ? (
-        <WorkspaceTab status={s} reload={reload} onReview={() => setTab("episodes")} />
+        <WorkspaceTab status={s} reload={reload} onReview={() => setTab("videos")} />
       ) : null}
-      {tab === "episodes" ? <EpisodesTab status={s} reload={reload} /> : null}
-      {tab === "videos" ? <VideosTab status={s} /> : null}
+      {tab === "audio" ? <AudioTab status={s} /> : null}
+      {tab === "image" ? <ImageTab status={s} /> : null}
+      {tab === "videos" ? <VideosTab status={s} reload={reload} /> : null}
       {tab === "runs" ? <RunsTab status={s} /> : null}
       {tab === "artifacts" ? <ArtifactsTab status={s} /> : null}
     </>
@@ -80,7 +108,6 @@ function WorkspaceTab(props: {
   const [force, setForce] = useState(false);
   const [preview, setPreview] = useState(false);
   const [noCompress, setNoCompress] = useState(false);
-  const [device, setDevice] = useState("");
   const [align, setAlign] = useState(false);
   const [episodes, setEpisodes] = useState("");
   const [busy, setBusy] = useState<string>("");
@@ -96,7 +123,6 @@ function WorkspaceTab(props: {
         force,
         preview,
         no_compress: noCompress,
-        device,
         align,
         episodes,
       });
@@ -113,32 +139,14 @@ function WorkspaceTab(props: {
 
   return (
     <>
-      <Card title="artifacts">
-        <div class="row">
-          <Badge state={s.config_exists ? "config" : "no config"} ok={s.config_exists} />
-          <Badge state={s.analysis_exists ? "analysis" : "no analysis"} ok={s.analysis_exists} />
-          <Badge
-            state={s.image_analysis.character || s.image_analysis.style ? "image analysis" : "no image analysis"}
-            ok={Boolean(s.image_analysis.character || s.image_analysis.style)}
-          />
-          <Badge state={s.prompts_exist ? "prompts" : "no prompts"} ok={s.prompts_exist} />
-          <Badge state={s.captions_exist ? "captions" : "no captions"} ok={s.captions_exist} />
-          <Badge state={`${s.videos.length} videos`} ok={s.videos.length > 0} />
-        </div>
-      </Card>
-      <Card title="run workflows">
+      <PipelineCard status={s} reload={props.reload} onReview={props.onReview} />
+      <Card title="run a single step">
         <div class="field-row">
           <TextField
             label="episodes filter (video)"
             placeholder="e01,e02"
             value={episodes}
             onInput={setEpisodes}
-          />
-          <TextField
-            label="asr device"
-            placeholder="cpu / cuda"
-            value={device}
-            onInput={setDevice}
           />
         </div>
         <div class="row">
@@ -150,7 +158,7 @@ function WorkspaceTab(props: {
         <div class="row" style={{ marginTop: "12px" }}>
           {(["audio", "asr", "image", "prompts", "caption", "video"] as Workflow[]).map(
             (w) => (
-              <button key={w} class="accent" disabled={Boolean(busy)} onClick={() => run(w)}>
+              <button key={w} disabled={Boolean(busy)} onClick={() => run(w)}>
                 {busy === w ? `${w}…` : `run ${w}`}
               </button>
             )
@@ -163,7 +171,6 @@ function WorkspaceTab(props: {
           </p>
         ) : null}
       </Card>
-      <PipelineCard status={s} reload={props.reload} onReview={props.onReview} />
       <ConfigCard account={s.account} season={s.season} />
       <CopyExportCard account={s.account} season={s.season} reload={props.reload} />
       <DeleteSeasonCard account={s.account} season={s.season} />
@@ -262,6 +269,22 @@ function DeleteSeasonCard(props: { account: string; season: string }) {
 
 const PIPELINE_STEPS: Workflow[] = ["audio", "asr", "image", "prompts", "caption", "video"];
 
+/** mm:ss with one decimal, e.g. 0:07.3 / 2:03.4 */
+function stamp(seconds: unknown): string {
+  const value = typeof seconds === "number" ? seconds : Number(seconds) || 0;
+  const m = Math.floor(value / 60);
+  const rest = value - m * 60;
+  return `${m}:${rest.toFixed(1).padStart(4, "0")}`;
+}
+
+/** Episodes whose video finished with status "completed". */
+function videosDone(s: SeasonStatus): number {
+  return s.episodes.filter((ep) => {
+    const v = (ep.video ?? {}) as Record<string, unknown>;
+    return v.status === "completed";
+  }).length;
+}
+
 /** Step completion derived from the season status (PLAN-UI phase 5). */
 function stepDone(s: SeasonStatus, step: Workflow): boolean {
   switch (step) {
@@ -342,31 +365,34 @@ function PipelineCard(props: {
 
   return (
     <Card title="pipeline">
-      <div class="row">
+      <ol class="stepper" aria-label="pipeline steps">
         {PIPELINE_STEPS.map((step) => {
           const isCurrent = current === step;
           const isFailed = failed.startsWith(`${step}:`);
+          const done = stepDone(s, step);
+          const cls = isCurrent ? "current" : isFailed ? "failed" : done ? "done" : "";
           return (
-            <span key={step} class="row" style={{ gap: "5px" }}>
-              <Badge
-                state={isCurrent ? "running" : isFailed ? "failed" : stepDone(s, step) ? "done" : "pending"}
-                ok={isCurrent ? undefined : isFailed ? false : stepDone(s, step)}
-              />
-              <span class="muted">{step}</span>
-            </span>
+            <li
+              key={step}
+              class={`step ${cls}`.trim()}
+              title={isCurrent ? "running" : isFailed ? "failed" : done ? "done" : "pending"}
+            >
+              <span class="step-node" aria-hidden="true" />
+              <span class="step-name">{step}</span>
+            </li>
           );
         })}
-      </div>
-      <div class="row" style={{ marginTop: "12px" }}>
+      </ol>
+      <div class="row">
+        <button class="accent big" disabled={running} onClick={runPipeline}>
+          {running && !awaitingReview ? "running pipeline…" : "run pipeline"}
+        </button>
         <CheckField label="include asr" checked={includeAsr} onChange={setIncludeAsr} />
         <CheckField
           label="pause before video (review prompts)"
           checked={pauseBeforeVideo}
           onChange={setPauseBeforeVideo}
         />
-        <button class="accent" disabled={running} onClick={runPipeline}>
-          {running && !awaitingReview ? "running pipeline…" : "run pipeline"}
-        </button>
       </div>
       <p class="muted">
         Chain: audio → asr → image → prompts → caption → video. Completed steps are skipped
@@ -439,13 +465,15 @@ function ConfigCard(props: { account: string; season: string }) {
             onInput={(v) => set("episode_count", Number(v) || 0)}
           />
           <TextField
-            label="episode duration (s)"
+            label="duration (s)"
             value={String(config.episode_duration)}
             onInput={(v) => set("episode_duration", Number(v) || 0)}
           />
+        </div>
+        <div class="field-row">
           <TextField label="provider" value={config.provider} onInput={(v) => set("provider", v)} />
           <TextField
-            label="provider model"
+            label="model"
             value={config.provider_model}
             onInput={(v) => set("provider_model", v)}
           />
@@ -461,6 +489,8 @@ function ConfigCard(props: { account: string; season: string }) {
             value={config.aspect_ratio}
             onInput={(v) => set("aspect_ratio", v)}
           />
+        </div>
+        <div class="field-row">
           <TextField label="theme hint" value={config.theme} onInput={(v) => set("theme", v)} />
         </div>
         <p class="muted">
@@ -484,7 +514,838 @@ function ConfigCard(props: { account: string; season: string }) {
   );
 }
 
-function EpisodesTab(props: { status: SeasonStatus; reload: () => void }) {
+function AudioTab(props: { status: SeasonStatus }) {
+  const s = props.status;
+  const [config, setConfig] = useState<SeasonConfig | null>(null);
+  const [songInfo, setSongInfo] = useState<SongInfo | null>(null);
+  const [infoError, setInfoError] = useState("");
+  const [insights, setInsights] = useState<Record<string, unknown> | null>(null);
+  const [insightsRaw, setInsightsRaw] = useState("");
+  const [loudnorm, setLoudnorm] = useState<Record<string, unknown> | null>(null);
+  const [error, setError] = useState("");
+  const [src, setSrc] = useState("");
+  const [audioError, setAudioError] = useState("");
+  // custom transport state: the images are the seek bar, see SongTransport
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolume] = useState(1);
+
+  const songPath = config?.song_file ? `audio/${config.song_file}` : "";
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getSeasonConfig(s.account, s.season)
+      .then((config) => {
+        if (!cancelled) setConfig(config);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setError(err.message);
+      });
+    api
+      .getSongInfo(s.account, s.season)
+      .then((info) => {
+        if (!cancelled) setSongInfo(info);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setInfoError(err.message);
+      });
+    api
+      .artifactText(s.account, s.season, "audio/analysis/insights.json")
+      .then((text) => {
+        if (cancelled) return;
+        try {
+          setInsights(JSON.parse(text) as Record<string, unknown>);
+        } catch {
+          setInsightsRaw(text);
+        }
+      })
+      .catch(() => undefined); // no insights yet: not an error state for this tab
+    api
+      .artifactText(s.account, s.season, "audio/analysis/loudnorm.json")
+      .then((text) => {
+        if (cancelled) return;
+        try {
+          setLoudnorm(JSON.parse(text) as Record<string, unknown>);
+        } catch {
+          /* ignore malformed loudness report */
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [s.account, s.season]);
+
+  // rAF loop while playing: timeupdate only fires ~4x/s, the readout shows 0.1s
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const tick = () => {
+      const el = audioRef.current;
+      if (el) setCurrentTime(el.currentTime);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+
+  const seekToFraction = (fraction: number) => {
+    const el = audioRef.current;
+    if (!el || !el.duration) return;
+    const t = Math.min(1, Math.max(0, fraction)) * el.duration;
+    el.currentTime = t;
+    setCurrentTime(t);
+  };
+
+  // blob-fetch so playback works under bearer auth (an <audio src> can't send headers)
+  useEffect(() => {
+    setSrc("");
+    setAudioError("");
+    if (!songPath) return;
+    let objectUrl = "";
+    let cancelled = false;
+    api
+      .fetchArtifactBlobUrl(s.account, s.season, songPath)
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setSrc(url);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setAudioError(err.message);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [songPath, s.account, s.season]);
+
+  if (!s.analysis_exists) {
+    return (
+      <Card title="audio">
+        <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <Card title="song">
+        {config?.song_file ? (
+          <>
+            <p class="muted">{config.song_file}</p>
+            <SongArtwork account={s.account} season={s.season} />
+            {audioError ? (
+              <ErrorText error={audioError} />
+            ) : src ? (
+              <>
+                {/* hidden media element; the transport below + the images as seek bar */}
+                <audio
+                  key={src}
+                  ref={audioRef}
+                  src={src}
+                  preload="metadata"
+                  style={{ display: "none" }}
+                  onPlay={() => setPlaying(true)}
+                  onPause={() => setPlaying(false)}
+                  onEnded={() => setPlaying(false)}
+                  onLoadedMetadata={(event) =>
+                    setDuration(event.currentTarget.duration || 0)
+                  }
+                  onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+                />
+                <SongTransport
+                  playing={playing}
+                  currentTime={currentTime}
+                  duration={duration}
+                  volume={volume}
+                  onToggle={() => {
+                    const el = audioRef.current;
+                    if (!el) return;
+                    if (el.paused) void el.play();
+                    else el.pause();
+                  }}
+                  onVolume={(v) => {
+                    setVolume(v);
+                    if (audioRef.current) audioRef.current.volume = v;
+                  }}
+                />
+              </>
+            ) : (
+              <p class="muted">loading song…</p>
+            )}
+          </>
+        ) : (
+          <p class="muted">song file not set in the season config.</p>
+        )}
+        <ErrorText error={error} />
+      </Card>
+      <AudioImagesCard status={s} currentTime={currentTime} duration={duration} onSeek={seekToFraction} />
+      <SongInfoCard info={songInfo} error={infoError} />
+      <SongMetaCard info={songInfo} />
+      <Card title="Analysis">
+        {insights ? (
+          <table>
+            <tbody>
+              {insights.genre ? (
+                <tr>
+                  <td>genre</td>
+                  <td>{String(insights.genre)}</td>
+                </tr>
+              ) : null}
+              {insights.mood ? (
+                <tr>
+                  <td>mood</td>
+                  <td>{String(insights.mood)}</td>
+                </tr>
+              ) : null}
+              {insights.tempo_bpm !== undefined ? (
+                <tr>
+                  <td>tempo</td>
+                  <td class="mono">{String(insights.tempo_bpm)} bpm</td>
+                </tr>
+              ) : null}
+              {insights.key ? (
+                <tr>
+                  <td>key</td>
+                  <td>{String(insights.key)}</td>
+                </tr>
+              ) : null}
+              {insights.energy !== undefined ? (
+                <tr>
+                  <td>energy</td>
+                  <td class="mono">{String(insights.energy)} / 10</td>
+                </tr>
+              ) : null}
+              {Array.isArray(insights.instrumentation) && insights.instrumentation.length > 0 ? (
+                <tr>
+                  <td>instrumentation</td>
+                  <td>
+                    {(insights.instrumentation as unknown[])
+                      .map((item) => String(item))
+                      .join(", ")}
+                  </td>
+                </tr>
+              ) : null}
+              {typeof insights.vocals === "object" && insights.vocals !== null ? (
+                <tr>
+                  <td>vocals</td>
+                  <td>
+                    {(() => {
+                      const v = insights.vocals as Record<string, unknown>;
+                      const style = typeof v.style === "string" ? v.style : "";
+                      if (!v.present) return style ? `absent (${style})` : "absent";
+                      return style ? `present — ${style}` : "present";
+                    })()}
+                  </td>
+                </tr>
+              ) : null}
+              {typeof insights.time_signature === "string" && insights.time_signature ? (
+                <tr>
+                  <td>time signature</td>
+                  <td>{insights.time_signature}</td>
+                </tr>
+              ) : null}
+              {typeof insights.mix_character === "string" && insights.mix_character ? (
+                <tr>
+                  <td>mix character</td>
+                  <td>{insights.mix_character}</td>
+                </tr>
+              ) : null}
+              {Array.isArray(insights.sections) && insights.sections.length > 0 ? (
+                <tr>
+                  <td>sections</td>
+                  <td>
+                    <table>
+                      <tbody>
+                        {(insights.sections as Record<string, unknown>[]).map((section, i) => (
+                          <tr key={i}>
+                            <td>{String(section.label ?? "")}</td>
+                            <td class="mono">
+                              {stamp(section.start)}–{stamp(section.end)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        ) : insightsRaw ? (
+          <div class="textpanel mono">{insightsRaw}</div>
+        ) : (
+          <p class="muted">
+            no insights yet — rerun “audio” with --force to build the song analysis.
+          </p>
+        )}
+      </Card>
+      <Card title="loudness">
+        {loudnorm ? (
+          <table>
+            <tbody>
+              <tr>
+                <td>input loudness (LUFS-I)</td>
+                <td class="mono">{strOr(loudnorm.input_i)}</td>
+              </tr>
+              <tr>
+                <td>true peak (dBTP)</td>
+                <td class="mono">{strOr(loudnorm.input_tp)}</td>
+              </tr>
+              <tr>
+                <td>loudness range (LU)</td>
+                <td class="mono">{strOr(loudnorm.input_lra)}</td>
+              </tr>
+              <tr>
+                <td>output loudness (LUFS-I)</td>
+                <td class="mono">{strOr(loudnorm.output_i)}</td>
+              </tr>
+              <tr>
+                <td>true peak out (dBTP)</td>
+                <td class="mono">{strOr(loudnorm.output_tp)}</td>
+              </tr>
+              <tr>
+                <td>normalization</td>
+                <td class="mono">{strOr(loudnorm.normalization_type)}</td>
+              </tr>
+            </tbody>
+          </table>
+        ) : (
+          <p class="muted">no loudness report available.</p>
+        )}
+      </Card>
+      <MeasuredCard insights={insights} />
+    </>
+  );
+}
+
+/** Basic technical facts about the song file (ffprobe). */
+function SongInfoCard(props: { info: SongInfo | null; error: string }) {
+  if (props.error) return <Card title="info"><ErrorText error={props.error} /></Card>;
+  const info = props.info;
+  if (!info) return null;
+  const rows: [string, string][] = [];
+  if (info.format_name) rows.push(["container", info.format_name]);
+  if (info.codec_name) rows.push(["codec", info.codec_name]);
+  if (info.duration) rows.push(["duration", stamp(Number(info.duration))]);
+  if (info.bit_rate) rows.push(["bitrate", `${Math.round(Number(info.bit_rate) / 1000)} kbps`]);
+  if (info.sample_rate) rows.push(["sample rate", `${Number(info.sample_rate) / 1000} kHz`]);
+  if (info.channels !== undefined)
+    rows.push(["channels", `${info.channels} (${info.channel_layout || "?"})`]);
+  if (info.bits_per_raw_sample) rows.push(["bit depth", info.bits_per_raw_sample]);
+  if (info.size) rows.push(["file size", `${(Number(info.size) / (1024 * 1024)).toFixed(2)} MB`]);
+  return (
+    <Card title="info">
+      <table>
+        <tbody>
+          {rows.map(([label, value]) => (
+            <tr key={label}>
+              <td>{label}</td>
+              <td class="mono">{value}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+/** Embedded container metadata tags (title/artist/album/...). */
+function SongMetaCard(props: { info: SongInfo | null }) {
+  const tags = props.info?.tags;
+  return (
+    <Card title="metadata">
+      {tags && Object.keys(tags).length > 0 ? (
+        <table>
+          <tbody>
+            {Object.entries(tags).map(([key, value]) => (
+              <tr key={key}>
+                <td>{key}</td>
+                <td class="mono">{value}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p class="muted">no embedded metadata tags.</p>
+      )}
+    </Card>
+  );
+}
+
+/** Seconds as m:ss.d (0.1s precision) for the transport readout. */
+function fmtPrecise(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) seconds = 0;
+  const tenths = Math.round(seconds * 10);
+  const total = Math.floor(tenths / 10);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}.${tenths % 10}`;
+}
+
+/** Play/pause + volume + precise elapsed/total; seeking lives on the images. */
+function SongTransport(props: {
+  playing: boolean;
+  currentTime: number;
+  duration: number;
+  volume: number;
+  onToggle: () => void;
+  onVolume: (value: number) => void;
+}) {
+  return (
+    <div class="transport">
+      <button
+        type="button"
+        class="transport-play accent"
+        onClick={props.onToggle}
+        aria-label={props.playing ? "pause" : "play"}
+      >
+        {props.playing ? "⏸ pause" : "▶ play"}
+      </button>
+      <span class="transport-time mono">
+        {fmtPrecise(props.currentTime)} / {fmtPrecise(props.duration)}
+      </span>
+      <label class="transport-volume">
+        volume
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          value={props.volume}
+          onInput={(event) => props.onVolume(Number(event.currentTarget.value))}
+        />
+      </label>
+      <span class="muted">click or drag on the images below to move position</span>
+    </div>
+  );
+}
+
+/** The audio-analysis images the LLM is given (spectrograms + waveform).
+ * They double as the seek bar: x is track time, click/drag moves the playhead.
+ * Pitch/harmony facts ship as data (measurements → “measured music” rows),
+ * not as a constant-Q image. */
+const ANALYSIS_IMAGES: { name: string; label: string }[] = [
+  { name: "wave.png", label: "waveform" },
+  { name: "spec_full.png", label: "linear spectrogram" },
+  { name: "spec_side.png", label: "side (L-R) spectrogram" },
+];
+
+function AudioImagesCard(props: {
+  status: SeasonStatus;
+  currentTime: number;
+  duration: number;
+  onSeek: (fraction: number) => void;
+}) {
+  const s = props.status;
+  const fraction = props.duration > 0 ? props.currentTime / props.duration : 0;
+  // per-image visibility, remembered across sessions (localStorage)
+  const [hidden, setHidden] = useState<Record<string, boolean>>(() => {
+    try {
+      const stored = localStorage.getItem("audio-images-hidden");
+      return stored ? (JSON.parse(stored) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const toggle = (name: string) => {
+    setHidden((prev) => {
+      const next = { ...prev, [name]: !prev[name] };
+      try {
+        localStorage.setItem("audio-images-hidden", JSON.stringify(next));
+      } catch {
+        /* storage full/unavailable: visibility is best-effort */
+      }
+      return next;
+    });
+  };
+
+  const seekFrom = (event: { clientX: number; currentTarget: HTMLElement }) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width > 0) props.onSeek((event.clientX - rect.left) / rect.width);
+  };
+
+  return (
+    <Card title="analysis images">
+      <div class="image-stack">
+        {ANALYSIS_IMAGES.map((img) =>
+          hidden[img.name] ? (
+            <div key={img.name} class="image-hidden-row">
+              <span class="muted">{img.label}</span>
+              <button type="button" class="image-toggle" onClick={() => toggle(img.name)}>
+                show
+              </button>
+            </div>
+          ) : (
+            <div key={img.name} className="analysis-image">
+              <div
+                class="playhead-wrap seekable"
+                role="slider"
+                aria-label={`seek in ${img.label}`}
+                aria-valuemin={0}
+                aria-valuemax={Math.round(props.duration * 10) / 10}
+                aria-valuenow={Math.round(props.currentTime * 10) / 10}
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  seekFrom(event);
+                }}
+                onPointerMove={(event) => {
+                  if (event.buttons & 1) seekFrom(event);
+                }}
+              >
+                <ArtifactImage account={s.account} season={s.season} path={`audio/analysis/${img.name}`} />
+                <button
+                  type="button"
+                  class="image-toggle"
+                  aria-label={`hide ${img.label}`}
+                  title={`hide ${img.label}`}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={() => toggle(img.name)}
+                >
+                  hide
+                </button>
+                {fraction > 0 ? <div class="playhead" style={{ left: `${fraction * 100}%` }} /> : null}
+              </div>
+              <div class="muted">{img.label}</div>
+            </div>
+          ),
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/** Embedded cover art of the song; hidden when there is none. */
+function SongArtwork(props: { account: string; season: string }) {
+  const [src, setSrc] = useState("");
+
+  useEffect(() => {
+    let objectUrl = "";
+    let cancelled = false;
+    setSrc("");
+    api
+      .fetchArtworkBlobUrl(props.account, props.season)
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setSrc(url);
+      })
+      .catch(() => undefined); // 404: song carries no cover art
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [props.account, props.season]);
+
+  if (!src) return null;
+  return <img class="song-artwork" src={src} alt="album artwork" loading="lazy" />;
+}
+
+/** Computed (measured, not guessed) facts merged into insights.json. */
+function MeasuredCard(props: { insights: Record<string, unknown> | null }) {
+  const m = props.insights?.measured;
+  if (!m || typeof m !== "object") return null;
+  const measured = m as Record<string, unknown>;
+  const obj = (key: string) => {
+    const value = measured[key];
+    return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : null;
+  };
+  // measured numbers are floats with full precision; 2 decimals is plenty here
+  const num = (value: unknown): string =>
+    typeof value === "number" ? String(Math.round(value * 100) / 100) : strOr(value);
+  const lufs = obj("momentary_lufs");
+  const timeDomain = obj("time_domain");
+  const spectral = obj("spectral");
+  const phase = obj("phase_correlation");
+  const onsets = obj("onsets");
+  const musicData = obj("music");
+  const musicKey =
+    musicData && musicData.key !== null && typeof musicData.key === "object"
+      ? (musicData.key as Record<string, unknown>)
+      : null;
+  const bass = musicData && Array.isArray(musicData.bass) ? (musicData.bass as Record<string, unknown>[]) : null;
+  return (
+    <Card title="measurements">
+      <table>
+        <tbody>
+          {measured.duration_s !== undefined ? (
+            <tr>
+              <td>duration</td>
+              <td class="mono">{stamp(measured.duration_s)}</td>
+            </tr>
+          ) : null}
+          {lufs ? (
+            <tr>
+              <td>momentary loudness</td>
+              <td class="mono">
+                {strOr(lufs.min)}–{strOr(lufs.max)} LUFS (avg {strOr(lufs.avg)}, {strOr(
+                  lufs.samples,
+                )}{" "}
+                samples)
+              </td>
+            </tr>
+          ) : null}
+          {timeDomain ? (
+            <tr>
+              <td>levels (RMS / peak / crest)</td>
+              <td class="mono">
+                {num(timeDomain.rms_level_db)} / {num(timeDomain.peak_level_db)} /{" "}
+                {num(timeDomain.crest_factor_db)} dB
+              </td>
+            </tr>
+          ) : null}
+          {spectral ? (
+            <tr>
+              <td>spectral brightness (centroid)</td>
+              <td class="mono">
+                avg {num(spectral.centroid_avg)} Hz (max {num(spectral.centroid_max)})
+              </td>
+            </tr>
+          ) : null}
+          {spectral ? (
+            <tr>
+              <td>spectral change (flux)</td>
+              <td class="mono">
+                avg {num(spectral.flux_avg)} (max {num(spectral.flux_max)})
+              </td>
+            </tr>
+          ) : null}
+          {phase ? (
+            <tr>
+              <td>stereo correlation</td>
+              <td class="mono">avg {num(phase.avg)}</td>
+            </tr>
+          ) : null}
+          {onsets && Array.isArray(onsets.points) ? (
+            <tr>
+              <td>onsets</td>
+              <td>
+                {strOr(onsets.count)} detected ({strOr(onsets.per_minute)}/min)
+                <details>
+                  <summary class="muted">show points</summary>
+                  <div class="mono">
+                    {(onsets.points as unknown[])
+                      .map((point) => stamp(point))
+                      .join(", ")}
+                  </div>
+                </details>
+              </td>
+            </tr>
+          ) : null}
+          {musicKey ? (
+            <tr>
+              <td>measured key</td>
+              <td class="mono">
+                {strOr(musicKey.note)} {strOr(musicKey.scale)} (confidence {num(musicKey.salience)}
+                {musicKey.runner_up
+                  ? `, runner-up ${strOr(musicKey.runner_up)} ${num(musicKey.runner_up_salience)}`
+                  : ""}
+                )
+              </td>
+            </tr>
+          ) : null}
+          {bass && bass.length > 0 ? (
+            <tr>
+              <td>bass pitch timeline</td>
+              <td>
+                <table>
+                  <tbody>
+                    {bass.map((entry, i) => (
+                      <tr key={i}>
+                        <td class="mono">
+                          {stamp(entry.start)}–{stamp(entry.end)}
+                        </td>
+                        <td class="mono">{strOr(entry.pitch_class)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </td>
+            </tr>
+          ) : null}
+          {measured.tags && typeof measured.tags === "object" ? (
+            <tr>
+              <td>file tags</td>
+              <td class="mono">
+                {Object.entries(measured.tags as Record<string, unknown>)
+                  .map(([k, v]) => `${k}=${String(v)}`)
+                  .join(", ")}
+              </td>
+            </tr>
+          ) : null}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+function strOr(value: unknown): string {
+  return value === undefined || value === null ? "—" : String(value);
+}
+
+function ImageTab(props: { status: SeasonStatus }) {
+  const s = props.status;
+  const [selected, setSelected] = useState("");
+
+  return (
+    <>
+      <Card title="images">
+        {s.images.length === 0 ? (
+          <p class="muted">
+            no images yet — upload a character image and run “image” in the workspace tab.
+          </p>
+        ) : (
+          <div class="grid">
+            {s.images.map((img) => (
+              <button
+                key={img.name}
+                class={img.name === selected ? "pressed" : ""}
+                onClick={() => setSelected(img.name)}
+                title={img.name}
+              >
+                <ArtifactImage account={s.account} season={s.season} path={`image/${img.name}`} />
+                <div class="muted">{img.name}</div>
+              </button>
+            ))}
+          </div>
+        )}
+      </Card>
+      <ImageDetails status={s} selected={selected} />
+    </>
+  );
+}
+
+/** Full analysis details for the selected season image (character/style JSON). */
+function ImageDetails(props: { status: SeasonStatus; selected: string }) {
+  const s = props.status;
+  const [json, setJson] = useState<Record<string, unknown> | null>(null);
+  const [raw, setRaw] = useState("");
+  const [error, setError] = useState("");
+  const [loaded, setLoaded] = useState(false);
+
+  const isChar = props.selected.startsWith("char-");
+  const isStyle = props.selected.startsWith("style-");
+  const analysisPath =
+    props.selected && (isChar || isStyle)
+      ? `image/analysis/${isChar ? "character" : "style"}.json`
+      : "";
+
+  useEffect(() => {
+    setJson(null);
+    setRaw("");
+    setError("");
+    setLoaded(false);
+    if (!analysisPath) return;
+    api
+      .artifactText(s.account, s.season, analysisPath)
+      .then((text) => {
+        try {
+          setJson(JSON.parse(text) as Record<string, unknown>);
+        } catch {
+          setRaw(text);
+        }
+        setLoaded(true);
+      })
+      .catch((err: Error) => {
+        setError(`no ${isChar ? "character" : "style"} analysis yet — run “image” first: ${err.message}`);
+        setLoaded(true);
+      });
+  }, [analysisPath, s.account, s.season, isChar, isStyle]);
+
+  if (!props.selected) {
+    return (
+      <Card title="details">
+        <p class="muted">select an image to see its analysis details.</p>
+      </Card>
+    );
+  }
+  const img = s.images.find((candidate) => candidate.name === props.selected);
+  return (
+    <Card title={`details: ${props.selected}`}>
+      <table>
+        <tbody>
+          <tr>
+            <td>kind</td>
+            <td>{isChar ? "character" : isStyle ? "style reference" : "other image"}</td>
+          </tr>
+          <tr>
+            <td>size</td>
+            <td class="mono">{img ? `${(img.size / 1024).toFixed(0)} KB` : "—"}</td>
+          </tr>
+          <tr>
+            <td>analysis</td>
+            <td>
+              {isChar || isStyle ? (
+                <Badge
+                  state={loaded ? (json || raw ? "done" : "failed") : "pending"}
+                />
+              ) : (
+                <Badge state="none" />
+              )}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <ErrorText error={error} />
+      {json ? <AnalysisDetails json={json} /> : null}
+      {raw && !json ? (
+        <>
+          <h3 style={{ marginTop: "14px" }}>{analysisPath}</h3>
+          <div class="textpanel mono">{raw}</div>
+        </>
+      ) : null}
+    </Card>
+  );
+}
+
+/** Render a character/style analysis JSON as labelled sections. */
+function AnalysisDetails(props: { json: Record<string, unknown> }) {
+  const LABELS: Record<string, string> = {
+    name: "name",
+    description: "description",
+    appearance: "appearance",
+    palette: "palette",
+    outfit: "outfit",
+    "camera-language": "camera language",
+    "character-description": "character description (pixverse)",
+  };
+  const entries = Object.entries(props.json);
+  return (
+    <>
+      <h3 style={{ marginTop: "14px" }}>analysis</h3>
+      <table>
+        <tbody>
+          {entries.map(([key, value]) => (
+            <tr key={key}>
+              <td>{LABELS[key] ?? key}</td>
+              <td>
+                {Array.isArray(value) ? (
+                  <ul class="mono" style={{ margin: 0, paddingLeft: "18px" }}>
+                    {value.map((v, i) => (
+                      <li key={i}>{String(v)}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <span style={{ whiteSpace: "pre-wrap" }}>{String(value ?? "")}</span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
   const s = props.status;
   const [selected, setSelected] = useState<string>("");
   const [promptText, setPromptText] = useState("");
@@ -496,6 +1357,10 @@ function EpisodesTab(props: { status: SeasonStatus; reload: () => void }) {
   // edit mode for prompts/captions (PLAN-UI phase 3)
   const [editing, setEditing] = useState<"" | "prompt" | "caption">("");
   const [draft, setDraft] = useState("");
+  // inline playback for episodes that already have a rendered video
+  const [playing, setPlaying] = useState("");
+  const [videoSrc, setVideoSrc] = useState("");
+  const [videoError, setVideoError] = useState("");
 
   const loadSeqRef = useRef(0);
 
@@ -509,6 +1374,7 @@ function EpisodesTab(props: { status: SeasonStatus; reload: () => void }) {
       setError("");
       setEditing("");
       setDraft("");
+      setPlaying("");
       if (!episode) return;
       api
         .promptText(s.account, s.season, episode)
@@ -604,32 +1470,261 @@ function EpisodesTab(props: { status: SeasonStatus; reload: () => void }) {
     return Boolean(v.wire_request);
   }
 
+  /** Playable video file name for an episode, or "" when it has no video yet. */
+  function videoFile(episode: string): string {
+    const ep = s.episodes.find((item) => item.id === episode);
+    const v = (ep?.video ?? {}) as Record<string, unknown>;
+    const file = typeof v.file === "string" ? v.file : "";
+    // the manifest entry exists but the file may be missing on disk; the
+    // videos list is the source of truth for what is actually playable
+    return file && s.videos.some((candidate) => candidate.name === file) ? file : "";
+  }
+
+  /** Sane per-episode state for the badge: file state wins over manifest states. */
+  function episodeState(ep: SeasonStatus["episodes"][number]): string {
+    const v = (ep.video ?? {}) as Record<string, unknown>;
+    const file = videoFile(ep.id);
+    const vf = file ? s.videos.find((candidate) => candidate.name === file) : undefined;
+    if (vf) return vf.state;
+    return (
+      (typeof v.compress === "string" && v.compress) ||
+      (typeof v.status === "string" && v.status) ||
+      "none"
+    );
+  }
+
+  /** One row click = select + load texts + auto-open the player when a file exists. */
+  function selectRow(ep: SeasonStatus["episodes"][number]) {
+    setSelected(ep.id);
+    load(ep.id); // load() clears playing first; final setPlaying wins within the batch
+    setPlaying(videoFile(ep.id));
+  }
+
+  function selectFile(name: string) {
+    setSelected(name);
+    load("");
+    setPlaying(name);
+  }
+
+  // blob-fetch playback under bearer auth (a <video src> can't send headers)
+  useEffect(() => {
+    if (!playing) return;
+    let cancelled = false;
+    let objectUrl = "";
+    setVideoSrc("");
+    setVideoError("");
+    api
+      .fetchVideoBlobUrl(s.account, s.season, playing)
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setVideoSrc(url);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setVideoError(err.message);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [playing, s.account, s.season]);
+
+  const selEp = s.episodes.find((ep) => ep.id === selected);
+  const selV = ((selEp?.video ?? {}) as Record<string, unknown>);
+  const selFile = selected && !selEp ? s.videos.find((v) => v.name === selected) : undefined;
+
+  // stamp() is module-scope (shared with AudioTab)
+
   return (
-    <Card title="episodes">
-      {s.episodes.length === 0 ? (
+    <Card title="videos">
+      {s.episodes.length === 0 && s.videos.length === 0 ? (
         <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
       ) : (
         <>
-          <div class="row">
-            {s.episodes.map((ep) => (
-              <button
-                key={ep.id}
-                class={ep.id === selected ? "pressed" : ""}
-                onClick={() => {
-                  setSelected(ep.id);
-                  load(ep.id);
-                }}
-              >
-                {ep.id} ({ep.start.toFixed(0)}–{ep.end.toFixed(0)}s)
-              </button>
-            ))}
-          </div>
-          {selected ? (
+          <table class="video-table">
+            <thead>
+              <tr>
+                <th>episode</th>
+                <th>from</th>
+                <th>to</th>
+                <th>len</th>
+                <th>state</th>
+                <th>size</th>
+                <th>file</th>
+                <th>error</th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.episodes.map((ep) => {
+                const file = videoFile(ep.id);
+                const vf = file ? s.videos.find((candidate) => candidate.name === file) : undefined;
+                const v = (ep.video ?? {}) as Record<string, unknown>;
+                const err =
+                  (typeof v.compress_error === "string" && v.compress_error) ||
+                  (typeof v.error === "string" && v.error) ||
+                  "";
+                return (
+                  <tr
+                    key={ep.id}
+                    class={ep.id === selected ? "active" : ""}
+                    tabIndex={0}
+                    role="button"
+                    aria-pressed={ep.id === selected}
+                    onClick={() => selectRow(ep)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        selectRow(ep);
+                      }
+                    }}
+                  >
+                    <td>{ep.id}</td>
+                    <td class="mono">{stamp(ep.start)}</td>
+                    <td class="mono">{stamp(ep.end)}</td>
+                    <td class="mono">{(ep.end - ep.start).toFixed(1)}s</td>
+                    <td>
+                      <Badge state={episodeState(ep)} />
+                    </td>
+                    <td class="mono">
+                      {vf ? `${Math.round(vf.size / 1024 / 1024)} MB` : "—"}
+                    </td>
+                    <td class="mono" title={file || undefined}>
+                      {file ?? "no video yet"}
+                    </td>
+                    <td class="error-cell" title={err || undefined}>
+                      {err}
+                    </td>
+                  </tr>
+                );
+              })}
+              {s.videos
+                .filter((v) => !s.episodes.some((ep) => videoFile(ep.id) === v.name))
+                .map((v) => (
+                  <tr
+                    key={v.name}
+                    class={v.name === selected ? "active" : ""}
+                    tabIndex={0}
+                    role="button"
+                    aria-pressed={v.name === selected}
+                    onClick={() => selectFile(v.name)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        selectFile(v.name);
+                      }
+                    }}
+                  >
+                    <td colspan={4}>—</td>
+                    <td>
+                      <Badge state={v.state} />
+                    </td>
+                    <td class="mono">{Math.round(v.size / 1024 / 1024)} MB</td>
+                    <td class="mono">{v.name}</td>
+                    <td class="error-cell" />
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+          {selEp || selFile ? (
             <>
-              <div class="row" style={{ margin: "12px 0" }}>
-                <button disabled={Boolean(busy)} onClick={() => regenerate("prompts")}>
-                  {busy === "prompts" ? "regenerating…" : "regenerate prompt"}
-                </button>
+              {selEp ? (
+                <div style={{ marginTop: "14px" }}>
+                  <h3>details</h3>
+                  <table>
+                    <tbody>
+                      <tr>
+                        <td>state</td>
+                        <td>
+                          <Badge state={episodeState(selEp)} />
+                        </td>
+                      </tr>
+                      {typeof selV.provider === "string" && selV.provider ? (
+                        <tr>
+                          <td>provider</td>
+                          <td>
+                            {selV.provider} / {typeof selV.model === "string" ? selV.model : ""}
+                          </td>
+                        </tr>
+                      ) : null}
+                      {selV.request_id ? (
+                        <tr>
+                          <td>request</td>
+                          <td class="mono">{String(selV.request_id)}</td>
+                        </tr>
+                      ) : null}
+                      {typeof selV.credits === "number" ? (
+                        <tr>
+                          <td>credits</td>
+                          <td>{String(selV.credits)}</td>
+                        </tr>
+                      ) : null}
+                      {typeof selV.started_at === "string" && selV.started_at ? (
+                        <tr>
+                          <td>started</td>
+                          <td class="mono">{selV.started_at}</td>
+                        </tr>
+                      ) : null}
+                      {typeof selV.finished_at === "string" && selV.finished_at ? (
+                        <tr>
+                          <td>finished</td>
+                          <td class="mono">{selV.finished_at}</td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+              {selFile ? (
+                <div class="field" style={{ marginTop: "14px" }}>
+                  <h3>{selFile.name}</h3>
+                  <p class="muted">
+                    {Math.round(selFile.size / 1024 / 1024)} MB · <Badge state={selFile.state} />
+                  </p>
+                  {videoError ? (
+                    <ErrorText error={videoError} />
+                  ) : videoSrc ? (
+                    <video key={videoSrc} controls src={videoSrc} />
+                  ) : (
+                    <p class="muted">loading video…</p>
+                  )}
+                </div>
+              ) : null}
+              {videoFile(selected) ? (
+                <div class="field" style={{ marginTop: "14px" }}>
+                  <h3>video</h3>
+                  <div class="row">
+                    {playing === videoFile(selected) ? (
+                      <button class="subtle small" onClick={() => setPlaying("")}>
+                        hide video
+                      </button>
+                    ) : (
+                      <button onClick={() => setPlaying(videoFile(selected))}>
+                        play {videoFile(selected)}
+                      </button>
+                    )}
+                  </div>
+                  {playing === videoFile(selected) ? (
+                    <div style={{ marginTop: "10px" }}>
+                      {videoError ? (
+                        <ErrorText error={videoError} />
+                      ) : videoSrc ? (
+                        <video key={videoSrc} controls src={videoSrc} />
+                      ) : (
+                        <p class="muted">loading video…</p>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              {selEp ? (
+                <>
+                  <div class="row" style={{ margin: "12px 0" }}>
+                    <button disabled={Boolean(busy)} onClick={() => regenerate("prompts")}>
+                      {busy === "prompts" ? "regenerating…" : "regenerate prompt"}
+                    </button>
                 <button disabled={Boolean(busy)} onClick={() => regenerate("caption")}>
                   {busy === "caption" ? "regenerating…" : "regenerate caption"}
                 </button>
@@ -699,106 +1794,11 @@ function EpisodesTab(props: { status: SeasonStatus; reload: () => void }) {
               ) : (
                 <div class="textpanel mono">{captionText}</div>
               )}
+                </>
+              ) : null}
             </>
-          ) : (
-            <p class="muted">select an episode.</p>
-          )}
-          <ErrorText error={error} />
-        </>
-      )}
-    </Card>
-  );
-}
-
-function VideosTab(props: { status: SeasonStatus }) {
-  const s = props.status;
-  const [playing, setPlaying] = useState("");
-  const [videoSrc, setVideoSrc] = useState("");
-  const [videoError, setVideoError] = useState("");
-
-  // blob-fetch so playback works under bearer auth (a <video src> can't send headers)
-  useEffect(() => {
-    if (!playing) return;
-    let objectUrl = "";
-    let cancelled = false;
-    setVideoSrc("");
-    setVideoError("");
-    api
-      .fetchVideoBlobUrl(s.account, s.season, playing)
-      .then((url) => {
-        if (cancelled) {
-          URL.revokeObjectURL(url);
-          return;
-        }
-        objectUrl = url;
-        setVideoSrc(url);
-      })
-      .catch((err: Error) => {
-        if (!cancelled) setVideoError(err.message);
-      });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [playing, s.account, s.season]);
-
-  return (
-    <Card title="video gallery">
-      {s.videos.length === 0 ? (
-        <p class="muted">no videos yet — run “video” in the workspace tab.</p>
-      ) : (
-        <>
-          <table>
-            <thead>
-              <tr>
-                <th>episode</th>
-                <th>video state</th>
-                <th>request</th>
-                <th>error</th>
-              </tr>
-            </thead>
-            <tbody>
-              {s.episodes.map((ep) => {
-                const v = (ep.video ?? {}) as Record<string, unknown>;
-                const compress = typeof v.compress === "string" ? v.compress : "";
-                const status = typeof v.status === "string" ? v.status : "";
-                const compressError = typeof v.compress_error === "string" ? v.compress_error : "";
-                return (
-                  <tr key={ep.id}>
-                    <td>{ep.id}</td>
-                    <td>
-                      <Badge state={compress || status || "none"} />
-                    </td>
-                    <td class="mono">{typeof v.request_id === "string" ? v.request_id : ""}</td>
-                    <td>{compressError || (typeof v.error === "string" ? v.error : "")}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          <h3 style={{ marginTop: "16px" }}>files</h3>
-          <div class="row">
-            {s.videos.map((v) => (
-              <button
-                key={v.name}
-                class={v.name === playing ? "pressed" : ""}
-                onClick={() => setPlaying(v.name)}
-              >
-                {v.name}
-              </button>
-            ))}
-          </div>
-          {playing ? (
-            <div style={{ marginTop: "14px" }}>
-              {videoError ? (
-                <ErrorText error={videoError} />
-              ) : videoSrc ? (
-                <video key={videoSrc} controls src={videoSrc} />
-              ) : (
-                <p class="muted">loading video…</p>
-              )}
-            </div>
           ) : null}
+          <ErrorText error={error} />
         </>
       )}
     </Card>
@@ -941,18 +1941,22 @@ function ArtifactsTab(props: { status: SeasonStatus }) {
               ))}
           </div>
           <h3 style={{ marginTop: "14px" }}>files</h3>
-          <div class="row">
+          <ul class="navlist" aria-label={`${section} files`}>
             {list.map((f) => (
-              <button
-                key={f.path}
-                class={f.path === selected ? "pressed" : ""}
-                onClick={() => setSelected(f.path)}
-                title={f.path}
-              >
-                {f.path} ({Math.round(f.size / 1024)}kb)
-              </button>
+              <li key={f.path}>
+                <button
+                  type="button"
+                  class={`navlist-item ${f.path === selected ? "active" : ""}`.trim()}
+                  aria-pressed={f.path === selected}
+                  onClick={() => setSelected(f.path)}
+                  title={f.path}
+                >
+                  <span class="name">{f.path.split("/").pop()}</span>
+                  <span class="meta">{Math.round(f.size / 1024)} KB</span>
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
         </Card>
       ))}
       {selected ? (

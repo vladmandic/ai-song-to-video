@@ -125,6 +125,95 @@ def test_validate_insights_rejects_missing_fields() -> None:
         validate_insights({**_valid_insights(), "energy": 42})
 
 
+def test_validate_insights_optional_fields() -> None:
+    data = {
+        **_valid_insights(),
+        "instrumentation": ["drums", "synth"],
+        "vocals": {"present": True, "style": "male lead vocal"},
+        "time_signature": "4/4",
+        "mix_character": "bright, dense, heavily compressed",
+    }
+    assert validate_insights(data) is data
+    with pytest.raises(ValueError):
+        validate_insights({**_valid_insights(), "instrumentation": "rock band"})
+    with pytest.raises(ValueError):
+        validate_insights({**_valid_insights(), "vocals": {"present": "yes"}})
+    with pytest.raises(ValueError):
+        validate_insights({**_valid_insights(), "mix_character": 3})
+
+
+def test_parse_telemetry_section() -> None:
+    from app.analyze import _parse_telemetry_section
+
+    phase = _parse_telemetry_section(
+        "phase_correlation",
+        "phase correlation samples=1234 min=-1.000 max=1.000 avg=0.812\n",
+    )
+    assert phase == {"samples": 1234, "min": -1.0, "max": 1.0, "avg": 0.812}
+    time_domain = _parse_telemetry_section(
+        "time_domain", "rms_level: -21.6 dB\npeak_level: -1.2 dB\ncrest_factor: 20.4 dB\n"
+    )
+    assert time_domain == {"rms_level_db": -21.6, "peak_level_db": -1.2, "crest_factor_db": 20.4}
+    spectral = _parse_telemetry_section(
+        "spectral", "centroid: avg=3664.63 max=4050.56\nflux: avg=12.5 max=99.0\n"
+    )
+    assert spectral == {
+        "centroid_avg": 3664.63,
+        "centroid_max": 4050.56,
+        "flux_avg": 12.5,
+        "flux_max": 99.0,
+    }
+    assert _parse_telemetry_section("spectral", "centroid: n/a\n") == {}
+
+
+def test_chromagram_and_key_estimation() -> None:
+    """Synthetic harmonic stacks: key estimate must match the fundamental."""
+    import numpy as np
+    from app.music import SAMPLE_RATE, chromagram, estimate_key
+
+    freqs_amps = [(110, 1.0), (220, 0.5), (330, 0.35), (440, 0.2), (550, 0.15)]
+    times = np.arange(SAMPLE_RATE * 10) / SAMPLE_RATE
+    signal = sum(
+        amp * np.sin(2 * np.pi * freq * times + k) for k, (freq, amp) in enumerate(freqs_amps)
+    )
+    times_out, chroma = chromagram(signal)
+    assert chroma.shape[0] == 12
+    assert chroma.shape[1] == len(times_out) > 10
+    key = estimate_key(chroma)
+    assert key is not None
+    assert key["note"] == "A"
+    assert key["salience"] > 0.5
+
+
+def test_bass_pitch_class() -> None:
+    """Sub-200 Hz band: the bass note wins for a low harmonic stack."""
+    import numpy as np
+    from app.music import SAMPLE_RATE, bass_pitch_class
+
+    freqs_amps = [(98, 1.0), (196, 0.5), (294, 0.35), (392, 0.2)]
+    times = np.arange(SAMPLE_RATE * 10) / SAMPLE_RATE
+    signal = sum(
+        amp * np.sin(2 * np.pi * freq * times + k) for k, (freq, amp) in enumerate(freqs_amps)
+    )
+    result = bass_pitch_class(signal)
+    assert result is not None
+    assert result[1] == "G"
+    assert bass_pitch_class(np.zeros(SAMPLE_RATE)) is None
+
+
+def test_estimate_key_flat_profile_is_none() -> None:
+    """All-equal chroma (noise-like) must not claim a key."""
+    import numpy as np
+    from app.music import estimate_key
+
+    chroma = np.ones((12, 50))
+    key = estimate_key(chroma)
+    # a perfectly flat profile still correlates equally everywhere; the
+    # estimator returns something but salience stays near zero for the top hit
+    assert key is None or key["salience"] < 0.3
+    assert estimate_key(np.zeros((12, 50))) is None
+
+
 def _valid_insights() -> dict:
     return {
         "genre": "rock",

@@ -4,6 +4,29 @@ status: done - all phases (0-7) implemented 2026-12-19: eslint, theme system,
 uploads, settings/config editing, editable prompts/captions, artifact viewers,
 client-side pipeline orchestration, delete actions, and phase-7 observability
 (per-run logs, SSE run events, dashboard, season copy, zip export).
+
+Post-plan UI/UX redesign (2026-12-21): hero + pipeline explainer + create CTA on
+the projects view; accounts as cards with season chips and inline stats; create
+form grouped into basics/media/collapsible advanced provider settings; sticky
+translucent topbar with brand mark and icon controls; season view gains a
+summary header (step/video progress), segmented tabs with counts, and a visual
+pipeline stepper replacing the badge row; themed file-picker buttons. Neumorphic
+depth softened throughout (smaller shadow radii, lighter insets, reduced radii).
+Long button rows replaced with nav lists (`navlist` rows with filename + size,
+active-row highlight) for videos-tab files and artifacts-tab files. Account
+cards show a character thumbnail via new `GET /projects/{account}/character`
+(newest `char-*` image across seasons; cards hide it on 404). lint/test/build
+pass; both themes verified in-browser.
+
+Post-plan follow-ups (2026-12-21, cont.): projects view renamed accounts ->
+workspaces and season-creation labels -> "new project"; uniform 12px control
+radii and 18px panel radii; topbar restyled as a rounded raised panel; ambient
+viewport-wide background; creation panel is opt-in (hero "+ new project" CTA,
+panel hidden when workspaces exist). The asr device moved out of the
+per-season run card into the main settings: `project/config.json` gains a
+top-level `asr_device` field (env override `SOCIALS_ASR_DEVICE`), `GET/PUT
+/settings` expose it, and asr runs resolve the device from the main config
+(falls back to cuda-else-cpu auto-detect when empty).
 scope: extends TASK.md workflows 8 + 9 (api server, client interface) into a
 full pipeline-management UI: eslint enforcement, light/dark theming, file
 uploads, global + season settings management, per-step artifact viewing,
