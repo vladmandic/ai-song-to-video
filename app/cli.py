@@ -19,6 +19,7 @@ usage: socials <command> [options]
 commands:
   init           initialize a season project
   audio          analyze season audio
+  madmom         beat/downbeat analysis (deterministic timing telemetry)
   asr            extract vocals + lyrics
   image          analyze character/style images
   prompts        generate per-episode video prompts
@@ -31,11 +32,12 @@ run `socials <command> --help` for per-command options.
 
 
 def _dispatch() -> dict[str, Callable[[list[str] | None], int]]:
-    from app import analyze, analyze_image, asr, caption, init, prompts, server, video
+    from app import analyze, analyze_image, asr, caption, init, madmom, prompts, server, video
 
     return {
         "init": init.main,
         "audio": analyze.main,
+        "madmom": madmom.main,
         "image": analyze_image.main,
         "asr": asr.main,
         "prompts": prompts.main,

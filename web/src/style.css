@@ -302,6 +302,39 @@ body {
   margin: 0;
 }
 
+.card.collapsed .card-head {
+  margin-bottom: 0;
+}
+
+.card-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 1;
+}
+
+/* triangle chevron toggling the card body (collapse per-card, remembered) */
+.card-collapse {
+  padding: 4px 6px;
+  font-size: 12px;
+  margin: 4px;
+  line-height: 1;
+  color: var(--text-dim);
+  background: none;
+  box-shadow: none;
+  border: none;
+}
+
+.card-collapse:hover {
+  color: var(--accent);
+}
+
+/* edge-to-edge card: media fills the whole panel with no padding */
+.card.flush {
+  padding: 0;
+  overflow: hidden;
+}
+
 .card-group {
   margin-top: 6px;
 }
@@ -929,15 +962,33 @@ video {
     -3px -3px 8px var(--shadow-light);
 }
 
-/* embedded song cover art (audio tab) */
+/* embedded song cover art (audio tab): flush card whose artwork bleeds to
+   the card edge on the right (no padding on the art side) */
+.card.song-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.song-card {
+  display: flex;
+  align-items: stretch;
+}
+
+.song-main {
+  flex: 1;
+  min-width: 0;
+  /* controls anchor to the card bottom; padding keeps them off the edges */
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 22px;
+}
+
 .song-artwork {
-  width: 140px;
-  max-width: 100%;
-  border-radius: var(--radius-sm);
-  margin-bottom: 10px;
-  box-shadow:
-    4px 4px 10px var(--shadow-dark),
-    -3px -3px 8px var(--shadow-light);
+  width: 256px;
+  flex: none;
+  border-radius: 0;
+  object-fit: cover;
 }
 
 /* playback position marker drawn over the analysis images whose x-axis is
@@ -1001,13 +1052,97 @@ video {
 .image-stack {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 0;
 }
 
 .image-stack .analysis-image img {
+  display: block;
   width: 100%;
   height: auto;
   object-fit: contain;
+}
+
+/* analysis image spans the whole flush card edge-to-edge; the stem label
+   floats over the image's left side instead of reserving a column */
+.analysis-row {
+  position: relative;
+}
+
+.analysis-row .stem-label {
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%) rotate(180deg);
+  z-index: 2;
+  pointer-events: none;
+  text-shadow: 0 0 4px var(--bg-raised, #000);
+}
+
+/* the image is the seek bar: it must span the full remaining width */
+.analysis-plot {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* song sections from insights.json, drawn as shaded bands over the waveform;
+   the label chip is click-to-seek and must not trigger the underlying seek */
+.section-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.section-chip {
+  position: absolute;
+  top: 4px;
+  left: 3px;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text);
+  background: color-mix(in srgb, var(--bg-raise, var(--shadow-light)) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: 6px;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.section-chip:hover {
+  opacity: 1;
+  color: var(--accent);
+}
+
+/* bass pitch timeline as ticks along the bottom edge of the waveform;
+   each tick spans its time bucket and carries the dominant pitch class */
+.bass-tick {
+  position: absolute;
+  bottom: 0;
+  height: 18px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  pointer-events: auto;
+  overflow: visible;
+}
+
+.bass-tick span {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 3px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--bg-raise, var(--shadow-light)) 80%, transparent);
+  border-radius: 4px 4px 0 0;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 /* stems list (asr tab): rotated stem name at the left of an equal-height

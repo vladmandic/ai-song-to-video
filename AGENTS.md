@@ -13,9 +13,9 @@ Structure:
 
 - `app/` - all application code (single `app` package built with uv_build, `module-root = "."`).
   - `app/logger.py` - the only logging module. Use its `log` object everywhere.
-  - `app/cli.py` - `socials` dispatcher: `init`, `audio`, `image`, `asr`,
-    `prompts`, `caption`, `video`, `serve` subcommands; each workflow module also
-    runs standalone as `python -m app.<name>`.
+  - `app/cli.py` - `socials` dispatcher: `init`, `audio`, `madmom`, `image`,
+    `asr`, `prompts`, `caption`, `video`, `serve` subcommands; each workflow
+    module also runs standalone as `python -m app.<name>`.
   - `app/server.py` + `app/api_models.py` - FastAPI REST server under `/api/v1`
     (run registry mirrored to `project/runs.json` + per-run logs in
     `project/runs/<run-id>.log`; optional bearer auth via `SOCIALS_API_KEY`;
@@ -24,11 +24,22 @@ Structure:
   - `app/prompts.py`, `app/caption.py`, `app/video.py` - prompt generation,
     per-episode captions, and video generation + 7b audio re-mux + 7c AV1
     compression (manifest at `<season>/video/manifest.json`).
+- `app/madmom.py` - beat/downbeat analysis workflow (`socials madmom`):
+  runs the `madmom/` submodule analysis on the season song, writes
+  `<season>/audio/analysis/madmom.json`; `analyze` (episode cut snapping) and
+  `prompts` (beat/drop telemetry) consume it when the song sha matches, and
+  fall back to their pre-madmom behavior otherwise.
 - `web/` - web client: Vite + Preact + TypeScript (signals), plain-CSS neumorphism.
   Not part of the uv workspace; own `package.json` (`npm install`, `npm run dev`,
   `npm run build`, `npm test`). Dev mode proxies `/api` to `:8000`.
 - `client/` - git submodule: unified media-generation client (providers: kie, fal, luma, pixverse, byteplus, vidlab, higgsfield, runware, seeapi). Package name is `cli`. Has its own `AGENTS.md`, `pyproject.toml`, and `venv/` conventions.
 - `lyrics/` - git submodule: voice separation (demucs) and lyrics extraction (qwen3-asr, gemini). Has its own `AGENTS.md` and venv conventions.
+- `madmom/` - git submodule (Echonos-Madmom): rewritten madmom library plus a
+  `src/analysis.py` analysis layer (beat/downbeat tracking, rms energy, drop
+  detection, onsets). Packaged as the `echonos-madmom` uv workspace member
+  (top-level modules `src` + `madmom`); the vendored `madmom` ships prebuilt
+  Cython `.so` files - after a fresh clone build them with
+  `cd madmom && uv pip install cython numpy setuptools wheel && ./build_cython.sh`.
 - `samples/` - example audio and character/background images for testing.
 - `docs/` - TASK.md, PLAN-<n>.md files, docs index.
 
@@ -51,6 +62,9 @@ uv add --dev <pkg>            # add dev dependency (ruff, ty, pyrefly already pr
 uv run <cmd>                  # run any command inside the project environment
 source .venv/bin/activate     # manual activation, if needed
 ```
+
+The `madmom` submodule needs its Cython extensions built once per machine
+(see its entry in the structure list above); `uv sync` does not rebuild them.
 
 ### Checks
 
@@ -112,13 +126,17 @@ project/
 
 ## Working with submodules
 
-- Treat `client/` and `lyrics/` as separate projects; do not edit them from this
-  repo without a clear need, and follow their own `AGENTS.md` when you do.
+- Treat `client/`, `lyrics/`, and `madmom/` as separate projects; do not edit
+  them from this repo without a clear need, and follow their own `AGENTS.md`
+  when you do.
 - Read submodules read-only for integration questions by default.
 - `client/` will be wired in as a uv workspace member (PLAN-1, phase A).
 - `lyrics[asr]` is a required dependency (torch/demucs/qwen3-asr live in the
   project venv); the ASR workflow imports it directly - do not shell out to a
   separate lyrics venv.
+- `madmom/` is a uv workspace member (`echonos-madmom`, PLAN-6) providing
+  `src.analysis` + the vendored `madmom` package; `src` is a namespace package
+  shared with `lyrics` (both set `namespace = true`, no `__init__.py`).
 
 ## Documentation maintenance
 

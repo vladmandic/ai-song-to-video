@@ -54,11 +54,11 @@ export function SeasonView(props: { account: string; season: string }) {
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "workspace", label: "workspace" },
-    { id: "audio", label: `audio${s.analysis_exists ? " · 1" : ""}` },
-    { id: "asr", label: `asr${s.asr_exists ? " · 1" : ""}` },
-    { id: "image", label: `image${s.images.length ? ` · ${s.images.length}` : ""}` },
-    { id: "videos", label: `videos${s.episodes.length ? ` · ${s.episodes.length}` : ""}` },
-    { id: "runs", label: `history${s.runs.length ? ` · ${s.runs.length}` : ""}` },
+    { id: "audio", label: "audio" },
+    { id: "asr", label: "asr" },
+    { id: "image", label: "image" },
+    { id: "videos", label: "videos" },
+    { id: "runs", label: "history" },
     { id: "artifacts", label: "artifacts" },
   ];
   const doneSteps = PIPELINE_STEPS.filter((w) => stepDone(s, w)).length;
@@ -158,7 +158,7 @@ function WorkspaceTab(props: {
           <CheckField label="align (asr)" checked={align} onChange={setAlign} />
         </div>
         <div class="row" style={{ marginTop: "12px" }}>
-          {(["audio", "asr", "image", "prompts", "caption", "video"] as Workflow[]).map(
+          {(["madmom", "audio", "asr", "image", "prompts", "caption", "video"] as Workflow[]).map(
             (w) => (
               <button key={w} disabled={Boolean(busy)} onClick={() => run(w)}>
                 {busy === w ? `${w}…` : `run ${w}`}
@@ -269,7 +269,15 @@ function DeleteSeasonCard(props: { account: string; season: string }) {
   );
 }
 
-const PIPELINE_STEPS: Workflow[] = ["audio", "asr", "image", "prompts", "caption", "video"];
+const PIPELINE_STEPS: Workflow[] = [
+  "madmom",
+  "audio",
+  "asr",
+  "image",
+  "prompts",
+  "caption",
+  "video",
+];
 
 /** mm:ss with one decimal, e.g. 0:07.3 / 2:03.4 */
 function stamp(seconds: unknown): string {
@@ -290,6 +298,8 @@ function videosDone(s: SeasonStatus): number {
 /** Step completion derived from the season status (PLAN-UI phase 5). */
 function stepDone(s: SeasonStatus, step: Workflow): boolean {
   switch (step) {
+    case "madmom":
+      return s.madmom_exists;
     case "audio":
       return s.analysis_exists;
     case "asr":
@@ -317,6 +327,7 @@ function PipelineCard(props: {
   onReview: () => void;
 }) {
   const s = props.status;
+  const [includeMadmom, setIncludeMadmom] = useState(true);
   const [includeAsr, setIncludeAsr] = useState(true);
   const [pauseBeforeVideo, setPauseBeforeVideo] = useState(true);
   const [running, setRunning] = useState(false);
@@ -347,7 +358,9 @@ function PipelineCard(props: {
   async function runPipeline() {
     setRunning(true);
     setAwaitingReview(false);
-    const steps = PIPELINE_STEPS.filter((w) => w !== "asr" || includeAsr);
+    const steps = PIPELINE_STEPS.filter(
+      (w) => (w !== "madmom" || includeMadmom) && (w !== "asr" || includeAsr)
+    );
     const preVideo = steps.filter((w) => w !== "video");
     await runSteps(preVideo);
     if (!failed && steps.includes("video") && pauseBeforeVideo) {
@@ -389,6 +402,7 @@ function PipelineCard(props: {
         <button class="accent big" disabled={running} onClick={runPipeline}>
           {running && !awaitingReview ? "running pipeline…" : "run pipeline"}
         </button>
+        <CheckField label="include madmom" checked={includeMadmom} onChange={setIncludeMadmom} />
         <CheckField label="include asr" checked={includeAsr} onChange={setIncludeAsr} />
         <CheckField
           label="pause before video (review prompts)"
@@ -397,8 +411,8 @@ function PipelineCard(props: {
         />
       </div>
       <p class="muted">
-        Chain: audio → asr → image → prompts → caption → video. Completed steps are skipped
-        fast; a failed step stops the chain (fix, then run pipeline again to resume).
+        Chain: madmom → audio → asr → image → prompts → caption → video. Completed steps are
+        skipped fast; a failed step stops the chain (fix, then run pipeline again to resume).
       </p>
       <ErrorText error={failed} />
       {awaitingReview ? (
@@ -524,6 +538,7 @@ function AudioTab(props: { status: SeasonStatus }) {
   const [insights, setInsights] = useState<Record<string, unknown> | null>(null);
   const [insightsRaw, setInsightsRaw] = useState("");
   const [loudnorm, setLoudnorm] = useState<Record<string, unknown> | null>(null);
+  const [beat, setBeat] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState("");
   const [src, setSrc] = useState("");
   const [audioError, setAudioError] = useState("");
@@ -573,6 +588,17 @@ function AudioTab(props: { status: SeasonStatus }) {
           setLoudnorm(JSON.parse(text) as Record<string, unknown>);
         } catch {
           /* ignore malformed loudness report */
+        }
+      })
+      .catch(() => undefined);
+    api
+      .artifactText(s.account, s.season, "audio/analysis/madmom.json")
+      .then((text) => {
+        if (cancelled) return;
+        try {
+          setBeat(JSON.parse(text) as Record<string, unknown>);
+        } catch {
+          /* ignore malformed beat analysis */
         }
       })
       .catch(() => undefined);
@@ -631,64 +657,76 @@ function AudioTab(props: { status: SeasonStatus }) {
   if (!s.analysis_exists) {
     return (
       <Card title="audio">
-        <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
+        <p class="muted">
+          no analysis yet — run “audio” in the workspace tab (or “madmom” to build beat
+          analysis on its own).
+        </p>
       </Card>
     );
   }
 
   return (
     <>
-      <Card title="song">
+      <Card class="song-panel">
         {config?.song_file ? (
-          <>
-            <p class="muted">{config.song_file}</p>
+          <div class="song-card">
+            <div class="song-main">
+              <p class="muted">{config.song_file}</p>
+              {audioError ? (
+                <ErrorText error={audioError} />
+              ) : src ? (
+                <>
+                  {/* hidden media element; the transport below + the images as seek bar */}
+                  <audio
+                    key={src}
+                    ref={audioRef}
+                    src={src}
+                    preload="metadata"
+                    style={{ display: "none" }}
+                    onPlay={() => setPlaying(true)}
+                    onPause={() => setPlaying(false)}
+                    onEnded={() => setPlaying(false)}
+                    onLoadedMetadata={(event) =>
+                      setDuration(event.currentTarget.duration || 0)
+                    }
+                    onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+                  />
+                  <SongTransport
+                    playing={playing}
+                    currentTime={currentTime}
+                    duration={duration}
+                    volume={volume}
+                    onToggle={() => {
+                      const el = audioRef.current;
+                      if (!el) return;
+                      if (el.paused) void el.play();
+                      else el.pause();
+                    }}
+                    onVolume={(v) => {
+                      setVolume(v);
+                      if (audioRef.current) audioRef.current.volume = v;
+                    }}
+                  />
+                </>
+              ) : (
+                <p class="muted">loading song…</p>
+              )}
+            </div>
             <SongArtwork account={s.account} season={s.season} />
-            {audioError ? (
-              <ErrorText error={audioError} />
-            ) : src ? (
-              <>
-                {/* hidden media element; the transport below + the images as seek bar */}
-                <audio
-                  key={src}
-                  ref={audioRef}
-                  src={src}
-                  preload="metadata"
-                  style={{ display: "none" }}
-                  onPlay={() => setPlaying(true)}
-                  onPause={() => setPlaying(false)}
-                  onEnded={() => setPlaying(false)}
-                  onLoadedMetadata={(event) =>
-                    setDuration(event.currentTarget.duration || 0)
-                  }
-                  onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
-                />
-                <SongTransport
-                  playing={playing}
-                  currentTime={currentTime}
-                  duration={duration}
-                  volume={volume}
-                  onToggle={() => {
-                    const el = audioRef.current;
-                    if (!el) return;
-                    if (el.paused) void el.play();
-                    else el.pause();
-                  }}
-                  onVolume={(v) => {
-                    setVolume(v);
-                    if (audioRef.current) audioRef.current.volume = v;
-                  }}
-                />
-              </>
-            ) : (
-              <p class="muted">loading song…</p>
-            )}
-          </>
+          </div>
         ) : (
           <p class="muted">song file not set in the season config.</p>
         )}
         <ErrorText error={error} />
       </Card>
-      <AudioImagesCard status={s} currentTime={currentTime} duration={duration} onSeek={seekToFraction} />
+      <AudioImagesCard
+        status={s}
+        currentTime={currentTime}
+        duration={duration}
+        onSeek={seekToFraction}
+        sections={normalizeSections(insights)}
+        bass={normalizeBass(insights)}
+      />
       <SongInfoCard info={songInfo} error={infoError} />
       <SongMetaCard info={songInfo} />
       <Card title="Analysis">
@@ -824,7 +862,64 @@ function AudioTab(props: { status: SeasonStatus }) {
         )}
       </Card>
       <MeasuredCard insights={insights} />
+      <BeatCard beat={beat} exists={s.madmom_exists} />
     </>
+  );
+}
+
+/** madmom beat/downbeat analysis summary (audio/analysis/madmom.json). */
+function BeatCard(props: { beat: Record<string, unknown> | null; exists: boolean }) {
+  const b = props.beat;
+  return (
+    <Card title="beat analysis">
+      {props.exists && b ? (
+        <table>
+          <tbody>
+            {typeof b.bpm === "number" ? (
+              <tr>
+                <td>tempo</td>
+                <td class="mono">{b.bpm.toFixed(1)} bpm</td>
+              </tr>
+            ) : null}
+            {typeof b.time_signature === "string" && b.time_signature ? (
+              <tr>
+                <td>time signature</td>
+                <td>{b.time_signature}</td>
+              </tr>
+            ) : null}
+            {typeof b.beats_per_bar === "number" && typeof b.bar_length_sec === "number" ? (
+              <tr>
+                <td>bars</td>
+                <td class="mono">
+                  {b.beats_per_bar} beats/bar · {b.bar_length_sec.toFixed(2)} s/bar
+                </td>
+              </tr>
+            ) : null}
+            {Array.isArray(b.downbeats) ? (
+              <tr>
+                <td>downbeats</td>
+                <td class="mono">{b.downbeats.length}</td>
+              </tr>
+            ) : null}
+            {typeof b.drop_time_sec === "number" ? (
+              <tr>
+                <td>drop</td>
+                <td class="mono">
+                  {stamp(b.drop_time_sec)}
+                  {typeof b.drop_strength === "number"
+                    ? ` · strength ${b.drop_strength.toFixed(2)}`
+                    : ""}
+                </td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+      ) : (
+        <p class="muted">
+          no beat analysis yet — run “madmom” to snap episode cuts to bar boundaries.
+        </p>
+      )}
+    </Card>
   );
 }
 
@@ -940,11 +1035,64 @@ const ANALYSIS_IMAGES: { name: string; label: string }[] = [
   { name: "spec_side.png", label: "side (L-R) spectrogram" },
 ];
 
+/** A song section from insights.json, normalized to a usable [start, end]. */
+type SongSection = { label: string; start: number; end: number };
+
+/** One bass pitch-timeline bucket from measured.music.bass. */
+type BassBucket = { start: number; end: number; pitchClass: string };
+
+const BASS_NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+/** Keep only well-formed bass timeline entries from the measured insights JSON. */
+function normalizeBass(insights: Record<string, unknown> | null): BassBucket[] {
+  const music = insights?.measured;
+  const raw =
+    music && typeof music === "object" && "music" in (music as Record<string, unknown>)
+      ? (music as Record<string, unknown>).music
+      : undefined;
+  const items =
+    raw && typeof raw === "object" && "bass" in (raw as Record<string, unknown>)
+      ? (raw as Record<string, unknown>).bass
+      : undefined;
+  if (!Array.isArray(items)) return [];
+  const out: BassBucket[] = [];
+  for (const item of items) {
+    if (typeof item !== "object" || item === null) continue;
+    const entry = item as Record<string, unknown>;
+    const start = Number(entry.start);
+    const end = Number(entry.end);
+    const note = typeof entry.pitch_class === "string" ? entry.pitch_class.trim() : "";
+    if (!BASS_NOTE_NAMES.includes(note)) continue;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    out.push({ start, end, pitchClass: note });
+  }
+  return out;
+}
+
+/** Keep only well-formed sections from the LLM insights JSON. */
+function normalizeSections(insights: Record<string, unknown> | null): SongSection[] {
+  const raw = insights?.sections;
+  if (!Array.isArray(raw)) return [];
+  const out: SongSection[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const entry = item as Record<string, unknown>;
+    const start = Number(entry.start);
+    const end = Number(entry.end);
+    const label = typeof entry.label === "string" ? entry.label.trim().slice(0, 24) : "";
+    if (!label || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    out.push({ label, start, end });
+  }
+  return out;
+}
+
 function AudioImagesCard(props: {
   status: SeasonStatus;
   currentTime: number;
   duration: number;
   onSeek: (fraction: number) => void;
+  sections?: SongSection[];
+  bass?: BassBucket[];
 }) {
   const s = props.status;
   const fraction = props.duration > 0 ? props.currentTime / props.duration : 0;
@@ -975,7 +1123,7 @@ function AudioImagesCard(props: {
   };
 
   return (
-    <Card title="analysis images">
+    <Card class="flush">
       <div class="image-stack">
         {ANALYSIS_IMAGES.map((img) =>
           hidden[img.name] ? (
@@ -986,9 +1134,10 @@ function AudioImagesCard(props: {
               </button>
             </div>
           ) : (
-            <div key={img.name} className="analysis-image">
+            <div key={img.name} className="analysis-image analysis-row">
+              <span class="stem-label">{img.label}</span>
               <div
-                class="playhead-wrap seekable"
+                class="analysis-plot playhead-wrap seekable"
                 role="slider"
                 aria-label={`seek in ${img.label}`}
                 aria-valuemin={0}
@@ -1003,6 +1152,48 @@ function AudioImagesCard(props: {
                 }}
               >
                 <ArtifactImage account={s.account} season={s.season} path={`audio/analysis/${img.name}`} />
+                {/* section markers from insights.json, drawn over the waveform:
+                    one shaded band per section with a click-to-seek label chip */}
+                {img.name === "wave.png" && props.duration > 0 && props.sections
+                  ? props.sections.map((sec) => {
+                      const left = Math.min(100, Math.max(0, (sec.start / props.duration) * 100));
+                      const right = Math.min(100, Math.max(0, (sec.end / props.duration) * 100));
+                      return (
+                        <div
+                          class="section-band"
+                          aria-hidden="true"
+                          style={{ left: `${left}%`, width: `${Math.max(0, right - left)}%` }}
+                        >
+                          <button
+                            type="button"
+                            class="section-chip"
+                            title={`${sec.label} · ${fmtPrecise(sec.start)} – ${fmtPrecise(sec.end)}`}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={() => props.onSeek(sec.start / props.duration)}
+                          >
+                            {sec.label}
+                          </button>
+                        </div>
+                      );
+                    })
+                  : null}
+                {/* bass pitch timeline as note ticks along the bottom edge of
+                    the waveform; hover shows the bucket time range */}
+                {img.name === "wave.png" && props.duration > 0 && props.bass
+                  ? props.bass.map((bucket) => {
+                      const left = Math.min(100, Math.max(0, (bucket.start / props.duration) * 100));
+                      const right = Math.min(100, Math.max(0, (bucket.end / props.duration) * 100));
+                      return (
+                        <div
+                          class="bass-tick"
+                          style={{ left: `${left}%`, width: `${Math.max(0.4, right - left)}%` }}
+                          title={`bass ${bucket.pitchClass} · ${fmtPrecise(bucket.start)} – ${fmtPrecise(bucket.end)}`}
+                        >
+                          <span>{bucket.pitchClass}</span>
+                        </div>
+                      );
+                    })
+                  : null}
                 <button
                   type="button"
                   class="image-toggle"
@@ -1015,7 +1206,6 @@ function AudioImagesCard(props: {
                 </button>
                 {fraction > 0 ? <div class="playhead" style={{ left: `${fraction * 100}%` }} /> : null}
               </div>
-              <div class="muted">{img.label}</div>
             </div>
           ),
         )}
@@ -1745,7 +1935,7 @@ function AnalysisDetails(props: { json: Record<string, unknown> }) {
     palette: "palette",
     outfit: "outfit",
     "camera-language": "camera language",
-    "character-description": "character description (pixverse)",
+    "character-description": "short character description (provider prompt)",
   };
   const entries = Object.entries(props.json);
   return (

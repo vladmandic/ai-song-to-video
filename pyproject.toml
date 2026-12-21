@@ -16,17 +16,21 @@ dependencies = [
     "uvicorn>=0.58.0",
     "python-multipart>=0.0.37",
     "numpy>=2.5.5",
+    "mido>=1.3.3",
+    "pyfftw>=0.15.1",
+    "echonos-madmom",
 ]
 
 [project.scripts]
 socials = "app.cli:main"
 
 [tool.uv.workspace]
-members = ["client", "lyrics"]
+members = ["client", "lyrics", "madmom"]
 
 [tool.uv.sources]
 echonos-universalclient = { workspace = true }
 lyrics = { workspace = true }
+echonos-madmom = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.13.5,<0.14.0"]
@@ -49,7 +53,7 @@ dev = [
 line-length = 100
 src = ["app"]
 target-version = "py313"
-extend-exclude = ["client", "lyrics", "samples"]
+extend-exclude = ["client", "lyrics", "samples", "madmom"]
 
 [tool.ruff.lint]
 select = [

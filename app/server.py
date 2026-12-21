@@ -17,6 +17,7 @@ import logging
 import mimetypes
 import os
 import shutil
+import subprocess
 import threading
 import time
 import zipfile
@@ -31,7 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile
 
 from app import api_models as models
-from app import config
+from app import config, timing
 from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
 from app.config import ConfigError, season_dirs
@@ -179,6 +180,10 @@ def _run_workflow(
 
 
 def _invoke(workflow: str, root: Path, account: str, season: str, body: models.RunRequest) -> int:
+    if workflow == "madmom":
+        from app import madmom
+
+        return madmom.madmom(root, account, season, body.force)
     if workflow == "audio":
         from app import analyze
 
@@ -793,12 +798,15 @@ def create_app(project_root: Path) -> FastAPI:
             for p in sorted(dirs["image"].glob("*"))
             if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and p.is_file()
         ]
+        from app import madmom as madmom_module
+
         asr_exists = any(dirs["asr"].glob("*-lyrics*.json"))
         return models.SeasonStatus(
             account=account,
             season=season,
             config_exists=config_exists,
             analysis_exists=episodes_path.is_file(),
+            madmom_exists=(dirs["analysis"] / madmom_module.MADMOM_PATH).is_file(),
             asr_exists=asr_exists,
             episodes=episodes,
             image_analysis=image_analysis,
@@ -1037,6 +1045,11 @@ def create_app(project_root: Path) -> FastAPI:
             ok = await asyncio.to_thread(ffmpeg_tools.extract_artwork, song, cache)
             if not ok:
                 raise HTTPException(status_code=404, detail="no embedded artwork")
+        if not cache.is_file():
+            # the cache vanished between extraction and serving (concurrent
+            # copy/move pruned it): report it like a missing artwork instead of
+            # letting FileResponse blow up with a 500
+            raise HTTPException(status_code=404, detail="artwork cache vanished")
         return FileResponse(cache, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/artifacts")
@@ -1073,6 +1086,31 @@ def create_app(project_root: Path) -> FastAPI:
     return app
 
 
+def build_web(dist: Path) -> bool:
+    """Rebuild web/dist so `serve` never hands out a stale client bundle.
+
+    Returns True when the rebuild ran successfully; False when npm is missing
+    or the build fails and the existing dist is served as-is.
+    """
+    if not shutil.which("npm"):
+        log.warning("serve: npm not found; serving existing web/dist as-is")
+        return False
+    log.info("serve: rebuilding web client (npm run build)")
+    started = time.monotonic()
+    code = subprocess.run(
+        ["npm", "run", "build"],
+        cwd=dist.parent,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    ).returncode
+    timing.mark("web-build", time.monotonic() - started)
+    if code != 0:
+        log.warning("serve: web build failed (exit %s); serving existing web/dist as-is", code)
+        return False
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
@@ -1080,9 +1118,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="skip the web client rebuild (serve existing web/dist)",
+    )
     parser.add_argument("--reload", action="store_true", help="auto-reload on code changes (dev)")
     args = parser.parse_args(argv)
     ffmpeg_tools.ensure_available()
+    if not args.no_build:
+        build_web(Path(__file__).resolve().parent.parent / "web" / "dist")
     app = create_app(Path(args.project_root))
     uvicorn.run(app, host=args.host, port=args.port, reload=args.reload)
     return 0

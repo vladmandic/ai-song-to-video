@@ -448,7 +448,10 @@ def waveform(src: Path, out: Path, split_channels: bool = True) -> Path:
     image is a single trace instead of a duplicated pair.
     """
     ensure_available()
-    colors = "white|cyan:split_channels=1" if split_channels else "colors=white"
+    # every option must be keyed: positional tokens bind to the next unset
+    # AVOption in declaration order, so a bare "white|cyan" lands on
+    # split_channels (boolean) and ffmpeg 6.1 rejects it.
+    extra = "split_channels=1:colors=white|cyan" if split_channels else "colors=white"
     run(
         [
             "ffmpeg",
@@ -457,7 +460,7 @@ def waveform(src: Path, out: Path, split_channels: bool = True) -> Path:
             "-i",
             str(src),
             "-lavfi",
-            f"showwavespic=s=1280x320:{colors}",
+            f"showwavespic=s=1280x320:{extra}",
             str(out),
         ],
         summary=f'waveform image -> image="{out.name}"',

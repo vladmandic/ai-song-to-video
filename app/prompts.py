@@ -22,6 +22,8 @@ from app import config
 from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, season_dirs, timecode
 from app.logger import log
+from app.madmom import MADMOM_PATH
+from app.madmom import load_artifact as _madmom_load
 
 PROMPT_SYSTEM = (
     "You are a short-form music video director. Reply with strict JSON only."
@@ -498,6 +500,25 @@ def prompts(root: Path, account: str, season: str, force: bool, dry_run: bool) -
         "genre": "unknown",
         "mood": "unknown",
     }
+    # merge deterministic beat/drop telemetry from the `socials madmom`
+    # artifact when it exists; without it the LLM-only insights stand
+    madmom_data = _madmom_load(dirs["analysis"] / MADMOM_PATH)
+    if madmom_data:
+        insights["beat_grid"] = {
+            "bpm": madmom_data.get("bpm"),
+            "time_signature": madmom_data.get("time_signature"),
+            "beats_per_bar": madmom_data.get("beats_per_bar"),
+            "bar_length_sec": madmom_data.get("bar_length_sec"),
+            "num_beats": len(madmom_data.get("beats") or []),
+            "drop_time_sec": madmom_data.get("drop_time_sec"),
+            "drop_strength": madmom_data.get("drop_strength"),
+            "source": "deterministic madmom analysis (beat/downbeat tracking)",
+        }
+        log.info(
+            "madmom: bpm=%s drop=%s merged into prompt insights",
+            madmom_data.get("bpm"),
+            madmom_data.get("drop_time_sec"),
+        )
     character = _load_optional_json(dirs["image_analysis"] / "character.json")
     if character is None:
         msg = f"no character.json in {dirs['image_analysis']}; run socials image first"

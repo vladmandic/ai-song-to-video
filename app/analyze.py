@@ -14,6 +14,7 @@ import itertools
 import json
 import re
 import subprocess
+from bisect import bisect_left
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,9 @@ from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, new_episode_file, season_dirs
 from app.logger import log
+from app.madmom import MADMOM_PATH, SONG_SHA_NAME
+from app.madmom import artifact_is_fresh as _madmom_fresh
+from app.madmom import load_artifact as _madmom_load
 
 DURATION_TOLERANCE = 0.5  # episode duration is a target +/- 50%
 DRIFT_WARN_SECONDS = 2.0
@@ -35,8 +39,6 @@ _SCENE_CUT_THRESHOLD = 0.2  # scene-filter score for a hard cut; low enough to c
 _CUT_SAMPLE_RATE = 22050
 _PTS_TIME_RE = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
 _FRAME_RATE = 25.0  # fallback when r_frame_rate is unreadable
-
-SONG_SHA_NAME = "song.sha256"  # sidecar recording which song the analysis describes
 
 INSIGHTS_SYSTEM = (
     "You are a music analyst. Reply with strict JSON only, no prose."
@@ -477,6 +479,14 @@ def _cut_points(
                 exc,
                 (getattr(exc, "stderr", "") or "").strip()[-200:],
             )
+        # merge in the madmom beat grid when present; bars are merged only when
+        # the grid looks musically plausible, otherwise onsets-only snapping
+        # stays in charge (see _beat_snap)
+        grid = load_madmom_beats(dirs, song)
+        if grid:
+            beats = [float(b) for b in (grid.get("beats") or [])]
+            cuts.extend(beats)
+            log.info("madmom: merged %d beats into cut points", len(beats))
     cuts = sorted(set(cuts))
     log.info("cut points: count=%d", len(cuts))
     return cuts
@@ -544,6 +554,71 @@ def tile_episodes(
             bounds.append(cut)
     bounds.sort()
     return [(0.0, bounds[0]), *itertools.pairwise(bounds), (bounds[-1], total)]
+
+
+def snap_to_beats(
+    spans: list[tuple[float, float]],
+    target_duration: float,
+    beats: list[float],
+    bars: list[float],
+    use_bars: bool,
+) -> tuple[list[tuple[float, float]], int]:
+    """Prefer madmom downbeat/bar starts over raw LLM picks when available.
+
+    A start snaps to the nearest *bar boundary* (when *use_bars*) or beat
+    within the same +/- SNAP_TOLERANCE window as snap_to_cuts, guarded by the
+    same overlap and +/-50% duration-tolerance constraints, so snapped spans
+    stay valid under validate_episodes. Returns (spans, snaps-applied).
+    """
+    grid = bars if (use_bars and bars) else beats
+    if not grid:
+        return spans, 0
+    window = SNAP_TOLERANCE * target_duration
+    result: list[tuple[float, float]] = []
+    prev_end = float("-inf")
+    snaps = 0
+    for start, end in spans:
+        index = bisect_left(grid, start)
+        candidates = [grid[j] for j in (index - 1, index) if 0 <= j < len(grid)]
+        cut: float | None = None
+        for candidate in candidates:
+            if not start - window <= candidate <= start + window or candidate <= prev_end:
+                continue
+            if not 0.5 * target_duration <= end - candidate <= 1.5 * target_duration:
+                continue
+            if cut is None or abs(candidate - start) < abs(cut - start):
+                cut = candidate
+        if cut is None:
+            result.append((start, end))
+            prev_end = end
+            continue
+        log.info(
+            "snapped start=%s -> %s (%s)",
+            _fmt_mmss(start),
+            _fmt_mmss(cut),
+            "bar boundary" if use_bars and bars else "beat",
+        )
+        result.append((cut, end))
+        prev_end = end
+        snaps += 1
+    return result, snaps
+
+
+def load_madmom_beats(dirs: dict[str, Path], song: Path) -> dict[str, Any]:
+    """Beat-grid telemetry for snapping, or {} for fallback.
+
+    Reads the `socials madmom` artifact when present and its recorded song sha
+    matches the current song; otherwise returns empty and callers keep the
+    scene-cut/onset snapping behavior.
+    """
+    path = dirs["analysis"] / MADMOM_PATH
+    if not _madmom_fresh(path, song, force=False):
+        return {}
+    data = _madmom_load(path)
+    if data is None:
+        log.warning('madmom artifact "%s" failed validation; ignoring', path.name)
+        return {}
+    return data
 
 
 def snap_to_cuts(
@@ -729,6 +804,45 @@ def _load_json_object(path: Path) -> dict[str, Any]:
     return data
 
 
+def _beat_snap(
+    cfg: Any,
+    dirs: dict[str, Path],
+    song: Path,
+    spans: list[tuple[float, float]],
+    grid: dict[str, Any],
+) -> list[tuple[float, float]]:
+    """Snap episode starts onto the madmom beat/bar grid; no-op without it.
+
+    Bar boundaries are preferred over raw beats only when the grid looks
+    musically plausible (>= 4 downbeats, ~1:1 bpm-consistent bar length, and
+    a beat-per-minute-derived bar length close to the measured one); otherwise
+    the fallback grid is the beats themselves.
+    """
+    beats = [float(b) for b in (grid.get("beats") or [])]
+    bars = [float(b) for b in (grid.get("downbeats") or [])]
+    if not beats:
+        return spans
+    bar_length = float(grid.get("bar_length_sec") or 0.0)
+    beats_per_bar = int(grid.get("beats_per_bar") or 0)
+    bpm = float(grid.get("bpm") or 0.0)
+    # prefer bar boundaries only when the grid looks musically plausible:
+    # >= 4 downbeats, a measured bar length consistent with bpm x beats_per_bar,
+    # and more bars than beats consumed
+    expected_bar = 60.0 / bpm * beats_per_bar if bpm > 0 and beats_per_bar > 0 else 0.0
+    usable_bars = (
+        len(bars) >= 4
+        and beats_per_bar in (2, 3, 4, 6, 9, 12)
+        and bar_length > 0
+        and expected_bar > 0
+        and abs(bar_length - expected_bar) <= 0.05
+        and len(bars) < len(beats)
+    )
+    spans, snaps = snap_to_beats(spans, cfg.episode_duration, beats, bars, use_bars=usable_bars)
+    if snaps:
+        log.info("madmom: snapped %d episode start(s) onto the beat grid", snaps)
+    return spans
+
+
 def _load_or_request_episodes(
     cfg: Any,
     dirs: dict[str, Path],
@@ -762,6 +876,11 @@ def _load_or_request_episodes(
                 snapped = tile_episodes(cut_points, cfg.episode_count, cfg.episode_duration, total)
             else:
                 snapped = snap_to_cuts(cut_points, spans, cfg.episode_duration)
+                # beats from the madmom artifact may beat scene-cut snapping
+                # where they land closer (no-op without a fresh artifact)
+                grid = load_madmom_beats(dirs, song)
+                if grid:
+                    snapped = _beat_snap(cfg, dirs, song, snapped, grid)
                 if snapped:
                     _open_first_episode(cut_points, snapped, cfg.episode_duration)
             changed = any(sa != sb for sa, sb in itertools.zip_longest(spans, snapped))
@@ -814,7 +933,11 @@ def _load_or_request_episodes(
     cut_points = _cut_points(cfg, dirs, song)
     if cut_points:
         spans = snap_to_cuts(cut_points, spans, cfg.episode_duration)
-        _open_first_episode(cut_points, spans, cfg.episode_duration)
+    # then prefer the madmom beat/bar grid when available; falls back silently
+    grid = load_madmom_beats(dirs, song)
+    if grid:
+        spans = _beat_snap(cfg, dirs, song, spans, grid)
+    _open_first_episode(cut_points, spans, cfg.episode_duration)
     return _entries_from_spans(cfg, dirs, spans, episodes_path)
 
 

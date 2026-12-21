@@ -69,7 +69,7 @@ export interface InitRequest {
   theme?: string;
 }
 
-export type Workflow = "audio" | "image" | "asr" | "prompts" | "caption" | "video";
+export type Workflow = "madmom" | "audio" | "image" | "asr" | "prompts" | "caption" | "video";
 
 export interface RunRequest {
   workflow: Workflow;
@@ -124,6 +124,7 @@ export interface SeasonStatus {
   season: string;
   config_exists: boolean;
   analysis_exists: boolean;
+  madmom_exists: boolean;
   asr_exists: boolean;
   episodes: EpisodeStatus[];
   image_analysis: Record<string, boolean>;

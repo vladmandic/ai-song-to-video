@@ -32,6 +32,19 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Stream-cuts the episode segments (audio, plus video segments when the
   season started from a video)
 
+### Madmom
+
+- Deterministic beat/downbeat analysis of the season song via the
+  `madmom/` submodule (Echonos-Madmom): RNN+DBN beat tracking, BPM and
+  time-signature estimation, RMS energy, and drop detection (~20-30s
+  per song, CPU only - no LLM, no provider credits)
+- Writes `audio/analysis/madmom.json`, keyed by song sha like the other
+  analysis artifacts
+- Optional step: `audio` merges its beats into the cut-point pool and
+  snaps episode starts onto bar boundaries when the grid looks plausible;
+  `prompts` merges bpm/bar-length/drop telemetry into the LLM insights.
+  Without the artifact both steps behave exactly as before
+
 ### ASR
 
 - Separates the vocal stem (Demucs)
@@ -79,13 +92,19 @@ A CLI, REST API and Web client manage the whole pipeline.
   providers are available through the `client/` submodule)
 - For lyric extraction (`asr`): demucs + qwen3-asr (installed with `uv sync`;
   torch is only imported when an asr step actually runs)
+- For beat analysis (`madmom`): the `madmom/` submodule's prebuilt Cython
+  extensions must match your platform/Python (rebuild once per machine,
+  see Setup)
 - For the web client: Node.js + npm
 
 ## Setup
 
 ```bash
 uv sync                       # create .venv and install all dependencies
-git submodule update --init   # client/ and lyrics/ submodules
+git submodule update --init   # client/, lyrics/ and madmom/ submodules
+# build the madmom Cython extensions once per machine (the vendored
+# prebuilt binaries may not match your platform/Python):
+cd madmom && uv pip install cython numpy setuptools wheel && ./build_cython.sh && cd ..
 ```
 
 ## Quick Start
@@ -99,6 +118,7 @@ uv run socials init \
 
 # 2. run the pipeline steps in order
 uv run socials audio       --account myacc --season s01  # segments from the song
+uv run socials madmom      --account myacc --season s01  # optional beat/drop analysis
 uv run socials asr --align --account myacc --season s01  # optional vocal/lyric extraction
 uv run socials image       --account myacc --season s01  # character/style bible
 uv run socials prompts     --account myacc --season s01  # per-episode video prompts
@@ -115,6 +135,7 @@ uv run socials video --account myacc --season s01 --preview
 | --- | --- |
 | `init` | create project + season layout, copy song/images |
 | `audio` | loudness/spectrogram analysis + LLM-picked episode segments |
+| `madmom` | beat/downbeat + drop analysis (deterministic timing telemetry) |
 | `asr` | voice separation + transcription (vocals + lyrics) |
 | `image` | character "series bible" + style analysis from images |
 | `prompts` | per-episode video prompts (sha-verified, `--force` to redo) |
@@ -158,7 +179,7 @@ plays finished videos.
 ```
 project/
   <account>/<season>/
-    audio/    source song, analysis, episode segments
+    audio/    source song, analysis (incl. madmom.json), episode segments
     prompt/   per-episode prompts + captions
     image/    character/style images
     video/    finished <season>-<episode>.mp4, <season>-full.mp4 + manifest.json

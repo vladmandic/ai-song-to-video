@@ -105,6 +105,7 @@ class TestEndpoints:
         assert response.status_code == 200
         data = response.json()
         assert data["analysis_exists"] is True
+        assert data["madmom_exists"] is False  # fixture has no madmom.json
         assert data["episodes"][0]["id"] == "e01"
         assert data["episodes"][0]["prompt_exists"] is True
         assert data["prompts_exist"] is True

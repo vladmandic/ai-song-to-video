@@ -6,17 +6,51 @@ export function Card(props: {
   title?: string;
   /** optional element rendered next to the title (e.g. a cancel action) */
   action?: ComponentChildren;
+  /** extra classes on the card section (e.g. "flush" for edge-to-edge media) */
+  class?: string;
   children: ComponentChildren;
 }) {
+  // collapse state remembered per card title across reloads
+  const key = `card-collapsed:${props.title ?? "?"}`;
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(key) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(key, next ? "1" : "0");
+      } catch {
+        /* storage unavailable: collapse is best-effort */
+      }
+      return next;
+    });
+  };
   return (
-    <section class="card">
+    <section class={`card${props.class ? ` ${props.class}` : ""}${collapsed ? " collapsed" : ""}`}>
       {props.title ? (
         <div class="card-head">
           <h3>{props.title}</h3>
-          {props.action ?? null}
+          <span class="card-head-actions">
+            {props.action ?? null}
+            <button
+              type="button"
+              class="card-collapse"
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? "expand section" : "collapse section"}
+              title={collapsed ? "expand" : "collapse"}
+              onClick={toggle}
+            >
+              {collapsed ? "▶" : "▼"}
+            </button>
+          </span>
         </div>
       ) : null}
-      {props.children}
+      {!collapsed ? props.children : null}
     </section>
   );
 }
