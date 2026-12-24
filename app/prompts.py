@@ -30,8 +30,8 @@ from app.madmom import load_artifact as _madmom_load
 PROMPT_SYSTEM = (
     "You are a short-form music video director. Reply with strict JSON only."
     ' Schema: {"sequences": [{"start": <seconds>, "end": <seconds>,'
-    ' "prompt": "<text>"}, ...], "lyrics": [{"use": "lip-sync" |'
-    ' "imagery" | "on-screen text" | "skip"}, ...]} with 3-5 sequences'
+    ' "prompt": "<text>"}, ...], "lyrics": ["lip-sync" | "imagery" |'
+    ' "on-screen text" | "skip", ...]} with 3-5 sequences'
     " covering the episode span without gaps or overlap. The 'lyrics' array"
     " answers the numbered lyric cues in the user prompt: one entry per cue,"
     " in the order given, assigning a single use you decided yourself - the"
@@ -164,6 +164,22 @@ def validate_sequences(data: Any, start: float, end: float) -> list[dict[str, An
     return parsed
 
 
+def _normalize_lyric_use(entry: Any, index: int) -> str:
+    """Coerce one lyrics entry to a valid LYRIC_USES value.
+
+    Accepts both {"use": "<use>"} objects and bare strings. Raises
+    ValueError naming the offending entry when it cannot be coerced.
+    """
+    was_object = isinstance(entry, dict)
+    if was_object:
+        entry = entry.get("use")
+    if isinstance(entry, str) and entry.strip().lower() in LYRIC_USES:
+        return entry.strip().lower()
+    label = f"lyrics[{index}].use" if was_object else f"lyrics[{index}]"
+    msg = f"{label} must be one of {', '.join(LYRIC_USES)} (got {entry!r})"
+    raise ValueError(msg)
+
+
 def validate_prompt_plan(
     data: Any, start: float, end: float, n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -171,21 +187,28 @@ def validate_prompt_plan(
 
     Returns (sequences, uses); `uses` is one of LYRIC_USES per numbered cue
     and empty when no cues were provided. chat_json retries on failure.
+
+    A near-miss lyrics array is repaired instead of rejected: entries may be
+    objects or bare strings, a short answer is padded with 'skip' and an
+    over-long one is truncated, so a long episode never dies on 67 exact
+    list entries. Only a missing/empty or unintelligible array retries.
     """
     sequences = validate_sequences(data, start, end)
     if n_cues == 0:
         return sequences, []
     items = data.get("lyrics") if isinstance(data, dict) else None
-    if not isinstance(items, list) or len(items) != n_cues:
+    if not isinstance(items, list) or not items:
         msg = f"'lyrics' must list exactly {n_cues} entries, one per numbered cue"
         raise ValueError(msg)
-    uses: list[str] = []
-    for index, item in enumerate(items, 1):
-        use = item.get("use") if isinstance(item, dict) else None
-        if not isinstance(use, str) or use.strip().lower() not in LYRIC_USES:
-            msg = f"lyrics[{index}].use must be one of {', '.join(LYRIC_USES)} (got {use!r})"
-            raise ValueError(msg)
-        uses.append(use.strip().lower())
+    uses = [_normalize_lyric_use(item, index) for index, item in enumerate(items, 1)]
+    if len(uses) != n_cues:
+        log.warning(
+            "llm answer: lyrics listed %d entries for %d cues; %s to fit",
+            len(uses),
+            n_cues,
+            "truncating" if len(uses) > n_cues else "padding with 'skip'",
+        )
+        uses = uses[:n_cues] if len(uses) > n_cues else uses + ["skip"] * (n_cues - len(uses))
     on_screen_cap = on_screen_text_cap(n_cues, text_share)
     on_screen = sum(1 for use in uses if use == "on-screen text")
     if on_screen > on_screen_cap:

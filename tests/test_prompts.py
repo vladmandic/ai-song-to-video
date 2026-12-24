@@ -192,7 +192,7 @@ class TestLyricPlanValidation:
         sequences, uses = validate_prompt_plan({"sequences": seqs}, 0.0, 19.5, 0)
         assert not uses and len(sequences) == 3
 
-    def test_requires_one_entry_per_cue(self):
+    def test_lyrics_count_mismatch_recovers(self):
         from app.prompts import validate_prompt_plan
 
         seqs = [
@@ -200,10 +200,25 @@ class TestLyricPlanValidation:
             {"start": 5.0, "end": 10.0, "prompt": "b"},
             {"start": 10.0, "end": 15.0, "prompt": "c"},
         ]
-        with pytest.raises(ValueError, match=r"exactly 2 entries"):
-            validate_prompt_plan({"sequences": seqs, "lyrics": [{"use": "skip"}]}, 0.0, 19.5, 2)
+        # short answer -> padded with 'skip'; long answer -> truncated;
+        # bare strings accepted alongside {"use": ...} objects
+        _, uses = validate_prompt_plan(
+            {"sequences": seqs, "lyrics": [{"use": "skip"}]}, 0.0, 19.5, 2
+        )
+        assert uses == ["skip", "skip"]
+        _, uses = validate_prompt_plan(
+            {"sequences": seqs, "lyrics": ["imagery", "skip", "lip-sync"]}, 0.0, 19.5, 2
+        )
+        assert uses == ["imagery", "skip"]
+        _, uses = validate_prompt_plan(
+            {"sequences": seqs, "lyrics": ["skip", {"use": "imagery"}]}, 0.0, 19.5, 2
+        )
+        assert uses == ["skip", "imagery"]
+        # missing or empty list is still rejected (chat_json retries)
         with pytest.raises(ValueError, match=r"exactly 2 entries"):
             validate_prompt_plan({"sequences": seqs}, 0.0, 19.5, 2)
+        with pytest.raises(ValueError, match=r"exactly 2 entries"):
+            validate_prompt_plan({"sequences": seqs, "lyrics": []}, 0.0, 19.5, 2)
 
     def test_unknown_use_rejected_case_insensitive_norm(self):
         from app.prompts import validate_prompt_plan

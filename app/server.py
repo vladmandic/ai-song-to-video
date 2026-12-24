@@ -348,6 +348,12 @@ def create_app(project_root: Path) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"account not found: {account}")
         return sorted(p.parent.name for p in base.glob("*/config.json"))
 
+    @app.get(f"{API_PREFIX}/seasons/active", response_model=list[models.RunStatus])
+    async def list_active_runs() -> list[models.RunStatus]:
+        """Every queued/running run (progress carried) across all accounts;
+        the workspace picks up in-flight runs the client did not start."""
+        return [run for run in registry.snapshot() if run.status in ("queued", "running")]
+
     @app.delete(f"{API_PREFIX}/projects/{{account}}", response_model=models.MessageResponse)
     async def delete_project(
         account: str, confirm: str, request: Request
@@ -666,9 +672,14 @@ def create_app(project_root: Path) -> FastAPI:
             if field == "audio":
                 dst = dirs["audio"] / f"{account_name}-{season_id}-song{suffix}"
             elif field == "image":
-                dst = dirs["image"] / f"char{suffix}"
+                # init normalizes uploads to char-<source-stem>.jpg: an upload
+                # already using that shape would silently overwrite a previous
+                # character image, so carry the uploaded stem through
+                stem = Path(upload.filename or "").stem.strip() or "upload"
+                dst = dirs["image"] / f"char-{stem}{suffix}"
             else:
-                dst = dirs["image"] / f"style{suffix}"
+                stem_style = Path(upload.filename or "").stem.strip() or "upload"
+                dst = dirs["image"] / f"style-{stem_style}{suffix}"
             size = await _store_upload(upload, dst)
             results.append(
                 models.UploadResponse(field=field, path=str(dst.relative_to(root)), size=size)
@@ -834,10 +845,19 @@ def create_app(project_root: Path) -> FastAPI:
             "character": (dirs["image_analysis"] / "character.json").is_file(),
             "style": (dirs["image_analysis"] / "style.json").is_file(),
         }
-        images = [
-            {"name": p.name, "size": p.stat().st_size}
+        image_files = [
+            p
             for p in sorted(dirs["image"].glob("*"))
             if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and p.is_file()
+        ]
+        # char.jpg + char-<stem>.jpg is ONE character (web upload + the copy
+        # init makes from it): when a char-* exists, hide the bare char.* so
+        # the image tab never shows the same picture twice
+        has_char_prefixed = any(p.name.startswith("char-") for p in image_files)
+        images = [
+            {"name": p.name, "size": p.stat().st_size}
+            for p in image_files
+            if not (has_char_prefixed and p.name.split(".")[0] == "char")
         ]
         from app import madmom as madmom_module
 

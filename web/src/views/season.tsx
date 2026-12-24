@@ -1,12 +1,14 @@
-import { useSignal } from "@preact/signals";
+import { signal, useSignal } from "@preact/signals";
 import { defaultStyles, JsonView } from "react-json-view-lite";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 import {
   api,
-  type ArtifactFile,
   isTerminal,
+  activeRunOf,
   pollRun,
+  pollSeasonStatus,
+  type ArtifactFile,
   type RunProgress,
   type RunStatus,
   type SeasonConfig,
@@ -29,7 +31,22 @@ import {
 import { Ico, type IcoGlyph } from "../icons";
 import { nav, openProjects, openSeasonTab, type SeasonTab as Tab } from "../store";
 
-export function SeasonView(props: { account: string; season: string }) {
+export type SeasonViewProps = { account: string; season: string };
+
+// live-run pane state lives at module scope (not inside SeasonView) so the
+// progress bar and log survive tab switches AND the react-hooks rules accept
+// writes from SeasonView's callbacks: signals created outside a component
+// are not hook return values, so capturing them is unrestricted. App keys
+// SeasonView by account/season and every action is season-scoped, so the
+// module state never leaks across accounts; switching seasons simply resets
+// it via the setter below.
+const liveRun = signal<RunStatus | null>(null);
+const liveLog = signal("");
+const liveTruncated = signal(false);
+const liveRunId = signal("");
+const logFetchSeq = { value: 0 };
+
+export function SeasonView(props: SeasonViewProps) {
   // the active tab lives in the URL (via the nav store): refresh (F5), deep
   // links and back/forward all reopen the same segment tab
   const tab: Tab = nav.value.tab;
@@ -39,6 +56,68 @@ export function SeasonView(props: { account: string; season: string }) {
   const statusError = useSignal("");
   const seqRef = useRef(0);
 
+  // live run state lives at module scope (see the top-of-file comment):
+  // the progress bar + log pane survive tab switches and the callbacks
+  // above write it freely
+
+  /** Follow *fresh* season status into the live run pane: adopt an in-flight
+   *  run (ours, or one started from another tab/browser); once the followed
+   *  run ends, keep showing its outcome instead of dropping it. */
+  const setLiveState = useCallback(
+    (fresh: SeasonStatus) => {
+      const inFlight = fresh.runs.find((r) => activeRunOf([r]));
+      const trackedId = liveRunId.value;
+      const mine = trackedId ? fresh.runs.find((r) => r.id === trackedId) : undefined;
+      let next: RunStatus | null = null;
+      if (inFlight) {
+        next = inFlight;
+      } else if (mine && (!liveRun.value || mine.finished_at !== liveRun.value.finished_at)) {
+        next = mine; // the followed run just finished: keep its outcome
+      }
+      if (!next) return; // nothing to track: the current pane stays as-is
+      if (liveRunId.value !== next.id) {
+        logFetchSeq.value += 1; // supersede any in-flight log fetch
+        liveRunId.value = next.id;
+        liveLog.value = "";
+        liveTruncated.value = false;
+      }
+      liveRun.value = next;
+      const my = logFetchSeq.value;
+      api
+        .runLog(next.id)
+        .then((log) => {
+          if (logFetchSeq.value !== my || liveRunId.value !== next?.id) return;
+          liveLog.value = log.text;
+          liveTruncated.value = log.truncated;
+        })
+        .catch(() => {
+          // no log captured (yet)
+        });
+    },
+    []
+  );
+
+  /** Attach a freshly started run to the live pane (used by the run loop in
+   *  the workspace tab; the live poller below tails it to a terminal state). */
+  const setLiveRun = useCallback(
+    (run: RunStatus | null) => {
+      if (!run) {
+        liveRunId.value = "";
+        logFetchSeq.value += 1;
+        liveRun.value = null;
+        return;
+      }
+      if (liveRunId.value !== run.id) {
+        logFetchSeq.value += 1;
+        liveRunId.value = run.id;
+        liveLog.value = "";
+        liveTruncated.value = false;
+      }
+      liveRun.value = run;
+    },
+    []
+  );
+
   const reload = useCallback(() => {
     const my = ++seqRef.current; // drops late responses when switching accounts
     api
@@ -47,18 +126,45 @@ export function SeasonView(props: { account: string; season: string }) {
         if (seqRef.current !== my) return;
         status.value = s;
         statusError.value = "";
+        // a fresh server read: adopt any in-flight run (covers remounts and
+        // runs started from another tab)
+        setLiveState(s);
       })
       .catch((err: Error) => {
         if (seqRef.current !== my) return;
         statusError.value = err.message;
       });
-  }, [props.account, props.season, status, statusError]);
+  }, [props.account, props.season, status, statusError, setLiveState]);
 
   // App keys this view by account/season, so switching always remounts with
   // fresh signals; the effect only needs to load.
   useEffect(() => {
     reload();
   }, [reload]);
+
+  // while a run is in flight the season status (progress bar, finished
+  // videos) keeps refreshing; after it ends the pane stays for its log.
+  // The request ref is consumed by the apply effect above on each tick.
+  useEffect(() => {
+    const run = liveRun.value;
+    if (!run) return;
+    const stop = pollSeasonStatus(
+      props.account,
+      props.season,
+      (fresh) => {
+        status.value = fresh;
+        setLiveState(fresh);
+      },
+      (fresh) => {
+        const tracked = fresh.runs.find((r) => r.id === liveRunId.value);
+        return Boolean(tracked) && !isTerminal(tracked as RunStatus);
+      },
+      2000
+    );
+    return stop;
+    // the effect lifetime is pinned to liveRunId; module-scope signal writes
+    // are not reactively tracked as component deps
+  }, [liveRunId.value, props.account, props.season, status, setLiveState, reload]);
 
   const s = status.value;
 
@@ -114,19 +220,35 @@ export function SeasonView(props: { account: string; season: string }) {
           </button>
         ))}
       </div>
-      {tab === "workspace" ? <WorkspaceTab status={s} reload={reload} /> : null}
+      {tab === "workspace" ? (
+        <WorkspaceTab
+          status={s}
+          reload={reload}
+          liveRun={liveRun.value}
+          liveLog={liveLog.value}
+          liveTruncated={liveTruncated.value}
+          setLiveRun={setLiveRun}
+        />
+      ) : null}
       {tab === "audio" ? <AudioTab status={s} /> : null}
       {tab === "asr" ? <AsrTab status={s} /> : null}
       {tab === "image" ? <ImageTab status={s} /> : null}
       {tab === "prompts" ? <PromptsTab status={s} reload={reload} /> : null}
-      {tab === "videos" ? <VideosTab status={s} reload={reload} /> : null}
+      {tab === "videos" ? <VideosTab status={s} reload={reload} liveRun={liveRun.value} /> : null}
       {tab === "runs" ? <RunsTab status={s} /> : null}
       {tab === "artifacts" ? <ArtifactsTab status={s} /> : null}
     </>
   );
 }
 
-function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
+function WorkspaceTab(props: {
+  status: SeasonStatus;
+  reload: () => void;
+  liveRun: RunStatus | null;
+  liveLog: string;
+  liveTruncated: boolean;
+  setLiveRun: (r: RunStatus | null) => void;
+}) {
   const s = props.status;
   const [include, setInclude] = useState<Record<string, boolean>>({});
   const allIncluded = PIPELINE_STEPS.every((w) => include[w]);
@@ -143,12 +265,9 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
   const [busy, setBusy] = useState(false);
   const [current, setCurrent] = useState<Workflow | "">("");
   const [failed, setFailed] = useState("");
-  const [activeRun, setActiveRun] = useState<RunStatus | null>(null);
-  // live log of the run in progress (tailing /runs/<id>/log on every status
-  // tick); the log pane stays visible after the run ends so its output cannot
-  // be lost before it is read
-  const [logText, setLogText] = useState("");
-  const [logTruncated, setLogTruncated] = useState(false);
+  const activeRun = props.liveRun;
+  const logText = props.liveLog;
+  const logTruncated = props.liveTruncated;
   const logRef = useRef<HTMLDivElement>(null);
   const [stickToTail, setStickToTail] = useState(true);
   const hasLog = Boolean(logText);
@@ -165,25 +284,13 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
     setStickToTail(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
   }
 
-  /** Fetch the captured log tail for *id*; failures are silent (the run
-   *  status polling is the source of truth, the log is just extra visibility). */
-  async function tailLog(id: string) {
-    try {
-      const log = await api.runLog(id);
-      setLogText(log.text);
-      setLogTruncated(log.truncated);
-    } catch {
-      // no log captured (yet): leave the pane empty
-    }
-  }
-
   /** Ask the server to abort the active run; the poll/SSE picks the terminal
    *  status up on its own tick. */
   async function stopRun() {
     if (!activeRun) return;
     try {
       const stopped = await api.cancelRun(activeRun.id);
-      setActiveRun({ ...stopped });
+      props.setLiveRun({ ...stopped });
     } catch {
       // the run may have finished already: the next tick resolves the state
     }
@@ -194,8 +301,6 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
     if (!steps.length) return;
     setBusy(true);
     setFailed("");
-    setLogText("");
-    setLogTruncated(false);
     setStickToTail(true);
     try {
       for (const step of steps) {
@@ -212,14 +317,12 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
           text_share: Math.max(0, Math.min(100, Math.round(Number(textShare) || 0))),
           episodes,
         });
-        setActiveRun(run0);
-        void tailLog(run0.id);
-        // refetch the log on every status tick: while the run is going, and
-        // once more on the terminal frame so the closing lines are captured
-        const final = await pollRun(run0.id, (r) => {
-          setActiveRun({ ...r });
-          void tailLog(r.id);
-        });
+        // SeasonView takes the run over: its live-run poller (status ticks,
+        // progress bar, log tailing) is attached by the setLiveRun signal, so
+        // switching tabs mid-run keeps the progress bar. Wait out this run and
+        // chain the next selected step once it settles.
+        props.setLiveRun(run0);
+        const final = await settledRun(props, run0.id);
         props.reload();
         if (final.status !== "succeeded") {
           setFailed(`${step}: ${final.error || final.status}`);
@@ -456,6 +559,36 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
         </>
       ) : null}
     </>
+  );
+}
+
+/** Wait until run *id* reaches a terminal state by reading the season status
+ *  (kept fresh by the SeasonView live-run poller). Used for multi-step chains
+ *  so the chain keeps its sequencing while the run state lives up in the view. */
+async function settledRun(
+  props: { status: SeasonStatus },
+  runId: string
+): Promise<RunStatus> {
+  const current = props.status.runs.find((r) => r.id === runId);
+  if (current && isTerminal(current)) return current;
+  const deadline = Date.now() + 3 * 60 * 60 * 1000; // give up after ~3h
+  while (Date.now() < deadline) {
+    const run = props.status.runs.find((r) => r.id === runId);
+    if (run && isTerminal(run)) return run;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+  const last = props.status.runs.find((r) => r.id === runId);
+  return (
+    last ?? {
+      id: runId,
+      workflow: "",
+      account: "",
+      season: "",
+      status: "lost",
+      started_at: "",
+      finished_at: "",
+      error: "timed out",
+    }
   );
 }
 
@@ -2829,7 +2962,7 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
   );
 }
 
-function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
+function VideosTab(props: { status: SeasonStatus; reload: () => void; liveRun: RunStatus | null }) {
   const s = props.status;
   const [selected, setSelected] = useState<string>("");
   const [requestText, setRequestText] = useState("");
@@ -3032,8 +3165,21 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
 
   // stamp() is module-scope (shared with AudioTab)
 
+  // while a run is in flight the status is being polled in SeasonView, so
+  // episode videos show up here as soon as each one finishes
+  const liveProgress = props.liveRun?.progress;
+
   return (
     <>
+      {props.liveRun && !isTerminal(props.liveRun) ? (
+        <div class="run-livebar">
+          <span class="muted">
+            run {props.liveRun.id} ({props.liveRun.workflow}) in progress
+            {liveProgress ? ` — ${liveProgress.done}/${liveProgress.total}${liveProgress.label ? ` ${liveProgress.label}` : ""}` : ""}
+          </span>
+          {liveProgress ? <RunProgressBar progress={liveProgress} /> : null}
+        </div>
+      ) : null}
       <Card title="videos" icon={<Icon glyph={Ico.video} />}>
         {s.episodes.length === 0 && s.videos.length === 0 ? (
           <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>

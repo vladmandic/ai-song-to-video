@@ -434,6 +434,45 @@ export function isTerminal(run: RunStatus): boolean {
   return !KNOWN.has(run.status) || TERMINAL.has(run.status);
 }
 
+/** Any run of the season that is still queued/running (server truth). */
+export function activeRunOf(runs: { status: string }[]): boolean {
+  return runs.some((r) => r.status === "queued" || r.status === "running");
+}
+
+/** Poll season status while *predicate* holds; calls onStatus with each fresh
+ *  poll. The onStatus contract requires synchronous signal writes only (the
+ *  react-hooks rules reject callbacks that write signals after an await).
+ *  Returns a stop function; the caller wraps its own abort/ref checks. */
+export function pollSeasonStatus(
+  account: string,
+  season: string,
+  onStatus: (s: SeasonStatus) => void,
+  predicate: (s: SeasonStatus) => boolean,
+  intervalMs = 2000
+): () => void {
+  let stopped = false;
+  const tick = async () => {
+    if (stopped) return;
+    let fresh: SeasonStatus;
+    try {
+      fresh = await api.seasonStatus(account, season);
+    } catch {
+      if (stopped) return; // transient failures must not stop the loop
+      schedule();
+      return;
+    }
+    if (stopped) return;
+    onStatus(fresh);
+    if (predicate(fresh)) schedule();
+    else return;
+  };
+  const schedule = () => setTimeout(() => void tick(), intervalMs);
+  void tick();
+  return () => {
+    stopped = true;
+  };
+}
+
 const MAX_POLL_TICKS = 5400; // ~3h at the 2s default interval
 const MAX_CONSECUTIVE_ERRORS = 5;
 

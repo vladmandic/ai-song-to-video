@@ -26,7 +26,7 @@ from app import progress, timing
 from app.config import LlmConfig
 from app.logger import log
 
-MAX_RETRIES = 3
+MAX_RETRIES = 9
 # NOT re.MULTILINE: only a fence wrapping the whole output is stripped; an
 # anchored-per-line pattern would also eat fence-looking lines inside strings
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$")
