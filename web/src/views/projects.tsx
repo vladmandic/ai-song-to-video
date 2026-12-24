@@ -78,6 +78,8 @@ export function ProjectsView() {
     let cancelled = false;
     setLoading(true);
     setError("");
+    // a retried/refreshed fetch re-checks every thumbnail from scratch
+    setThumbMissing({});
     api
       .projects()
       .then(async (list) => {
@@ -210,7 +212,9 @@ export function ProjectsView() {
           </div>
       )}
       <ErrorText error={error} />
-      {showCreate || (!loading && accounts.length === 0) ? (
+      {/* never auto-open the create form next to a fetch error — the
+          empty-looking list may just be a failed load */}
+      {showCreate || (!loading && !error && accounts.length === 0) ? (
         <CreateProjectCard
           // closing the form always returns to the project list
           onClose={() => setShowCreate(false)}
@@ -300,13 +304,49 @@ export function CreateProjectCard(props: {
 
   async function submit(e: Event) {
     e.preventDefault();
-    setBusy(true);
     setError("");
     setMessage("");
+    // validate locally BEFORE any upload: an empty season would upload into
+    // the wrong directory and still fail the init call
+    const acc = form.account.trim();
+    const sea = form.season.trim();
+    if (!acc) {
+      setError("account is required");
+      return;
+    }
+    if (!/^s(0[1-9]|[1-9][0-9])$/.test(sea)) {
+      setError("season must be s01–s99");
+      return;
+    }
+    const episodesTrimmed = form.episodes.trim().toLowerCase();
+    let episodes: number | "auto";
+    if (episodesTrimmed === "auto") {
+      episodes = "auto";
+    } else if (form.episodes.trim() === "") {
+      episodes = 8;
+    } else {
+      const n = Number(form.episodes);
+      if (!Number.isInteger(n) || n < 1 || n > 99) {
+        setError("episodes must be an integer between 1 and 99, or \"auto\"");
+        return;
+      }
+      episodes = n;
+    }
+    const durationTrimmed = form.episode_duration.trim();
+    let duration: number;
+    if (durationTrimmed === "") {
+      duration = 15;
+    } else {
+      const n = Number(durationTrimmed);
+      if (!Number.isFinite(n) || n <= 0 || n > 60) {
+        setError("episode duration must be a number between 0 and 60 seconds");
+        return;
+      }
+      duration = n;
+    }
+    setBusy(true);
     try {
       // upload picks go to the season dirs first; init consumes the paths
-      const acc = form.account || "upload";
-      const sea = form.season || "s01";
       let audio = form.audio;
       let image = form.image;
       let style = form.style_image;
@@ -324,13 +364,13 @@ export function CreateProjectCard(props: {
       }
       setMessage("");
       const body: InitRequest = {
-        account: form.account,
-        season: form.season,
+        account: acc,
+        season: sea,
         audio,
         image,
         style_image: style,
-        episodes: form.episodes.trim().toLowerCase() === "auto" ? "auto" : Number(form.episodes) || 8,
-        episode_duration: Number(form.episode_duration) || 15,
+        episodes,
+        episode_duration: duration,
         provider: form.provider,
         provider_model: form.provider_model,
         resolution: form.resolution,
@@ -340,7 +380,7 @@ export function CreateProjectCard(props: {
         prompt_instructions: form.prompt_instructions,
         character_name: form.character_name,
       };
-      const res = await api.initSeason(body.account || form.account, body);
+      const res = await api.initSeason(acc, body);
       setMessage(res.message);
       props.onCreated();
       props.onClose?.();

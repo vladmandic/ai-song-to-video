@@ -110,6 +110,8 @@ export interface RunRequest {
   ref_vocals?: boolean;
   /** prompts: percent (0-100) of lyric cues that may become on-screen text */
   text_share?: number;
+  /** caption: hashtags used verbatim instead of auto-generated ones */
+  tags?: string;
 }
 
 export type RunState = "queued" | "running" | "succeeded" | "failed" | "lost";
@@ -207,6 +209,9 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_PREFIX}${path}`, { ...init, headers });
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
   if (res.status === 204) return undefined as T;
+  // an empty or non-JSON body (proxy/gateway mishap) must not throw a raw
+  // SyntaxError past the uniform ApiError contract
+  if (!res.headers.get("content-type")?.includes("json")) return undefined as T;
   return (await res.json()) as T;
 }
 
@@ -352,6 +357,7 @@ export const api = {
     );
     if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
     const data = (await res.json()) as { uploads: { field: string; path: string }[] };
+    if (!data.uploads?.length) throw new ApiError(res.status, "upload failed (no path returned)");
     return data.uploads[0].path;
   },
 
@@ -427,7 +433,15 @@ export function subscribeRun(
   onTick: (run: RunStatus) => void
 ): Promise<{ run: RunStatus | null; closed: boolean }> {
   return new Promise((resolve) => {
-    const es = new EventSource(`${API_PREFIX}/runs/${id}/events`);
+    let es: EventSource;
+    try {
+      es = new EventSource(`${API_PREFIX}/runs/${id}/events`);
+    } catch {
+      // unusable stream (e.g. Node's EventSource rejects relative URLs):
+      // the caller falls back to polling
+      resolve({ run: null, closed: true });
+      return;
+    }
     const finish = (run: RunStatus | null, closed: boolean) => {
       es.close();
       resolve({ run, closed });

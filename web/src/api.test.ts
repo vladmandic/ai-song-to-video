@@ -3,12 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, API_PREFIX, api, isTerminal, pollRun, setApiKey } from "./api";
 
 function mockFetch(body: unknown, status = 200): void {
+  const headers = new Map([["content-type", "application/json"]]);
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => ({
       ok: status >= 200 && status < 300,
       status,
       statusText: status === 200 ? "OK" : "Error",
+      headers: { get: (key: string) => headers.get(key.toLowerCase()) ?? null },
       json: async () => body,
       text: async () => JSON.stringify(body),
     }))
@@ -74,6 +76,7 @@ describe("api client", () => {
           ok: true,
           status: 200,
           statusText: "OK",
+          headers: { get: () => "application/json" },
           json: async () => body,
           text: async () => "",
         };
@@ -106,6 +109,7 @@ describe("api client", () => {
           ok: true,
           status: 200,
           statusText: "OK",
+          headers: { get: () => "application/json" },
           json: async () => ({
             id: "r1",
             workflow: "video",

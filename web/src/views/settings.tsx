@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 
-import { api, setApiKey, type Settings } from "../api";
+import { apiKeySignal, api, setApiKey, type Settings } from "../api";
 import { Badge, Card, ErrorText, Icon, TextField } from "../components";
 import { Ico } from "../icons";
 
@@ -27,6 +27,10 @@ export function SettingsView(props: { onTokenChange?: () => void } = {}) {
     props.onTokenChange?.();
   }
 
+  const apiKey = apiKeySignal.value;
+
+  // re-fetch whenever the bearer key changes: a 401 on the initial load
+  // recovers once a valid key is entered, without a page reload
   useEffect(() => {
     api
       .getSettings()
@@ -37,10 +41,16 @@ export function SettingsView(props: { onTokenChange?: () => void } = {}) {
         setAsrDevice(s.asr_device ?? "");
       })
       .catch((err: Error) => setError(err.message));
-  }, []);
+  }, [apiKey]);
 
   async function save(e: Event) {
     e.preventDefault();
+    // with no settings loaded yet the form fields are empty; saving would
+    // wipe the server-side config with blanks
+    if (!settings) {
+      setError("settings are not loaded yet — wait for the load (or fix the api key)");
+      return;
+    }
     setBusy(true);
     setError("");
     setMessage("");
@@ -97,7 +107,7 @@ export function SettingsView(props: { onTokenChange?: () => void } = {}) {
           server bearer auth (SOCIALS_API_KEY), kept in this browser's local storage only.
         </p>
         <div class="row">
-          <button class="accent ico-btn" type="submit" disabled={busy}>
+          <button class="accent ico-btn" type="submit" disabled={busy || settings === null}>
             <Icon glyph={Ico.check} />
             {busy ? "saving…" : "save"}
           </button>

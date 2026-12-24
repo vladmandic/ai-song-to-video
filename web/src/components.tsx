@@ -174,7 +174,13 @@ export function TextField(props: {
         placeholder={props.placeholder}
         title={props.title}
         onInput={(e) => props.onInput((e.target as HTMLInputElement).value)}
-        onBlur={props.onBlur ? () => props.onBlur?.(props.value) : undefined}
+        // read the live DOM value, not this render's props.value: a deferred
+        // or debounced onInput would otherwise auto-commit the pre-edit value
+        onBlur={
+          props.onBlur
+            ? (e) => props.onBlur?.((e.target as HTMLInputElement).value)
+            : undefined
+        }
       />
     </Field>
   );

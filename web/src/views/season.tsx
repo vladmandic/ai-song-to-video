@@ -96,6 +96,7 @@ export function SeasonView(props: { account: string; season: string }) {
           ready
         </span>
       </div>
+      {statusError.value ? <ErrorText error={statusError.value} /> : null}
       <div class="seg" role="tablist">
         {tabs.map((t) => (
           <button
@@ -306,8 +307,29 @@ function CopyExportCard(props: { account: string; season: string; reload: () => 
   const [copyAudio, setCopyAudio] = useState(false);
   const [copyVideo, setCopyVideo] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+
+  async function downloadExport() {
+    setExporting(true);
+    setError("");
+    setMessage("");
+    try {
+      // fetch with the bearer header instead of a plain <a download>, which
+      // would 401 whenever SOCIALS_API_KEY is set (middleware protects /api/v1)
+      const url = await api.fetchBlobUrl(api.exportUrl(props.account, props.season));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${props.account}-${props.season}-export.zip`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setExporting(false);
+    }
+  }
 
   async function copy(e: Event) {
     e.preventDefault();
@@ -342,12 +364,10 @@ function CopyExportCard(props: { account: string; season: string; reload: () => 
             <Icon glyph={Ico.copy} />
             {busy ? "copying…" : "copy season"}
           </button>
-          <a href={api.exportUrl(props.account, props.season)} download>
-            <button type="button" class="ico-btn">
-              <Icon glyph={Ico.download} />
-              export prompts zip
-            </button>
-          </a>
+          <button type="button" class="ico-btn" onClick={downloadExport} disabled={busy || exporting}>
+            <Icon glyph={Ico.download} />
+            {exporting ? "exporting…" : "export prompts zip"}
+          </button>
         </div>
         <ErrorText error={error} />
         {message ? <p class="muted">{message}</p> : null}
@@ -423,17 +443,25 @@ const INCLUDE_TITLES: Record<Workflow, string> = {
 /** mm:ss with one decimal, e.g. 0:07.3 / 2:03.4 */
 function stamp(seconds: unknown): string {
   const value = typeof seconds === "number" ? seconds : Number(seconds) || 0;
-  const m = Math.floor(value / 60);
-  const rest = value - m * 60;
+  // round to tenths FIRST: 59.97 must render 1:00.0, never "0:60.0"
+  const tenths = Math.round(value * 10);
+  const m = Math.floor(tenths / 600);
+  const rest = (tenths - m * 600) / 10;
   return `${m}:${rest.toFixed(1).padStart(4, "0")}`;
 }
 
-/** Episodes whose video finished with status "completed". */
+/** The episode's manifest video finished AND its file exists in the on-disk
+ *  videos list; the manifest alone can claim a deleted file. */
+function videoReady(s: SeasonStatus, ep: SeasonStatus["episodes"][number]): boolean {
+  const v = (ep.video ?? {}) as Record<string, unknown>;
+  if (v.status !== "completed") return false;
+  const file = typeof v.file === "string" ? v.file : "";
+  return Boolean(file) && s.videos.some((candidate) => candidate.name === file);
+}
+
+/** Episodes with a finished AND existing video file. */
 function videosDone(s: SeasonStatus): number {
-  return s.episodes.filter((ep) => {
-    const v = (ep.video ?? {}) as Record<string, unknown>;
-    return v.status === "completed";
-  }).length;
+  return s.episodes.filter((ep) => videoReady(s, ep)).length;
 }
 
 /** Step completion derived from the season status (PLAN-UI phase 5). */
@@ -452,18 +480,15 @@ function stepDone(s: SeasonStatus, step: Workflow): boolean {
     case "caption":
       return s.captions_exist;
     case "video":
-      return (
-        s.episodes.length > 0 &&
-        s.episodes.every((ep) => {
-          const v = (ep.video ?? {}) as Record<string, unknown>;
-          return v.status === "completed";
-        })
-      );
+      return s.episodes.length > 0 && s.episodes.every((ep) => videoReady(s, ep));
   }
 }
 
 function ConfigCard(props: { account: string; season: string }) {
+  // number fields are edited as raw strings; coercing on every keystroke
+  // turns "15." into "15" (can't type a decimal point) and clears to 0
   const [config, setConfig] = useState<SeasonConfig | null>(null);
+  const [numText, setNumText] = useState<Record<string, string>>({});
   const [lastSaved, setLastSaved] = useState<SeasonConfig | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -472,7 +497,10 @@ function ConfigCard(props: { account: string; season: string }) {
   useEffect(() => {
     api
       .getSeasonConfig(props.account, props.season)
-      .then(setConfig)
+      .then((loaded) => {
+        setConfig(loaded);
+        setNumText({});
+      })
       .catch((err: Error) => setError(err.message));
   }, [props.account, props.season]);
 
@@ -481,6 +509,9 @@ function ConfigCard(props: { account: string; season: string }) {
   function set<K extends keyof SeasonConfig>(key: K, value: SeasonConfig[K]) {
     setConfig({ ...(config as SeasonConfig), [key]: value });
   }
+
+  const episodeCountText = numText.episode_count ?? String(config.episode_count);
+  const episodeDurationText = numText.episode_duration ?? String(config.episode_duration);
 
   // prompt-affecting fields moved since the last save in this session:
   // existing prompts/captions/video may not match the new plan
@@ -494,15 +525,34 @@ function ConfigCard(props: { account: string; season: string }) {
 
   async function save(e: Event) {
     e.preventDefault();
-    setBusy(true);
     setError("");
     setMessage("");
+    // parse the raw number text; invalid values block the save locally so
+    // the server never rejects with a bare 422
+    const count = Number(episodeCountText);
+    const duration = Number(episodeDurationText);
+    const countOk = Number.isInteger(count) && count >= 1 && count <= 99;
+    const durationOk = Number.isFinite(duration) && duration > 0 && duration <= 60;
+    if (!countOk) {
+      setError("episodes must be an integer between 1 and 99");
+      return;
+    }
+    if (!durationOk) {
+      setError("duration must be a number of seconds between 0 and 60");
+      return;
+    }
+    const parsed: SeasonConfig = {
+      ...(config as SeasonConfig),
+      episode_count: count,
+      episode_duration: duration,
+    };
+    setBusy(true);
     try {
-      const res = await api.putSeasonConfig(props.account, props.season, {
-        ...(config as SeasonConfig),
-      });
+      const res = await api.putSeasonConfig(props.account, props.season, { ...parsed });
       setMessage(res.message);
-      setLastSaved({ ...(config as SeasonConfig) });
+      setConfig(parsed);
+      setNumText({});
+      setLastSaved({ ...parsed });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -516,13 +566,13 @@ function ConfigCard(props: { account: string; season: string }) {
         <div class="field-row">
           <TextField
             label="episodes"
-            value={String(config.episode_count)}
-            onInput={(v) => set("episode_count", Number(v) || 0)}
+            value={episodeCountText}
+            onInput={(v) => setNumText({ ...numText, episode_count: v })}
           />
           <TextField
             label="duration (s)"
-            value={String(config.episode_duration)}
-            onInput={(v) => set("episode_duration", Number(v) || 0)}
+            value={episodeDurationText}
+            onInput={(v) => setNumText({ ...numText, episode_duration: v })}
           />
         </div>
         <div class="field-row">
@@ -1653,7 +1703,10 @@ function AsrTab(props: { status: SeasonStatus }) {
   const seekAll = (seconds: number) => {
     const master = audioRef.current;
     if (!master) return;
-    const t = Math.min(Math.max(0, seconds), master.duration || 0);
+    // duration is NaN before metadata loads; clamping by it would seek to 0
+    const t = Number.isFinite(master.duration)
+      ? Math.min(Math.max(0, seconds), master.duration)
+      : Math.max(0, seconds);
     master.currentTime = t;
     stemRefs.current.forEach((el) => {
       el.currentTime = t;
@@ -1841,7 +1894,8 @@ function AsrTab(props: { status: SeasonStatus }) {
                   title="play from this line"
                   onClick={() => {
                     seekAll(line.start);
-                    togglePlay();
+                    // play-if-paused: togglePlay() would PAUSE an already-playing deck
+                    if (audioRef.current?.paused) togglePlay();
                   }}
                 >
                   <Icon glyph={Ico.play} /> {fmtPrecise(line.start)}
@@ -1858,7 +1912,7 @@ function AsrTab(props: { status: SeasonStatus }) {
                         title={`${fmtPrecise(word.start)} – ${fmtPrecise(word.end)}`}
                         onClick={() => {
                           seekAll(word.start);
-                          togglePlay();
+                          if (audioRef.current?.paused) togglePlay();
                         }}
                       >
                         {word.text}

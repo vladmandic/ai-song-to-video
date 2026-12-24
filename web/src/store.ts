@@ -45,13 +45,21 @@ export function navHash(s: NavState): string {
   return "#/";
 }
 
-/** Restore nav from the URL on load; a refresh re-opens the same view/tab. */
+/** Restore nav from the URL on load; a refresh re-opens the same view/tab.
+ *  A hash that parses to a DIFFERENT canonical state (unknown tab segment,
+ *  junk paths) is rewritten via replaceState so the address bar and the
+ *  nav signal never silently disagree. */
 const initial = typeof location !== "undefined" ? parseHash(location.hash) : null;
 
 export const nav = signal<NavState>(initial ?? { ...DEFAULT_NAV });
 
-/** Replace the URL hash without re-notifying subscribers with an identical
- *  state (openProjects on the projects home is a no-op URL-wise). */
+if (initial !== null && navHash(initial) !== location.hash) {
+  history.replaceState(null, "", navHash(initial));
+}
+
+/** Update the URL hash (pushState keeps tab-by-tab back/forward history);
+ *  identical hashes are no-ops (openProjects on the projects home is a
+ *  no-op URL-wise). */
 function writeHash(next: NavState): void {
   const hash = navHash(next);
   if (location.hash !== hash) history.pushState(null, "", hash);
