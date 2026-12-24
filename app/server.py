@@ -21,6 +21,8 @@ import subprocess
 import threading
 import time
 import zipfile
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -31,16 +33,18 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile
 
+from app import __version__ as app_version
 from app import api_models as models
-from app import config, timing
+from app import config, progress, timing
 from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
 from app import video as video_tools
 from app.config import ConfigError, season_dirs
 from app.logger import log
+from app.runs import RUN_LOG_DIR, RunRegistry
 
 API_PREFIX = "/api/v1"
-RUNS_FILE = "runs.json"
+
 # upload limits (PLAN-UI phase 2): 200MB cap, streamed to disk
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
@@ -49,102 +53,11 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 # viewer-friendly artifact types (PLAN-UI phase 4)
 ARTIFACT_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".json", ".txt", ".mp3", ".wav", ".log"}
 # per-run log capture (PLAN-UI phase 7): server-side tail per finished run
-RUN_LOG_DIR = "runs"
 RUN_LOG_TAIL_BYTES = 256 * 1024
 # season copy (PLAN-UI phase 7): season_dirs keys always copied alongside
 # config.json (image_analysis nests inside image, so image covers both;
 # audio/analysis is covered by the audio flag when it is set)
 _COPY_ALWAYS_DIRS = ("prompt", "image")
-
-
-def _now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
-
-
-class RunRegistry:
-    """In-memory run tracking mirrored to <root>/runs.json (PLAN-5 step 3)."""
-
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self.runs: dict[str, models.RunStatus] = {}
-        # runs are mutated from the event-loop thread (create) AND from
-        # asyncio.to_thread workers (update); one lock keeps dict iteration
-        # and concurrent runs.json saves from racing each other
-        self._lock = threading.Lock()
-        self._load()
-
-    def _load(self) -> None:
-        path = self.root / RUNS_FILE
-        if not path.is_file():
-            return
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as exc:
-            log.warning("%s: unreadable (%s); starting empty", RUNS_FILE, exc)
-            return
-        if not isinstance(data, dict):  # valid JSON, wrong shape: degrade, don't crash startup
-            log.warning("%s: not a JSON object; starting empty", RUNS_FILE)
-            return
-        for item in data.get("runs", []):
-            try:
-                run = models.RunStatus(**item)
-            except (TypeError, ValueError) as exc:  # malformed record: drop, don't block startup
-                log.warning("%s: skipping malformed run record (%s)", RUNS_FILE, exc)
-                continue
-            if run.status in ("running", "queued"):
-                run.status = "lost"  # in-flight at restart; re-trigger to resume
-                run.error = run.error or "server restarted while run was in flight"
-            self.runs[run.id] = run
-        self._save()
-
-    def _save(self) -> None:
-        """Persist the registry; the caller must hold self._lock."""
-        config.save_json(
-            self.root / RUNS_FILE, {"runs": [r.model_dump() for r in self.runs.values()]}
-        )
-
-    def snapshot(self) -> list[models.RunStatus]:
-        """A stable copy of all runs (safe to iterate without the lock)."""
-        with self._lock:
-            return list(self.runs.values())
-
-    def create(self, workflow: str, account: str, season: str) -> models.RunStatus:
-        run = models.RunStatus(
-            id=uuid4().hex[:12],
-            workflow=workflow,
-            account=account,
-            season=season,
-            status="queued",
-            started_at=_now(),
-        )
-        with self._lock:
-            self.runs[run.id] = run
-            self._save()
-        return run
-
-    def update(self, run_id: str, status: str, error: str = "") -> None:
-        with self._lock:
-            run = self.runs.get(run_id)
-            if run is None:
-                return
-            run.status = status
-            run.error = error
-            if status in ("succeeded", "failed", "lost"):
-                run.finished_at = _now()
-            run.log_exists = (self.root / RUN_LOG_DIR / f"{run_id}.log").is_file()
-            self._save()
-
-    def list_for(
-        self, account: str | None = None, season: str | None = None
-    ) -> list[models.RunStatus]:
-        with self._lock:
-            runs = [
-                run
-                for run in self.runs.values()
-                if (account is None or run.account == account)
-                and (season is None or run.season == season)
-            ]
-        return sorted(runs, key=lambda r: r.started_at, reverse=True)
 
 
 def _root(request: Request) -> Path:
@@ -177,20 +90,35 @@ def _run_workflow(
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     handler.addFilter(_TagFilter())
     log.addHandler(handler)
+    final_status = "failed"  # the end line reports the real outcome even on exceptions
     try:
+        log.info(
+            "run start: id=%s workflow=%s account=%s season=%s force=%s",
+            run.id,
+            body.workflow,
+            run.account,
+            run.season,
+            body.force,
+        )
         try:
+            if progress.cancelled(run.id):
+                # queued while the user cancelled it: never start, never submit
+                registry.update(run.id, "failed", "cancelled by user")
+                raise progress.Aborted(f"run {run.id} cancelled before start")
             code = _invoke(body.workflow, root, run.account, run.season, body)
+            final_status = "succeeded" if code == 0 else "failed"
             registry.update(
                 run.id,
-                "succeeded" if code == 0 else "failed",
+                final_status,
                 "" if code == 0 else f"exit code {code}",
             )
         # workflow errors surface through the run record
         # pylint: disable-next=broad-exception-caught
         except Exception as exc:
-            log.warning("run %s failed: %s", run.id, exc)
-            registry.update(run.id, "failed", str(exc))
+            log.warning("run %s stopped: %s", run.id, exc)
+            registry.update(run.id, final_status, str(exc))
     finally:
+        log.info("run end: id=%s workflow=%s status=%s", run.id, body.workflow, final_status)
         log.removeHandler(handler)
         handler.close()
         worker.name = original_name
@@ -321,8 +249,25 @@ def _optional_json(path: Path) -> dict[str, Any]:
 
 
 def create_app(project_root: Path) -> FastAPI:
-    app = FastAPI(title="socials", version="1.0.0")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        # the workflow executor threads are NOT daemons: without this an
+        # in-flight run keeps submitting work after the app stops and the
+        # process waits for them (Ctrl+C appears to do nothing)
+        yield
+        aborts = registry.abort_all()
+        if aborts:
+            log.info("lifespan: %d in-flight run(s) cancelled at shutdown", aborts)
+
+    app = FastAPI(title="socials", version=app_version, lifespan=lifespan)
     app.state.project_root = str(project_root)
+    # honour the stored ffmpeg override at startup; env still wins when set
+    try:
+        project = config.load_project_config(project_root)
+        ffmpeg_tools.set_tool_path(os.environ.get("SOCIALS_FFMPEG_PATH") or project.ffmpeg_path)
+    except (ConfigError, OSError, ValueError):
+        pass  # no/invalid config yet: PATH lookup stands until settings save
     registry = RunRegistry(project_root)
     app.state.registry = registry
     app.state.run_locks = {}
@@ -346,8 +291,8 @@ def create_app(project_root: Path) -> FastAPI:
         try:
             project = config.load_project_config(Path(app.state.project_root))
             llm_ok = await asyncio.to_thread(llm_tools.ping, project.llm)
-        except (ConfigError, OSError):
-            pass
+        except (ConfigError, OSError, ValueError):
+            pass  # no config, broken config, or broken LLM endpoint: report offline
         return models.HealthResponse(llm_reachable=llm_ok)
 
     @app.get(f"{API_PREFIX}/projects")
@@ -379,7 +324,10 @@ def create_app(project_root: Path) -> FastAPI:
             except OSError:  # deleted between glob and stat: sort it last
                 return 0.0
 
-        for season_dir in sorted(base.glob("s*/"), reverse=True):
+        # season dirs are any named subdirectory carrying a config.json
+        for season_dir in sorted(
+            (d for d in base.iterdir() if (d / "config.json").is_file()), reverse=True
+        ):
             image_dir = season_dirs(root, account, season_dir.name)["image"]
             # images only: ARTIFACT_SUFFIXES also covers .json/.txt, and a
             # stray char-notes.txt must not be served as the character image
@@ -398,7 +346,7 @@ def create_app(project_root: Path) -> FastAPI:
         base = Path(app.state.project_root) / account
         if not (base / "config.json").is_file():
             raise HTTPException(status_code=404, detail=f"account not found: {account}")
-        return sorted(p.parent.name for p in base.glob("s*/config.json"))
+        return sorted(p.parent.name for p in base.glob("*/config.json"))
 
     @app.delete(f"{API_PREFIX}/projects/{{account}}", response_model=models.MessageResponse)
     async def delete_project(
@@ -523,11 +471,17 @@ def create_app(project_root: Path) -> FastAPI:
         """Zip bundle of the season's prompt/caption files (PLAN-UI phase 7).
 
         include_manifest / include_analysis extend the bundle with the video
-        manifest and audio-analysis JSON; media files stay out by default.
+        manifest and audio-analysis JSON; media files stay out by default -
+        the base rglob prunes the audio/, image/, and video/ media trees so
+        the default bundle is small text artifacts only.
         """
         dirs = _season_dirs(request, account, season)
         base = dirs["base"]
+        # media trees excluded from the text bundle; the explicitly requested
+        # manifest.json (inside video/) is exempted below
+        media_prefixes = ("audio/", "image/", "video/")
         include_roots = [base]
+        manifest_arc = "video/manifest.json"
         if include_manifest:
             include_roots.append(dirs["video"] / "manifest.json")
         if include_analysis:
@@ -546,11 +500,18 @@ def create_app(project_root: Path) -> FastAPI:
                         zf.write(root_path, arc)
                 elif root_path.is_dir():
                     for path in sorted(root_path.rglob("*")):
-                        if path.is_file():
-                            arc = str(path.relative_to(base))
-                            if arc not in written:
-                                written.add(arc)
-                                zf.write(path, arc)
+                        if not path.is_file():
+                            continue
+                        arc = str(path.relative_to(base))
+                        if arc.startswith("image/") and not arc.endswith(".json"):
+                            continue
+                        if arc.startswith("video/") and arc != manifest_arc:
+                            continue
+                        if not include_manifest and arc.startswith(media_prefixes):
+                            continue
+                        if arc not in written:
+                            written.add(arc)
+                            zf.write(path, arc)
         if not buf.getbuffer():
             raise HTTPException(status_code=404, detail="nothing to export in this season yet")
         zip_name = f"{account}-{season}-export.zip"
@@ -571,7 +532,7 @@ def create_app(project_root: Path) -> FastAPI:
         for entry in sorted(root.glob("*/config.json")):
             account_name = entry.parent.name
             summary = models.AccountSummary(account=account_name)
-            for season_base in sorted(entry.parent.glob("s*/config.json")):
+            for season_base in sorted(entry.parent.glob("*/config.json")):
                 summary.seasons += 1
                 episodes_path = season_base.parent / "audio" / "analysis" / "episodes.json"
                 if episodes_path.is_file():
@@ -579,7 +540,10 @@ def create_app(project_root: Path) -> FastAPI:
                     summary.episodes_total += len(
                         [e for e in data.get("episodes", []) if isinstance(e, dict)]
                     )
-                manifest = _optional_json(season_base.parent / "video" / "manifest.json")
+                # seasons without a video dir yet have no manifest; that is a
+                # normal state, so only warn on real read/parse failures
+                manifest_path = season_base.parent / "video" / "manifest.json"
+                manifest = _optional_json(manifest_path) if manifest_path.is_file() else {}
                 for value in (manifest.get("entries") or {}).values():
                     if isinstance(value, dict) and value.get("status") == "completed":
                         summary.videos_done += 1
@@ -767,6 +731,7 @@ def create_app(project_root: Path) -> FastAPI:
             "base_url": str(llm.get("base_url", config.DEFAULT_LLM_BASE_URL)),
             "api_key_env": str(llm.get("api_key_env", config.DEFAULT_LLM_API_KEY_ENV)),
             "asr_device": str(data.get("asr_device", config.DEFAULT_ASR_DEVICE)),
+            "ffmpeg_path": str(data.get("ffmpeg_path", config.DEFAULT_FFMPEG_PATH)),
         }
 
     @app.put(f"{API_PREFIX}/settings", response_model=models.MessageResponse)
@@ -784,9 +749,13 @@ def create_app(project_root: Path) -> FastAPI:
             "base_url": body.base_url,
         }
         data["asr_device"] = body.asr_device
+        data["ffmpeg_path"] = body.ffmpeg_path
+        # apply immediately (and clear the cached lookup) so the new path
+        # affects workflows without a server restart
+        ffmpeg_tools.set_tool_path(body.ffmpeg_path)
         await asyncio.to_thread(config.save_config, path, data)
         return models.MessageResponse(
-            message="saved settings (env overrides still win): llm + asr device"
+            message="saved settings (env overrides still win): llm + asr device + ffmpeg path"
         )
 
     @app.get(
@@ -934,8 +903,23 @@ def create_app(project_root: Path) -> FastAPI:
     async def get_run(run_id: str) -> models.RunStatus:
         for run in registry.runs.values():
             if run.id == run_id:
-                return run
+                return registry.with_progress(run)
         raise HTTPException(status_code=404, detail=f"run {run_id} not found")
+
+    @app.post(f"{API_PREFIX}/runs/{{run_id}}/cancel", response_model=models.RunStatus)
+    async def cancel_run(run_id: str) -> models.RunStatus:
+        """Stop a queued/running run at its next checkpoint.
+
+        The in-flight provider call is not killable mid-request; it finishes
+        and its result is discarded, but no new steps are submitted afterwards.
+        """
+        if not registry.cancel(run_id):
+            run = registry.runs.get(run_id)
+            if run is None:
+                raise HTTPException(status_code=404, detail=f"run {run_id} not found")
+            # already terminal: cancellation is a no-op, report the final state
+            return run
+        return registry.with_progress(registry.runs[run_id])
 
     @app.get(f"{API_PREFIX}/runs/{{run_id}}/log")
     async def get_run_log(run_id: str) -> dict[str, Any]:
@@ -974,7 +958,8 @@ def create_app(project_root: Path) -> FastAPI:
                 run = registry.runs.get(run_id)
                 if run is None:
                     break
-                payload = json.dumps(run.model_dump())
+                # carry the latest reported progress into the SSE payload
+                payload = json.dumps(registry.with_progress(run).model_dump())
                 yield f"data: {payload}\n\n"
                 if run.status in ("succeeded", "failed", "lost"):
                     break
@@ -1093,7 +1078,10 @@ def create_app(project_root: Path) -> FastAPI:
         path = _safe_child(dirs["video"], name)
         if not path.is_file():
             raise HTTPException(status_code=404, detail="video not found")
-        return await asyncio.to_thread(ffmpeg_tools.probe_video_info, path)
+        try:
+            return await asyncio.to_thread(ffmpeg_tools.probe_video_info, path)
+        except ffmpeg_tools.FfmpegError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/image/{{kind}}/{{name}}")
     async def get_image(
@@ -1129,8 +1117,11 @@ def create_app(project_root: Path) -> FastAPI:
         path = _safe_child(dirs["audio"], cfg.song_file)
         if not path.is_file():
             raise HTTPException(status_code=404, detail="song file not found")
-        info = await asyncio.to_thread(ffmpeg_tools.probe_info, path)
-        info["tags"] = await asyncio.to_thread(ffmpeg_tools.probe_tags, path)
+        try:
+            info = await asyncio.to_thread(ffmpeg_tools.probe_info, path)
+            info["tags"] = await asyncio.to_thread(ffmpeg_tools.probe_tags, path)
+        except ffmpeg_tools.FfmpegError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return info
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/song/artwork")
@@ -1252,9 +1243,45 @@ def _install_access_log() -> None:
 
     # httpx/httpcore2 log every wire event at DEBUG (connect_tcp.started,
     # headers, bodies...); their summary lines are enough. httpcore2 splits
-    # into per-module loggers (httpcore2.connection, etc.).
-    for noisy in ("httpx", "httpcore", "httpcore2", "openai", "asyncio"):
+    # into per-module loggers (httpcore2.connection, etc.). numba (pulled in
+    # by librosa for the madmom analysis) traces every JIT'd function through
+    # numba.core.byteflow/interpreter at DEBUG — an entire bytecode dump per
+    # call, which flooded socials.log during madmom runs. huggingface_hub
+    # asset fetches (demucs/qwen3 checkpoints in the asr workflow) log every
+    # HTTPS request through urllib3.connectionpool and every cache lock
+    # through filelock; one line per download is plenty. openai gets WARNING:
+    # the UI probes /api/v1/health regularly, so at INFO its "HTTP Request:
+    # GET /v1/models ... 200 OK" line lands in socials.log on every ping, and
+    # the SDK's private _base_client/_client loggers emit two more wire-debug
+    # lines per call ("HTTP Response: GET 200", "request_id: None") - those
+    # inherit root DEBUG unless clamped on the openai logger itself.
+    for noisy in (
+        "httpx",
+        "httpcore",
+        "httpcore2",
+        "asyncio",
+        "numba",
+        "urllib3",
+        "filelock",
+        "huggingface_hub",
+    ):
         logging.getLogger(noisy).setLevel(logging.INFO)
+    # the openai SDK ships a forked httpx under its own "httpx2" logger name;
+    # "httpx" above does not match it, so its per-request "HTTP Request: GET
+    # ... 200 OK" INFO line lands in socials.log on every /health ping
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
+    logging.getLogger("openai").setLevel(logging.WARNING)
+
+    # clamp the openai private loggers too: a child logger with its own level
+    # wins over the parent, and these carry the per-request wire debug
+    for private in (
+        "openai._base_client",
+        "openai._client",
+        "openai._response",
+        "openai._legacy_response",
+        "openai._retry",
+    ):
+        logging.getLogger(private).setLevel(logging.WARNING)
 
 
 def main(argv: list[str] | None = None) -> int:

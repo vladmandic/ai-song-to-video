@@ -14,6 +14,8 @@ export interface Settings {
   base_url: string;
   api_key_env: string;
   asr_device: string;
+  /** manual ffmpeg/ffprobe path override; empty = resolve from PATH */
+  ffmpeg_path: string;
 }
 
 export interface SeasonConfig {
@@ -116,6 +118,12 @@ export interface RunRequest {
 
 export type RunState = "queued" | "running" | "succeeded" | "failed" | "lost";
 
+export interface RunProgress {
+  done: number;
+  total: number;
+  label: string;
+}
+
 export interface RunStatus {
   id: string;
   workflow: string;
@@ -126,6 +134,7 @@ export interface RunStatus {
   finished_at: string;
   error: string;
   log_exists?: boolean;
+  progress?: RunProgress | null;
 }
 
 export interface RunLog {
@@ -239,6 +248,9 @@ export const api = {
 
   run: (id: string): Promise<RunStatus> => request(`/runs/${id}`),
 
+  cancelRun: (id: string): Promise<RunStatus> =>
+    request(`/runs/${id}/cancel`, { method: "POST" }),
+
   runLog: (id: string): Promise<RunLog> => request(`/runs/${id}/log`),
 
   dashboard: (): Promise<AccountSummary[]> => request("/dashboard"),
@@ -337,6 +349,7 @@ export const api = {
     model: string;
     base_url: string;
     asr_device?: string;
+    ffmpeg_path?: string;
   }): Promise<MessageResponse> =>
     request("/settings", { method: "PUT", body: JSON.stringify(body) }),
 

@@ -18,7 +18,7 @@ class InitRequest(BaseModel):
     """Workflow 1: create project + season (files referenced server-side)."""
 
     account: str = Field(default="", pattern=r"^[a-z0-9_-]*$")  # path param wins
-    season: str = Field(pattern=r"^s(0[1-9]|[1-9][0-9])$")
+    season: str = Field(pattern=r"^[a-z0-9_-]+$")
     audio: str  # path to the source song on the server's filesystem
     image: str  # path to the character image
     style_image: str = ""
@@ -54,6 +54,14 @@ class RunRequest(BaseModel):
     tags: str = ""  # caption: verbatim hashtags instead of auto-generated
 
 
+class RunProgress(BaseModel):
+    """Structured progress of an in-flight workflow run (app/progress.py)."""
+
+    done: int
+    total: int
+    label: str = ""
+
+
 class RunStatus(BaseModel):
     id: str
     workflow: str
@@ -64,6 +72,7 @@ class RunStatus(BaseModel):
     finished_at: str = ""
     error: str = ""
     log_exists: bool = False  # per-run log file written under <root>/runs/
+    progress: RunProgress | None = None  # latest reported step (absent when none)
 
 
 class EpisodeStatus(BaseModel):
@@ -122,6 +131,7 @@ class SettingsRequest(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     base_url: str = Field(min_length=1, max_length=500, pattern=r"^https?://")
     asr_device: str = Field(default="", max_length=20)  # torch device: "" auto, cuda, cpu
+    ffmpeg_path: str = Field(default="", max_length=500)  # "" = resolve from PATH
 
 
 class UploadResponse(BaseModel):
@@ -139,7 +149,7 @@ class UploadListResponse(BaseModel):
 class SeasonCopyRequest(BaseModel):
     """Duplicate a season without re-running the LLM (PLAN-UI phase 7)."""
 
-    target: str = Field(pattern=r"^s(0[1-9]|[1-9][0-9])$")
+    target: str = Field(pattern=r"^[a-z0-9_-]+$")
     copy_audio: bool = False
     copy_video: bool = False
 

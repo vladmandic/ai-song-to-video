@@ -25,6 +25,7 @@ commands:
   prompts        generate per-episode video prompts
   caption        generate per-episode post captions
   video          generate episode videos + manifest
+  rename         rename a season and remap its artifact pointers
   serve          run the REST API server
 
 run `socials <command> --help` for per-command options.
@@ -32,7 +33,18 @@ run `socials <command> --help` for per-command options.
 
 
 def _dispatch() -> dict[str, Callable[[list[str] | None], int]]:
-    from app import analyze, analyze_image, asr, caption, init, madmom, prompts, server, video
+    from app import (
+        analyze,
+        analyze_image,
+        asr,
+        caption,
+        init,
+        madmom,
+        prompts,
+        rename,
+        server,
+        video,
+    )
 
     return {
         "init": init.main,
@@ -43,12 +55,17 @@ def _dispatch() -> dict[str, Callable[[list[str] | None], int]]:
         "prompts": prompts.main,
         "caption": caption.main,
         "video": video.main,
+        "rename": rename.main,
         "serve": server.main,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    # every invocation announces the app banner before anything else runs
+    from app import APP_NAME, __version__
+
+    log.info("%s %s", APP_NAME, __version__)
     commands = _dispatch()
     if not argv or argv[0] in ("-h", "--help", "help"):
         sys.stdout.write(HELP)  # no logger for the top-level banner; plain output is fine

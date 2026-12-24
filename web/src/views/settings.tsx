@@ -11,6 +11,7 @@ export function SettingsView(props: { onTokenChange?: () => void } = {}) {
   const [model, setModel] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [asrDevice, setAsrDevice] = useState("");
+  const [ffmpegPath, setFfmpegPath] = useState("");
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -39,6 +40,7 @@ export function SettingsView(props: { onTokenChange?: () => void } = {}) {
         setModel(s.model);
         setBaseUrl(s.base_url);
         setAsrDevice(s.asr_device ?? "");
+        setFfmpegPath(s.ffmpeg_path ?? "");
       })
       .catch((err: Error) => setError(err.message));
   }, [apiKey]);
@@ -55,7 +57,12 @@ export function SettingsView(props: { onTokenChange?: () => void } = {}) {
     setError("");
     setMessage("");
     try {
-      const res = await api.putSettings({ model, base_url: baseUrl, asr_device: asrDevice });
+      const res = await api.putSettings({
+        model,
+        base_url: baseUrl,
+        asr_device: asrDevice,
+        ffmpeg_path: ffmpegPath,
+      });
       saveToken(token);
       setMessage(res.message);
     } catch (err) {
@@ -90,6 +97,13 @@ export function SettingsView(props: { onTokenChange?: () => void } = {}) {
           placeholder="empty = auto (cuda, else cpu)"
           value={asrDevice}
           onInput={setAsrDevice}
+        />
+        <TextField
+          label="ffmpeg path"
+          placeholder="empty = PATH (e.g. /usr/local/bin/ffmpeg)"
+          value={ffmpegPath}
+          onInput={setFfmpegPath}
+          title="path to the ffmpeg binary (ffprobe is taken from the same directory); empty resolves both from PATH. SOCIALS_FFMPEG_PATH env var still wins at read time."
         />
         <TextField
           label="api key"

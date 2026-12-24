@@ -14,7 +14,7 @@ Structure:
 - `app/` - all application code (single `app` package built with uv_build, `module-root = "."`).
   - `app/logger.py` - the only logging module. Use its `log` object everywhere.
   - `app/cli.py` - `socials` dispatcher: `init`, `audio`, `madmom`, `image`,
-    `asr`, `prompts`, `caption`, `video`, `serve` subcommands; each workflow
+  `asr`, `prompts`, `caption`, `video`, `rename`, `serve` subcommands; each workflow
     module also runs standalone as `python -m app.<name>`.
   - `app/server.py` + `app/api_models.py` - FastAPI REST server under `/api/v1`
     (run registry mirrored to `project/runs.json` + per-run logs in
@@ -105,8 +105,9 @@ Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format ap
 - Type everything (ty and pyrefly must pass). Prefer dataclasses + explicit
   validation at JSON boundaries over untyped dicts.
 - Line length 100; ruff rule set: E, W, F, I, B, UP, SIM, RUF (see `pyproject.toml`).
-- Season ids are `s01`-`s99`; episode ids are `e01`-`e99`; output video naming is
-  `<season>-<episode>.mp4` (account + song are implied by the season directory).
+- Season ids are any `[a-z0-9_-]+` name (e.g. `s01`, `full`); episode ids are
+  `e01`-`e99`; output video naming is `<season>-<episode>.mp4` (account +
+  song are implied by the season directory).
 - LLM access: OpenAI-compatible API, default base URL `http://localhost:8080`.
   Settings resolve from project `config.json` first, then env overrides
   (`SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY`, `SOCIALS_LLM_MODEL`).
@@ -123,7 +124,7 @@ project/
   config.json                    # main config (LLM info)
   <account>/
     config.json                  # account config
-    <season>/                    # s01..s99
+    <season>/                    # any season id (s01, full, ...)
       config.json                # season config (model, episodes, prompt hints, instructions)
       audio/                     # source audio, analysis, episode segments
       prompt/                    # per-episode prompt files

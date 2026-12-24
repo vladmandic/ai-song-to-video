@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from app import config, music
+from app import config, music, progress
 from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, new_episode_file, season_dirs
@@ -709,10 +709,16 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
 
     insights_path = dirs["analysis"] / "insights.json"
     fresh = _analysis_is_fresh(dirs["analysis"], song, force)
+    # three progress steps: measurements, insights, episode split/extraction
+    steps = 3
+    done = 0
+    progress.begin(steps, "song analysis")
 
     if fresh:
         log.info('reusing insights="%s" (song sha matches; --force to redo)', insights_path.name)
         insights = _load_json_object(insights_path)
+        done += 1
+        progress.report(done, steps, "measurements cached")
         if "measured" not in insights:
             insights["measured"] = _measured_section(dirs["analysis"], song, total, tags)
             config.save_json(insights_path, insights)
@@ -758,6 +764,8 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
         (analysis / "telemetry.txt").write_text(
             "\n".join(f"[{name}]\n{text}" for name, text in telemetry.items()), encoding="utf-8"
         )
+        done += 1
+        progress.report(done, steps, "measurements")
         telemetry_lines = "\n".join(f"  {name}: {text.strip()}" for name, text in telemetry.items())
         tag_line = (
             ", ".join(f"{k}={v}" for k, v in tags.items()) if tags else "none (untagged file)"
@@ -794,13 +802,17 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
         (dirs["analysis"] / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
         log.info('insights saved: file="%s"', insights_path)
         _log_insights(insights)
+    done += 1
+    progress.report(done, steps, "insights")
 
     episodes_data = _load_or_request_episodes(
         cfg, dirs, song, insights, total, llm, fresh, force, video_only
     )
     if episodes_data is None:
+        progress.report(steps, steps, "episodes cached")
         return 0
     _extract_episodes(cfg, dirs, song, episodes_data)
+    progress.report(steps, steps, "episodes")
     return 0
 
 

@@ -167,6 +167,10 @@ def init(log_file: str = "socials.log"):
         format="%(asctime)s | %(name)s | %(levelname)s | %(module)s | %(message)s",
         handlers=[logging.NullHandler()],
     )
+    # the client's shared urllib3 pool keeps maxsize=1 per host by design; the
+    # parallel video workers exceed it routinely and urllib3 warns on every
+    # discarded connection - harmless (a fresh one is opened), so keep it quiet
+    logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
     install_traceback()
     while log.hasHandlers() and len(log.handlers) > 0:
         log.removeHandler(log.handlers[0])

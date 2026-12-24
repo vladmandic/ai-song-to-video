@@ -3,7 +3,16 @@
 The `socials` script entrypoint is `app.cli:main`; see docs/PLAN-1.md.
 """
 
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from typing import Any
+
+APP_NAME = "socials"
+
+try:  # installed package (uv sync): metadata is authoritative
+    __version__ = _pkg_version(APP_NAME)
+except PackageNotFoundError:  # running from a source checkout without install
+    __version__ = "0.0.0"
 
 
 def __getattr__(name: str) -> Any:
@@ -18,4 +27,4 @@ def __getattr__(name: str) -> Any:
 
 # 'main' is lazily exposed via __getattr__ above
 # pylint: disable-next=undefined-all-variable
-__all__ = ["main"]
+__all__ = ["APP_NAME", "__version__", "main"]

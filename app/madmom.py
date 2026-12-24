@@ -18,13 +18,15 @@ Run: `python -m app.madmom` or `socials madmom`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
+import logging
 import time
 from pathlib import Path
 from typing import Any
 
-from app import config
+from app import config, progress
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
 
@@ -42,12 +44,39 @@ class MadmomError(Exception):
     """Raised when the madmom submodule is unavailable or analysis fails."""
 
 
+def _adopt_aiventra_log() -> None:
+    """Point the submodule loggers' shared 'aiventra' logger at app logging.
+
+    Two copies of the same bootstrap logger module ship in the workspace
+    (madmom/logger.py as top-level 'logger', imported by src.analysis; and
+    client/srv/logger.py, imported by cli). Both register the logging name
+    'aiventra' and each self-installs a console RichHandler at import time.
+    Under `serve`, the access-log wiring copies the socials handlers onto the
+    root logger, and 'aiventra' still propagates - so every analysis line
+    rendered twice (its own console handler + root's copy).
+
+    Importing both modules here forces their one-shot import-time inits to
+    run at this controlled point (before any later module re-imports hit the
+    sys.modules cache). The 'aiventra' logger then takes the app's handler
+    list - the SAME list object, so per-run file handlers attached during a
+    run apply to it too - and stops propagating: each record emits exactly
+    once, in app format, with the run's thread tag.
+    """
+    import importlib
+
+    for module in ("logger", "srv.logger"):
+        # the other submodule (client|madmom) may not be installed
+        with contextlib.suppress(ImportError):
+            importlib.import_module(module)
+    sub_log = logging.getLogger("aiventra")
+    sub_log.handlers = log.handlers  # type: ignore[assignment] # pyrefly: ignore
+    sub_log.propagate = False
+
+
 def _import_analysis() -> Any:
     """Import the submodule's src.analysis; fail clearly when it's not built."""
     try:
         from src import analysis  # pyrefly: ignore
-
-        return analysis
     except ImportError as exc:
         msg = (
             "madmom analysis unavailable: "
@@ -56,6 +85,8 @@ def _import_analysis() -> Any:
             "uv pip install cython numpy setuptools wheel && ./build_cython.sh')"
         )
         raise MadmomError(msg) from exc
+    _adopt_aiventra_log()
+    return analysis
 
 
 def _as_float_list(values: Any) -> list[float]:
@@ -186,14 +217,17 @@ def madmom(root: Path, account: str, season: str, force: bool) -> int:
         raise ConfigError(f"source song not found: {song}")
     path = dirs["analysis"] / MADMOM_PATH
     sha = song_sha(song)
+    progress.begin(1, "madmom")
     if artifact_is_fresh(path, song, force):
         log.info('reusing madmom artifact="%s" (song sha matches; --force to redo)', MADMOM_PATH)
+        progress.report(1, 1, "cached")
         return 0
     log.info("madmom: song=%s duration-probe skipped (submodule resamples)", song.name)
     log.info("madmom: analyzing (rnn+dbn beat tracking is the slow path)")
     artifact = run_analysis(song)
     config.save_json(path, artifact)
     (dirs["analysis"] / SONG_SHA_NAME).write_text(sha + "\n", encoding="utf-8")
+    progress.report(1, 1, "beat analysis")
     log.info(
         "madmom: bpm=%s time_signature=%s beats_per_bar=%s beats=%d downbeats=%d drop=%s",
         artifact["bpm"],

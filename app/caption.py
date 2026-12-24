@@ -3,8 +3,9 @@
 One LLM call per episode turns the episode prompt (PLAN-3 output) plus the
 series bible into a short platform-ready post text (caption + hashtags).
 Saved next to the prompt as <season>-<episode>.caption.txt. Idempotent:
-existing captions skipped unless --force; failures do not abort the season.
-Run: `python -m app.caption` or `socials caption`.
+existing captions skipped unless --force; a regenerated prompt (recorded in
+the <season>-<episode>.caption.sha sidecar) invalidates the cached caption.
+Failures do not abort the season. Run: `python -m app.caption` or `socials caption`.
 """
 
 from __future__ import annotations
@@ -14,10 +15,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-from app import config
+from app import config, progress
 from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
+from app.prompts import BODY_SEP
+from app.video import prompt_sha256
 
 CAPTION_SYSTEM = (
     "You are a social media writer for a short episodic music video series."
@@ -32,10 +35,15 @@ def caption_path(prompt_dir: Path, season: str, episode: str) -> Path:
     return prompt_dir / f"{season}-{episode}.caption.txt"
 
 
+def caption_sha_path(prompt_dir: Path, season: str, episode: str) -> Path:
+    """Sidecar recording the prompt sha the caption was generated from."""
+    return prompt_dir / f"{season}-{episode}.caption.sha"
+
+
 def prompt_body(prompt_file: Path) -> str:
     """The prompt body (after the header separator); the creative source text."""
     text = prompt_file.read_text(encoding="utf-8")
-    _, sep, rest = text.partition("-----8<-----\n")
+    _, sep, rest = text.partition(BODY_SEP)
     if not sep:
         msg = f"{prompt_file.name}: not a PLAN-3 prompt file (no body separator)"
         raise ValueError(msg)
@@ -68,17 +76,36 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "")
     project = config.load_project_config(root)
 
     failures = 0
+    steps = len(episodes)
+    done = 0
+    progress.begin(steps, "captions")
     for episode_id in episodes:
+        # a cancelled run stops here; no further captions are submitted
+        progress.raise_if_cancelled()
         prompt_file = dirs["prompt"] / f"{cfg.season}-{episode_id}.txt"
         out = caption_path(dirs["prompt"], cfg.season, episode_id)
         if out.is_file() and not force:
-            log.info("skip existing %s (--force to redo)", out.name)
-            continue
+            # a regenerated prompt (different sha) invalidates the caption:
+            # the caption must describe the CURRENT episode narrative
+            sha_sidecar = caption_sha_path(dirs["prompt"], cfg.season, episode_id)
+            stale = (
+                prompt_file.is_file()
+                and sha_sidecar.is_file()
+                and sha_sidecar.read_text(encoding="utf-8").strip() != prompt_sha256(prompt_file)
+            )
+            if not stale:
+                log.info("skip existing %s (--force to redo)", out.name)
+                done += 1
+                progress.report(done, steps, f"{episode_id} skipped")
+                continue
+            log.info("prompt changed; regenerating stale caption %s", out.name)
         if not prompt_file.is_file():
             failures += 1
             log.error(
                 "episode %s: no prompt file %s (run prompts first)", episode_id, prompt_file.name
             )
+            done += 1
+            progress.report(done, steps, f"{episode_id} failed")
             continue
         try:
             body = prompt_body(prompt_file)
@@ -89,12 +116,21 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "")
                 capture=dirs["prompt"],
             )
             text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
-        except llm_tools.LlmError as exc:
+        # a malformed prompt file or an unwritable directory fails this
+        # episode only; the season continues like the other per-episode paths
+        except (llm_tools.LlmError, ValueError, OSError) as exc:
             failures += 1
             log.error("episode %s: %s", episode_id, exc)
+            done += 1
+            progress.report(done, steps, f"{episode_id} failed")
             continue
         out.write_text(text + "\n", encoding="utf-8")
+        caption_sha_path(dirs["prompt"], cfg.season, episode_id).write_text(
+            prompt_sha256(prompt_file) + "\n", encoding="utf-8"
+        )
         log.info("caption %s -> %s: '%s'", episode_id, out.name, text)
+        done += 1
+        progress.report(done, steps, f"{episode_id} caption")
     if failures:
         log.error("%d caption(s) failed", failures)
         return 1

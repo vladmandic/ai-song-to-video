@@ -29,13 +29,17 @@ DEFAULT_LLM_API_KEY = "test"
 DEFAULT_LLM_API_KEY_ENV = "SOCIALS_LLM_API_KEY"
 DEFAULT_LLM_MODEL = "local-model"
 DEFAULT_ASR_DEVICE = ""  # empty = auto-detect (cuda when available, else cpu)
+DEFAULT_FFMPEG_PATH = ""  # empty = resolve ffmpeg/ffprobe from PATH
 DEFAULT_PROVIDER = "pixverse"
 DEFAULT_PROVIDER_MODEL = "v7"
 DEFAULT_RESOLUTION = "1080p"
 DEFAULT_ASPECT_RATIO = "9:16"
 
 NAME_RE = re.compile(r"^[a-z0-9_-]+$")
-SEASON_RE = re.compile(r"^s(0[1-9]|[1-9][0-9])$")
+# season ids are free-form names (not just s01-s99): any filesystem/dir-safe
+# lowercase name, e.g. "s01", "full", "dancer-full". They appear inside file
+# names (<season>-<episode>.txt), so the account name charset applies.
+SEASON_RE = NAME_RE
 EPISODE_RE = re.compile(r"^e(0[1-9]|[1-9][0-9])$")
 
 
@@ -52,9 +56,9 @@ def validate_name(name: str, kind: str = "name") -> str:
 
 
 def validate_season(season: str) -> str:
-    """Validate a season id (s01-s99) and return it."""
+    """Validate a season id and return it; any [a-z0-9_-]+ name (e.g. s01, full)."""
     if not SEASON_RE.match(season):
-        msg = f"invalid season '{season}': expected s01-s99 (e.g. s01)"
+        msg = f"invalid season '{season}': must match {SEASON_RE.pattern} (e.g. s01, full)"
         raise ConfigError(msg)
     return season
 
@@ -147,6 +151,7 @@ class ProjectConfig:
     version: int = CONFIG_VERSION
     llm: LlmConfig = field(default_factory=LlmConfig)
     asr_device: str = DEFAULT_ASR_DEVICE  # torch device for the asr workflow
+    ffmpeg_path: str = DEFAULT_FFMPEG_PATH  # manual ffmpeg/ffprobe binary override
     path: Path | None = None
 
     @property
@@ -154,7 +159,12 @@ class ProjectConfig:
         return self.path
 
     def to_dict(self) -> dict[str, Any]:
-        return {"version": self.version, "llm": self.llm.to_dict(), "asr_device": self.asr_device}
+        return {
+            "version": self.version,
+            "llm": self.llm.to_dict(),
+            "asr_device": self.asr_device,
+            "ffmpeg_path": self.ffmpeg_path,
+        }
 
 
 @dataclass
@@ -205,7 +215,14 @@ def load_project_config(root: Path) -> ProjectConfig:
     _check_version(data, path)
     llm = LlmConfig.from_dict(data.get("llm", {})).apply_env_overrides()
     asr_device = os.environ.get("SOCIALS_ASR_DEVICE") or str(data.get("asr_device", ""))
-    return ProjectConfig(version=CONFIG_VERSION, llm=llm, asr_device=asr_device, path=path)
+    ffmpeg_path = os.environ.get("SOCIALS_FFMPEG_PATH") or str(data.get("ffmpeg_path", ""))
+    return ProjectConfig(
+        version=CONFIG_VERSION,
+        llm=llm,
+        asr_device=asr_device,
+        ffmpeg_path=ffmpeg_path,
+        path=path,
+    )
 
 
 def load_account_config(root: Path, account: str) -> AccountConfig:
@@ -257,6 +274,9 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
         if not 1 <= int(count) <= 99:
             msg = f"{path}: 'episode_count' {count!r} outside 1..99"
             raise ConfigError(msg)
+        # hand-edited JSON "8.0" must not leak a float into typed workflows
+        # (prompt-count comparisons, slicing, formatted error messages)
+        extra["episode_count"] = int(count)
     duration = extra.get("episode_duration")
     if duration is not None:
         if isinstance(duration, float) and math.isnan(duration):

@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from app import config
+from app import config, progress
 from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
 from app.analyze_image import find_char_images
@@ -37,6 +37,16 @@ PREVIEW_QUALITY = "480p"
 # minimum, the 60 s ceiling matches the provider.
 DURATION_MIN = 3
 DURATION_MAX = 60
+# PixVerse V7 reference audio: each audio reference clip is at most 30 s AND
+# all audio references together must not exceed 30 s (docs
+# platform.pixverse.ai/reference-to-video-fusion; live-verified: two ~19 s
+# clips were rejected with 400017 "invalid param"). The clips are the episode's
+# full song segment (@sound) and full vocals span (@vocals), so the provider's
+# budget is the limit on episode length when both are sent: an episode over
+# AUDIO_TOTAL_MAX_SECONDS / 2 logs a warning and is still attempted - the
+# provider's verdict is final (shorten the episodes or run the video step
+# without --ref-vocals / --ref-audio if it rejects).
+AUDIO_TOTAL_MAX_SECONDS = 30.0
 MANIFEST_NAME = "manifest.json"
 RAW_DIR = "raw"
 REF_STRATEGY = "data-uri"  # set once any episode succeeds with it (logged)
@@ -204,12 +214,46 @@ def build_audio_references(
     to POST /media/upload (ids are account-scoped, so the same client that
     uploads then submits); prompts should mention each token to steer how the
     model uses the audio.
+
+    PixVerse V7 requires every audio reference clip to be at most 30 s and
+    all references together to total at most AUDIO_TOTAL_MAX_SECONDS (its own
+    docs, live-verified: two ~19s clips -> 400017 "invalid param"). Both refs
+    are cut across the episode's full span, so episodes longer than half the
+    budget usually exceed it: log a warning with the measured durations and
+    still submit - the provider's verdict is final (the user can pick shorter
+    episodes or drop a reference via the --ref-vocals/--ref-audio flags).
     """
     global _UPLOADER
-    refs: list[dict[str, Any]] = []
+    clips: list[tuple[str, Path, float]] = []
     for ref_name, path in (("sound", ref_audio), ("vocals", vocals)):
         if path is None:
             continue
+        clips.append((ref_name, path, ffmpeg_tools.probe_duration(path)))
+
+    for ref_name, _path, duration in clips:
+        if duration > AUDIO_TOTAL_MAX_SECONDS:
+            log.warning(
+                "audio reference @%s is %.1fs; the provider caps every audio "
+                "reference clip at %.0fs (attempting anyway)",
+                ref_name,
+                duration,
+                AUDIO_TOTAL_MAX_SECONDS,
+            )
+    total = sum(duration for _name, _path, duration in clips)
+    if total > AUDIO_TOTAL_MAX_SECONDS:
+        detail = ", ".join(f"@{name} {duration:.1f}s" for name, _path, duration in clips)
+        log.warning(
+            "audio references total %.1fs (%s); the provider caps all audio "
+            "references at %.0fs combined - attempting anyway; the provider may "
+            "reject with 400017 (use shorter episodes or drop "
+            "--ref-vocals/--ref-audio if it does)",
+            total,
+            detail,
+            AUDIO_TOTAL_MAX_SECONDS,
+        )
+
+    refs: list[dict[str, Any]] = []
+    for ref_name, path, _duration in clips:
         cached = _AUDIO_MEDIA_ID_CACHE.get(str(path))
         if cached is None:
             if _UPLOADER is None:
@@ -224,6 +268,10 @@ def build_audio_references(
 
 def episode_vocals_clip(stem: Path, episode: str, start: float, end: float, out_dir: Path) -> Path:
     """Cut one episode's window out of the season's full-song vocals stem.
+
+    The cut spans the episode's full [-ss start, -to end] window - no silent
+    truncation: the provider's audio-duration budget is reported (as a warning)
+    by build_audio_references, not applied by guessing a cut length here.
 
     The stem covers the whole song but a generation only needs the episode's
     own span, so the [-ss start, end] slice is cached as
@@ -259,12 +307,21 @@ def episode_vocals_clip(stem: Path, episode: str, start: float, end: float, out_
     return clip
 
 
-def find_vocals_stem(dirs: dict[str, Path]) -> Path | None:
+def find_vocals_stem(dirs: dict[str, Path], preferred_stem: str = "") -> Path | None:
     """The season's separated vocals stem (mp3 preferred, wav fallback).
 
-    Returns None when the asr step never ran (lip-sync reference unavailable).
+    When *preferred_stem* is given (the current song's file stem), that exact
+    `<stem>-vocals.{mp3,wav}` wins - same convention app/prompts.py applies
+    for the @vocals header - because the asr dir may hold stems of an older
+    song under the same name, and a plain glob would pick those alphabetically.
+    Falls back to any `*-vocals` stem, then None (asr never ran).
     """
     asr_dir = dirs["asr"]
+    if preferred_stem:
+        for suffix in (".mp3", ".wav"):
+            candidate = asr_dir / f"{preferred_stem}-vocals{suffix}"
+            if candidate.is_file():
+                return candidate
     for suffix in (".mp3", ".wav"):
         for candidate in sorted(asr_dir.glob(f"*-vocals{suffix}")):
             return candidate
@@ -709,6 +766,14 @@ def plan_jobs(
         missing_artifact = entry.status == "completed" and not entry_is_current(entry, sha, dirs)
         # a cached 480p preview must be re-rendered even on a non-forced run
         preview_stale = entry.status == "completed" and entry.preview and not preview
+        # an interrupted run can leave a completed entry whose video/ artifact
+        # is missing while its raw render survived: finalize muxes/compresses
+        # from raw, so retry that instead of re-spending credits
+        raw_dir = dirs.get(RAW_DIR)
+        raw_ready = bool(entry.file) and raw_dir is not None and (raw_dir / entry.file).is_file()
+        if missing_artifact and raw_ready and not preview_stale:
+            jobs.append(EpisodeJob(episode, sha_source, compress_only=True, force=False))
+            continue
         if (
             not force
             and not missing_artifact
@@ -770,8 +835,9 @@ def run_episode(
     )
     quality = PREVIEW_QUALITY if preview else cfg.resolution
 
-    # trim the full-song vocals stem down to this episode's span; without
-    # numeric start/end the whole stem would go, which is a last resort
+    # trim the full-song vocals stem down to this episode's full window; the
+    # provider's audio-duration budget is reported by build_audio_references
+    # (without numeric start/end the whole stem goes, blowing that budget)
     vocal_clip: Path | None = None
     if vocals is not None:
         if source and all(isinstance(source[0].get(k), (int, float)) for k in ("start", "end")):
@@ -783,10 +849,27 @@ def run_episode(
                 dirs["asr"],
             )
         else:
-            log.warning("%s: no numeric start/end; uploading the full vocals stem", episode)
+            log.warning("%s: no numeric start/end; using the full vocals stem", episode)
             vocal_clip = vocals
 
-    if force or stale:
+    # an earlier run may have generated this episode but died before marking
+    # it completed (an unexpected error after the raw file was written): adopt
+    # that raw render instead of re-spending credits on a fresh generation
+    raw_path = dirs[RAW_DIR] / video_name(cfg, episode)
+    adopt_raw = (
+        not force
+        and entry.status == "pending"
+        and entry.request_id is not None
+        and entry.preview == preview
+        and raw_path.is_file()
+    )
+    if adopt_raw:
+        entry.file = raw_path.name
+        entry.status = "completed"
+        entry.finished_at = _iso_now()
+        log.info("%s: adopting raw render from an interrupted run", episode)
+
+    if (force or stale) and not adopt_raw:
         entry.status = "pending"
         # ref audio rides along as a reference audio (@sound) plus the
         # episode's vocals clip (@vocals, lip-sync); missing ones skip it
@@ -794,19 +877,23 @@ def run_episode(
         ref_path = segment if ref_audio else None
         if ref_audio and ref_path is None:
             log.warning("%s: ref audio requested but no segment exists", episode)
-        entry.wire_request = capture_wire_request(
-            dirs,
-            episode,
-            cfg.season,
-            cfg,
-            body,
-            char_image,
-            duration,
-            quality,
-            ref_path,
-            vocal_clip,
-        )
         try:
+            # capture first so the manifest names the request even on failure;
+            # it shares build_audio_references, so an over-budget audio
+            # reference warns here too - the provider's verdict lands in
+            # entry.error either way
+            entry.wire_request = capture_wire_request(
+                dirs,
+                episode,
+                cfg.season,
+                cfg,
+                body,
+                char_image,
+                duration,
+                quality,
+                ref_path,
+                vocal_clip,
+            )
             response = submit_episode(
                 adapter, cfg, body, char_image, duration, quality, ref_path, vocal_clip
             )
@@ -846,7 +933,7 @@ def run_episode(
             episode,
             entry.request_id,
             entry.credits,
-            1.0 if credits is None else credits,
+            entry.credits if entry.credits is not None else 1.0,
             REF_STRATEGY,
         )
         save_manifest(dirs, manifest)
@@ -915,16 +1002,51 @@ def video(
         log.info("preview mode: %s only at %s", PREVIEW_EPISODE, PREVIEW_QUALITY)
         targets = [PREVIEW_EPISODE]
 
+    # one progress step per target episode plus the full-video finalize (7d),
+    # which preview mode skips; up-to-date skips and failures advance the bar
+    # too, so the run always reaches its total
+    steps = len(targets) + (0 if preview else 1)
+    done = 0
+    progress.begin(steps, "video")
+
     dirs[RAW_DIR].mkdir(parents=True, exist_ok=True)
     char_image = find_char_images(dirs["image"])[0]
     manifest = load_manifest(dirs)
-    vocals = find_vocals_stem(dirs) if ref_vocals else None
+    vocals = find_vocals_stem(dirs, Path(cfg.song_file).stem) if ref_vocals else None
     if ref_vocals and vocals is None:
         log.info("ref-vocals requested but no vocals stem found (run asr first); skipping")
 
     import cli as client_pkg
 
+    # importing cli pulls in the client's copy of the submodule logger module
+    # (srv.logger), which self-installs its own 'aiventra' console handler and
+    # would double-render client log lines under `serve`; adopt it here so the
+    # app's handlers are the only sink (also covers the reverse order)
+    from app.madmom import _adopt_aiventra_log
+
+    _adopt_aiventra_log()
+
     jobs, failures = plan_jobs(targets, manifest, prompt_dir, cfg, dirs, preview, force)
+    # worker threads of the pool below are not the run thread, so the run id
+    # is captured once and shared with every job via closure
+    run_id = progress.current()
+
+    def _aborting() -> bool:
+        return run_id is not None and progress.cancelled(run_id)
+
+    # a cancelled run skips the provider entirely; the remaining episodes
+    # still report their share of the step count
+    if _aborting():
+        for episode in targets:
+            done += 1
+            progress.report(done, steps, f"{episode} cancelled")
+        return 0
+    done_lock = threading.Lock()
+    job_eps = {job.episode for job in jobs}
+    for episode in targets:
+        if episode not in job_eps:
+            done += 1
+            progress.report(done, steps, f"{episode} up to date")
     if jobs:
         workers = min(MAX_WORKERS, len(jobs))
         log.info(
@@ -935,11 +1057,19 @@ def video(
         )
 
         def run_job(job: EpisodeJob) -> bool:
+            nonlocal done
+            # cancelled run: skip the provider call, count the episode as done
+            if _aborting():
+                with done_lock:
+                    done += 1
+                    progress.report(done, steps, f"{job.episode} cancelled")
+                return False
             # one adapter per worker: provider clients poll inline and are
             # not safe to share across threads.
             adapter = client_pkg.Client(cfg.provider)
+            ok = False
             try:
-                return run_episode(
+                ok = run_episode(
                     adapter,
                     cfg,
                     dirs,
@@ -955,13 +1085,20 @@ def video(
                     vocals=vocals,
                 )
             # one bad episode must not abort the season: an unexpected error
-            # counts as a per-episode failure like the provider-error path
+            # counts as a per-episode failure like the provider-error path;
+            # the traceback is the point of an "unexpected" failure, so render
+            # it and record it on the manifest line
             # pylint: disable-next=broad-exception-caught
             except Exception as exc:
-                log.error("%s: unexpected failure: %s", job.episode, exc)
-                return False
+                manifest.entry(job.episode).error = str(exc)
+                log.error("%s: unexpected failure: %s", job.episode, exc, exc_info=True)
+                save_manifest(dirs, manifest)
             finally:
                 adapter.close()
+                with done_lock:
+                    done += 1
+                    progress.report(done, steps, f"{job.episode} {'done' if ok else 'failed'}")
+            return ok
 
         try:
             with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -969,10 +1106,20 @@ def video(
             failures += sum(1 for ok in results if not ok)
         finally:
             client_pkg.Client.close_all()  # never leak clients on an abort
+    if _aborting():
+        # an aborted run is not a failure: the server already recorded the
+        # cancellation, and the provider work stopped at the next checkpoint
+        log.info("video run cancelled; stopping before the full-video step")
+        return 0
     if failures:
-        log.error("%d episode(s) failed", failures)
+        log.error(
+            "%d of %d episode(s) failed; skipping the full-video step",
+            failures,
+            len(targets),
+        )
         return 1
     maybe_concat_full(cfg, dirs, manifest, episodes, preview, force)
+    progress.report(steps, steps, "full video")
     return 0
 
 
@@ -1060,8 +1207,8 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help=(
-            "upload the episode slice of the vocals stem for lip-sync"
-            " for lip-syncing (default: on; skipped when no stem exists)"
+            "upload the episode slice of the vocals stem for lip-syncing"
+            " (default: on; skipped when no stem exists)"
         ),
     )
     return parser

@@ -10,6 +10,8 @@ No ffmpeg/LLM/network: workflow functions are monkeypatched.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -56,6 +58,46 @@ class TestRunRegistry:
         # reload: finished runs keep their status
         reloaded = RunRegistry(tmp_path)
         assert reloaded.runs[run.id].status == "succeeded"
+
+    def test_snapshot_carries_reported_progress(self, tmp_path: Path):
+        from app import progress
+
+        registry = RunRegistry(tmp_path)
+        run = registry.create("prompts", "acc", "s01")
+        registry.update(run.id, "running")
+        thread = threading.Thread(
+            target=progress.report, args=(3, 7, "e02 summary"), name=f"run-{run.id}"
+        )
+        thread.start()
+        thread.join()
+        snapshot = next(r for r in registry.snapshot() if r.id == run.id)
+        assert snapshot.progress is not None
+        assert (snapshot.progress.done, snapshot.progress.total) == (3, 7)
+        assert snapshot.progress.label == "e02 summary"
+        # a finished run shows its outcome, not its step count
+        registry.update(run.id, "succeeded")
+        snapshot = next(r for r in registry.snapshot() if r.id == run.id)
+        assert snapshot.progress is None
+
+    def test_with_progress_survives_on_the_original(self, tmp_path: Path):
+        # the registry record stays clean; only copies carry the progress
+        # field, so runs.json and terminal frames keep the wire shape
+        from app import progress
+
+        registry = RunRegistry(tmp_path)
+        run = registry.create("video", "acc", "s01")
+        registry.update(run.id, "running")
+        thread = threading.Thread(
+            target=progress.report, args=(1, 4, "e01 done"), name=f"run-{run.id}"
+        )
+        thread.start()
+        thread.join()
+        copy = registry.with_progress(run)
+        assert copy.progress is not None
+        assert run.progress is None
+        # list_for carries it too
+        listed = next(r for r in registry.list_for("acc") if r.id == run.id)
+        assert listed.progress is not None
 
     def test_in_flight_marked_lost_on_load(self, tmp_path: Path):
         registry = RunRegistry(tmp_path)
@@ -215,6 +257,129 @@ class TestRunTrigger:
         assert final["status"] == "failed"
         assert "deliberate failure" in final["error"]
 
+    def test_registry_cancel_and_terminal_overwrite_guard(self, tmp_path: Path):
+        from app import progress
+
+        registry = RunRegistry(tmp_path)
+        run = registry.create("caption", "acc", "s01")
+        registry.update(run.id, "running")
+        assert registry.cancel(run.id) is True
+        assert run.status == "failed"
+        assert run.error == "cancelled by user"
+        assert progress.cancelled(run.id)
+        # the unwinding worker reports finished/failed afterwards: the
+        # cancellation reason must survive untouched
+        registry.update(run.id, "failed", "exit code 0")
+        assert run.error == "cancelled by user"
+        # cancelling a finished run is a no-op
+        assert registry.cancel(run.id) is False
+
+    def test_cancel_endpoint(self, project: Path, monkeypatch: pytest.MonkeyPatch):
+        from app import caption, progress
+
+        # NOTE: context-managed client on purpose. A plain TestClient tears
+        # down its anyio portal after EVERY request, and the teardown joins
+        # the portal task group - a background run still blocked inside
+        # asyncio.to_thread deadlocks the first request's response read.
+        release = threading.Event()
+        seen_cancelled: list[bool] = []
+
+        def blocking(root: Path, account: str, season: str, force: bool, tags: str = "") -> int:
+            # like the real workflows: poll the cancellation token at
+            # checkpoints instead of blocking on one long wait
+            started = time.monotonic()
+            while time.monotonic() - started < 5.0:
+                if release.wait(0.05):
+                    return 0
+                if progress.cancelled(progress.current() or ""):
+                    seen_cancelled.append(True)
+                    raise progress.Aborted("cancelled")
+            return 0
+
+        monkeypatch.setattr(caption, "captions", blocking)
+        with TestClient(create_app(project)) as client:
+            response = client.post(
+                "/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"}
+            )
+            run_id = response.json()["id"]
+            # wait until the run thread is inside the workflow
+            for _ in range(50):
+                if client.get(f"/api/v1/runs/{run_id}").json()["status"] == "running":
+                    break
+                time.sleep(0.1)
+            cancelled = client.post(f"/api/v1/runs/{run_id}/cancel")
+            assert cancelled.status_code == 200
+            data = cancelled.json()
+            assert data["status"] == "failed"
+            assert data["error"] == "cancelled by user"
+            # the workflow noticed the token at its next checkpoint...
+            deadline = time.monotonic() + 5.0
+            while not seen_cancelled and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert seen_cancelled == [True]
+            # ...and the cancellation reason is never overwritten by its outcome
+            for _ in range(50):
+                final = client.get(f"/api/v1/runs/{run_id}").json()
+                if final["status"] == "failed" and final["error"] == "cancelled by user":
+                    break
+                time.sleep(0.1)
+            assert final["status"] == "failed"
+            assert final["error"] == "cancelled by user"
+            release.set()
+
+    def test_cancel_unknown_run_is_404(self, client: TestClient):
+        assert client.post("/api/v1/runs/nosuch/cancel").status_code == 404
+
+    def test_cancelled_run_never_starts(self, project: Path, monkeypatch: pytest.MonkeyPatch):
+        from app import caption, progress
+
+        ran: list[str] = []
+        # gate keeps the worker queued at workflow entry until the cancel has
+        # been recorded, so the pre-start guard in _run_workflow deterministically
+        # wins the race; the deadline keeps a broken gate from hanging pytest
+        gate = threading.Event()
+        deadline = time.monotonic() + 5.0
+
+        def fake_captions(
+            root: Path, account: str, season: str, force: bool, tags: str = ""
+        ) -> int:
+            while not gate.is_set() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            ran.append(progress.current() or "?")
+            return 0
+
+        monkeypatch.setattr(caption, "captions", fake_captions)
+        with TestClient(create_app(project)) as client:
+            response = client.post(
+                "/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"}
+            )
+            run_id = response.json()["id"]
+            # wait until the worker is inside the gated workflow (queued/running)
+            for _ in range(50):
+                if client.get(f"/api/v1/runs/{run_id}").json()["status"] in (
+                    "queued",
+                    "running",
+                ):
+                    break
+                time.sleep(0.05)
+            cancelled = client.post(f"/api/v1/runs/{run_id}/cancel")
+            assert cancelled.status_code == 200
+            assert cancelled.json()["status"] == "failed"
+            assert cancelled.json()["error"] == "cancelled by user"
+            gate.set()  # release the worker: it must abort before doing work
+            final = _wait_run(client, run_id)
+            assert final["status"] == "failed"
+            assert final["error"] == "cancelled by user"
+            assert progress.cancelled(run_id)
+            # the gated worker wakes asynchronously: wait for it to record
+            # its entry, then confirm it performed no captions work
+            for _ in range(50):
+                if ran:
+                    break
+                time.sleep(0.05)
+            # progress.current() returns the bare run id (app/progress.py)
+            assert ran == [run_id]
+
 
 class TestPhase7Endpoints:
     def test_run_log_endpoints(
@@ -224,8 +389,6 @@ class TestPhase7Endpoints:
         from app.logger import log
 
         def noisy(root: Path, account: str, season: str, force: bool, tags: str = "") -> int:
-            import time
-
             log.warning("hello from run %s", season)
             time.sleep(0.05)
             return 0
@@ -299,14 +462,38 @@ class TestPhase7Endpoints:
         response = client.get("/api/v1/projects/acc/seasons/s01/export")
         assert response.status_code == 200
 
+    def test_export_excludes_media_roots(self, project: Path, client: TestClient):
+        import io
+        import zipfile
+
+        dirs = config.season_dirs(project, "acc", "s01")
+        (dirs["video"]).mkdir(exist_ok=True)
+        (dirs["video"] / "s01-e01.mp4").write_bytes(b"x" * 2048)
+        (dirs["video"] / "manifest.json").write_text(
+            json.dumps({"version": 1, "entries": {}}), encoding="utf-8"
+        )
+        (dirs["audio"] / "song.mp3").write_bytes(b"x" * 2048)
+
+        response = client.get("/api/v1/projects/acc/seasons/s01/export")
+        with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
+            names = bundle.namelist()
+        # media trees stay out of the default text bundle
+        assert "video/s01-e01.mp4" not in names
+        assert "video/manifest.json" not in names
+        assert "prompt/s01-e01.txt" in names
+
+        with_manifest = client.get("/api/v1/projects/acc/seasons/s01/export?include_manifest=true")
+        with zipfile.ZipFile(io.BytesIO(with_manifest.content)) as bundle:
+            names = bundle.namelist()
+        assert "video/manifest.json" in names
+        assert "video/s01-e01.mp4" not in names
+
 
 def _wait_run(client: TestClient, run_id: str, attempts: int = 50) -> dict:
     for _ in range(attempts):
         data = client.get(f"/api/v1/runs/{run_id}").json()
         if data["status"] in ("succeeded", "failed", "lost"):
             return data
-        import time
-
         time.sleep(0.05)
     msg = "run did not finish in time"
     raise AssertionError(msg)

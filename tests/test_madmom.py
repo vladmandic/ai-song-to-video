@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from app.analyze import (
     SNAP_TOLERANCE,
@@ -13,6 +15,20 @@ from app.madmom import (
     SONG_SHA_NAME,
     validate_madmom_result,
 )
+
+
+def test_import_analysis_dedupes_submodule_logging():
+    """The submodule logger ('aiventra') must not render records a second
+    time: under `serve` it inherited socials' handlers via the root logger on
+    top of its own import-time console handler, doubling every analysis line."""
+    from app import madmom
+    from app.logger import log
+
+    analysis = madmom._import_analysis()  # pylint: disable=protected-access
+    sub_log = logging.getLogger("aiventra")
+    assert analysis is not None
+    assert sub_log.handlers is log.handlers  # shared list, app format only
+    assert not sub_log.propagate  # no second emission via root
 
 
 def _grid(**overrides: object) -> dict[str, object]:

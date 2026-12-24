@@ -12,7 +12,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from app import config
+from app import config, progress
 from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
@@ -86,6 +86,9 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     project = config.load_project_config(root)
 
     character_path = dirs["image_analysis"] / "character.json"
+    steps = 2  # character analysis + style analysis
+    done = 0
+    progress.begin(steps, "image analysis")
     fresh = (
         not force
         and character_path.is_file()
@@ -93,6 +96,8 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     )
     if fresh:
         log.info("reusing %s (--force to redo)", character_path.name)
+        done += 1
+        progress.report(done, steps, "character reused")
     else:
         prompt = "Analyze the attached character image(s) and build the series bible."
         character = llm_tools.chat_json(
@@ -108,6 +113,8 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
             character["name"] = cfg.character_name
         config.save_json(character_path, character)
         log.info("character: %s", character_path)
+    done += 1
+    progress.report(done, steps, "character analysis")
 
     # config.name override can change after an analysis was already cached
     if cfg.character_name and character_path.is_file():
@@ -128,6 +135,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     )
     if fresh_style:
         log.info("reusing %s (--force to redo)", style_path.name)
+        progress.report(steps, steps, "style reused")
         return 0
     style = llm_tools.chat_json(
         project.llm,
@@ -139,6 +147,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     )
     config.save_json(style_path, style)
     log.info("style: %s", style_path)
+    progress.report(steps, steps, "style analysis")
     return 0
 
 

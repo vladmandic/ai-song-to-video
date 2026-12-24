@@ -51,8 +51,9 @@ export function App() {
   const llmLabel = llmOk === null ? "checking llm…" : llmOk ? "llm online" : "llm offline";
 
   return (
-    <div class="app">
+    <>
       <header class="topbar">
+        <div class="topbar-inner">
         <button type="button" class="brand" onClick={openProjects} title="back to projects">
           {/* gradient orb logo: embedded tiny SVG so the accent colors do not
               depend on the icon font (the PUA glyph sits on top as a fallback) */}
@@ -106,7 +107,9 @@ export function App() {
           <span class="dot" aria-hidden="true" />
           {llmLabel}
         </button>
+        </div>
       </header>
+      <div class="app">
       {nav.value.view === "projects" ? <ProjectsView /> : null}
       {nav.value.view === "season" && nav.value.account ? (
         <SeasonView
@@ -116,6 +119,7 @@ export function App() {
         />
       ) : null}
       {nav.value.view === "settings" ? <SettingsView onTokenChange={checkHealth} /> : null}
-    </div>
+      </div>
+    </>
   );
 }

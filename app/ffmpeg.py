@@ -47,22 +47,102 @@ def _log_cmd(args: list[str]) -> str:
     return " ".join(line.split())
 
 
+def _resolve_args(args: list[str]) -> list[str]:
+    """Rewrite leading 'ffmpeg'/'ffprobe' entries to the resolved binaries.
+
+    Callers keep passing plain tool names; the manual override (or the cached
+    PATH lookup) is substituted here so every invocation uses the same binary
+    resolution. Args that are not exactly a tool name pass through unchanged.
+    """
+    out = list(args)
+    if out and out[0] == "ffmpeg":
+        out[0] = _ffmpeg()
+    elif out and out[0] == "ffprobe":
+        out[0] = _ffprobe()
+    return out
+
+
 _FFMPEG_PATH: str | None = None
+_FFPROBE_PATH: str | None = None
+# manual override (project config ffmpeg_path / SOCIALS_FFMPEG_PATH); empty =
+# resolve ffmpeg + ffprobe from PATH via shutil.which
+_TOOL_OVERRIDE: str = ""
 
 
-def ensure_available() -> str:
-    """Fail clearly when ffmpeg (and ffprobe) are not on PATH; cached."""
+def set_tool_path(path: str) -> None:
+    """Set the manual ffmpeg/ffprobe path override; "" restores PATH lookup.
+
+    Clears the resolved-tool caches so the next invocation re-resolves.
+    """
+    global _FFMPEG_PATH, _FFPROBE_PATH, _AV1_ENCODER, _TOOL_OVERRIDE  # pylint: disable=global-statement
+    if path == _TOOL_OVERRIDE:
+        return
+    _TOOL_OVERRIDE = path.strip()
+    _FFMPEG_PATH = None
+    _FFPROBE_PATH = None
+    _AV1_ENCODER = None
+    log.info("ffmpeg override: %s", _TOOL_OVERRIDE or "(none, PATH lookup)")
+
+
+def reset_tool_cache() -> None:
+    """Drop the resolved binary caches; re-reads the override + PATH lazily."""
+    global _FFMPEG_PATH, _FFPROBE_PATH, _AV1_ENCODER  # pylint: disable=global-statement
+    _FFMPEG_PATH = None
+    _FFPROBE_PATH = None
+    _AV1_ENCODER = None
+
+
+def _ffmpeg() -> str:
+    """Absolute ffmpeg path: override when set, else the PATH-resolved one."""
     global _FFMPEG_PATH
     if _FFMPEG_PATH is not None:
         return _FFMPEG_PATH
-    for tool in ("ffmpeg", "ffprobe"):
-        exe = shutil.which(tool)
+    if _TOOL_OVERRIDE:
+        exe = shutil.which("ffmpeg", path=str(Path(_TOOL_OVERRIDE).parent))
+        found = exe or _TOOL_OVERRIDE
+    else:
+        exe = shutil.which("ffmpeg")
+        found = exe or ""
         if exe is None:
-            msg = f"{tool} not found on PATH; install ffmpeg to run this workflow"
-            raise FfmpegError(msg)
-    _FFMPEG_PATH = str(shutil.which("ffmpeg"))
+            raise FfmpegError(
+                "ffmpeg not found on PATH; install ffmpeg or set settings ffmpeg path"
+            )
+    if not Path(found).is_file():
+        raise FfmpegError(f"ffmpeg binary not found: {found}")
+    _FFMPEG_PATH = found
     log.debug("ffmpeg located: %s", _FFMPEG_PATH)
     return _FFMPEG_PATH
+
+
+def _ffprobe() -> str:
+    """Absolute ffprobe path: override directory when set, else PATH lookup."""
+    global _FFPROBE_PATH
+    if _FFPROBE_PATH is not None:
+        return _FFPROBE_PATH
+    exe: str | None
+    if _TOOL_OVERRIDE:
+        exe = shutil.which("ffprobe", path=str(Path(_TOOL_OVERRIDE).parent))
+        if exe is None:
+            raise FfmpegError(f"ffprobe binary not found next to {_TOOL_OVERRIDE!r}")
+    else:
+        exe = shutil.which("ffprobe")
+        if exe is None:
+            raise FfmpegError(
+                "ffprobe not found on PATH; install ffmpeg or set settings ffmpeg path"
+            )
+    _FFPROBE_PATH = exe
+    return _FFPROBE_PATH
+
+
+def ensure_available() -> str:
+    """Fail clearly when ffmpeg (and ffprobe) cannot be located; cached."""
+    ensure_ffprobe()  # both must resolve
+    return _ffmpeg()
+
+
+def ensure_ffprobe() -> str:
+    """Fail clearly when ffprobe cannot be located; cached."""
+    return _ffprobe()
 
 
 def run_full(
@@ -87,7 +167,9 @@ def run_full(
         # errors="replace": ffmpeg stderr can carry non-UTF-8 bytes (embedded
         # metadata / filenames); without it, decoding crashes with
         # UnicodeDecodeError instead of surfacing a clean FfmpegError path
-        proc = subprocess.run(args, capture_output=True, text=True, errors="replace", check=False)
+        proc = subprocess.run(
+            _resolve_args(args), capture_output=True, text=True, errors="replace", check=False
+        )
     finally:
         timing.mark("ffmpeg", time.monotonic() - started)
     _ = drop_stderr_filter, keep_stderr_filter  # kept for parse-side callers
@@ -958,8 +1040,12 @@ def concat_videos(paths: list[Path], out: Path) -> Path:
     H.264/AAC re-encode when the concat demuxer rejects mixed streams.
     """
     ensure_available()
+    if not paths:
+        raise ValueError("concat_videos: no paths given")
     if len(paths) < 2:
-        paths[0].replace(out)
+        # copy, not move: the single episode video stays in place, keeping
+        # the manifest's file reference and the artifact viewer intact
+        shutil.copyfile(paths[0], out)
         return out
     list_file = out.with_name(out.name + ".concat.txt")
     list_file.write_text("".join(f"file '{p.resolve()}'\n" for p in paths), encoding="utf-8")

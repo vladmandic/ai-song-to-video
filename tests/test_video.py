@@ -1,5 +1,8 @@
 """Unit tests for app/video.py manifest logic and app/caption.py helpers (PLAN-4)."""
 
+# signature-mirroring fakes and fixture params intentionally ignore their names
+# pylint: disable=unused-argument
+
 from __future__ import annotations
 
 import base64
@@ -8,8 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from app import caption as caption_module
 from app import video as video_module
 from app.config import ConfigError
+from app.prompts import BODY_SEP
 from app.video import (
     EpisodeEntry,
     Manifest,
@@ -520,6 +525,103 @@ class TestFinalize:
         assert entry.compress == "done"
 
 
+@dataclass
+class RunCfg:
+    """Config surface run_episode / plan_jobs touch."""
+
+    season: str = "s01"
+    provider: str = "pixverse"
+    provider_model: str = "v7"
+    aspect_ratio: str = "9:16"
+    episode_duration: float = 15.0
+    episode_count: int = 1
+    resolution: str = "1080p"
+    song_file: str = "song.mp3"
+    ref_audio: bool = False
+
+
+class TestInterruptedRunRecovery:
+    """An episode generated but never finalized must not re-spend credits."""
+
+    def test_pending_entry_with_raw_render_is_adopted(self, tmp_path, monkeypatch) -> None:
+        dirs = {
+            "audio": tmp_path / "audio",
+            "asr": tmp_path / "asr",
+            "video": tmp_path / "video",
+            video_module.RAW_DIR: tmp_path / "raw",
+        }
+        for path in dirs.values():
+            path.mkdir(parents=True)
+        (dirs["audio"] / "e01-seg.mp3").write_bytes(b"seg")
+        (dirs[video_module.RAW_DIR] / "s01-e01.mp4").write_bytes(b"raw")
+        prompt_dir = tmp_path / "prompt"
+        prompt_dir.mkdir()
+        prompt_file = prompt_dir / "s01-e01.txt"
+        prompt_file.write_text(f"header: x\n{BODY_SEP}body text", encoding="utf-8")
+        episodes = [{"id": "e01", "start": 0.0, "end": 12.0, "file": "e01-seg.mp3"}]
+        manifest = Manifest()
+        entry = manifest.entry("e01")
+        # the crashed-run state: submitted + rendered, never marked completed
+        entry.status = "pending"
+        entry.request_id = "42"
+        entry.credits = 480.0
+        monkeypatch.setattr(
+            video_module.ffmpeg_tools,
+            "mux_audio",
+            lambda src, seg, out: out.write_bytes(b"muxed"),
+        )
+        monkeypatch.setattr(
+            video_module.ffmpeg_tools,
+            "compress_av1",
+            lambda src, out: out.write_bytes(b"av1"),
+        )
+        adapter = FakeBusyAdapter([])
+        ok = video_module.run_episode(
+            adapter,
+            RunCfg(),
+            dirs,
+            manifest,
+            "e01",
+            prompt_file,
+            prompt_file,  # char_image unused on the adoption path
+            episodes,
+            preview=False,
+            no_compress=False,
+            force=False,
+        )
+        assert ok
+        assert not adapter.calls  # adopted, never re-submitted
+        assert entry.status == "completed"
+        assert entry.file == "s01-e01.mp4"
+        assert entry.compress == "done"
+        assert (dirs["video"] / "s01-e01.mp4").read_bytes() == b"av1"
+
+    def test_missing_artifact_with_raw_is_compress_only(self, tmp_path) -> None:
+        dirs = {
+            "audio": tmp_path,
+            "video": tmp_path,
+            video_module.RAW_DIR: tmp_path / "raw",
+        }
+        dirs[video_module.RAW_DIR].mkdir()
+        prompt_dir = tmp_path / "prompt"
+        prompt_dir.mkdir()
+        prompt_file = prompt_dir / "s01-e01.txt"
+        prompt_file.write_text("body", encoding="utf-8")
+        sha = video_module.prompt_sha256(prompt_file)
+        (dirs[video_module.RAW_DIR] / "s01-e01.mp4").write_bytes(b"raw")
+        manifest = Manifest()
+        entry = manifest.entry("e01")
+        entry.status = "completed"
+        entry.file = "s01-e01.mp4"
+        entry.prompt_sha256 = sha
+        jobs, failures = video_module.plan_jobs(
+            ["e01"], manifest, prompt_dir, RunCfg(), dirs, preview=False, force=False
+        )
+        assert failures == 0
+        assert [job.compress_only for job in jobs] == [True]
+        assert [job.force for job in jobs] == [False]
+
+
 class TestRefAudio:
     def test_build_audio_references_cached_upload(self, tmp_path, monkeypatch) -> None:
         segment = tmp_path / "e01-seg.mp3"
@@ -532,6 +634,8 @@ class TestRefAudio:
                 uploads.append(path)
                 return 55
 
+        # a short episode segment passes the provider's 30 s audio budget
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_duration", lambda p: 12.0)
         monkeypatch.setattr(video_module, "_UPLOADER", FakeUploader())
         first = video_module.build_audio_references(segment)
         second = video_module.build_audio_references(segment)
@@ -539,6 +643,53 @@ class TestRefAudio:
         assert second == first  # served from the per-file cache
         assert uploads == [str(segment)]  # uploaded exactly once
         assert not video_module.build_audio_references(None)
+        video_module._AUDIO_MEDIA_ID_CACHE.clear()  # pylint: disable=protected-access
+
+    def test_build_audio_references_audio_budget(self, tmp_path, monkeypatch, caplog) -> None:
+        """Provider audio limits: each clip <= 30 s, both clips together <= 30 s
+        (live 400017 with two ~19 s clips). Violations log a warning with the
+        measured durations and the references are still sent - the provider's
+        verdict is final, nothing is truncated or refused up front."""
+        import logging
+
+        sound = tmp_path / "seg.mp3"
+        sound.write_bytes(b"seg")
+        vocals = tmp_path / "vocals.mp3"
+        vocals.write_bytes(b"voc")
+        video_module._AUDIO_MEDIA_ID_CACHE.clear()  # pylint: disable=protected-access
+        lengths = {str(sound): 19.2, str(vocals): 19.3}
+
+        class FakeUploader:
+            def upload_media_file(self, path: str) -> int:
+                return 77
+
+        monkeypatch.setattr(video_module, "_UPLOADER", FakeUploader())
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_duration", lambda p: lengths[str(p)])
+        # two ~19 s clips: 38.5 s > 30 s -> warn naming both durations, still send
+        with caplog.at_level(logging.WARNING, logger="socials"):
+            refs = video_module.build_audio_references(sound, vocals)
+        assert any("38.5s" in record.getMessage() for record in caplog.records)
+        assert [(r["ref_name"], r["audio_media_id"]) for r in refs] == [
+            ("sound", 77),
+            ("vocals", 77),
+        ]
+        # a single clip over the per-clip limit warns too but still uploads
+        lengths[str(sound)] = 35.0
+        with caplog.at_level(logging.WARNING, logger="socials"):
+            refs = video_module.build_audio_references(sound, None)
+        assert any("@sound is 35.0s" in record.getMessage() for record in caplog.records)
+        assert [r["ref_name"] for r in refs] == ["sound"]
+        # both fitting under the total: both sent, no warning
+        lengths[str(sound)] = 12.0
+        lengths[str(vocals)] = 9.8
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="socials"):
+            refs = video_module.build_audio_references(sound, vocals)
+        assert [(r["ref_name"], r["audio_media_id"]) for r in refs] == [
+            ("sound", 77),
+            ("vocals", 77),
+        ]
+        assert not [r for r in caplog.records if "audio references total" in r.getMessage()]
         video_module._AUDIO_MEDIA_ID_CACHE.clear()  # pylint: disable=protected-access
 
     def test_episode_vocals_clip_reuses_fresh_cut(self, tmp_path, monkeypatch) -> None:
@@ -560,7 +711,8 @@ class TestRefAudio:
             return str(args[-1])
 
         monkeypatch.setattr(video_module.ffmpeg_tools, "run", fake_run)
-        # stale clip (older than the stem) -> cut is re-run
+        # stale clip (older than the stem) -> cut is re-run across the
+        # episode's full span (-ss start -to end), never a guessed length
         import os
 
         os.utime(clip, (0, stem.stat().st_mtime - 10))
@@ -581,6 +733,8 @@ class TestRefAudio:
         segment.write_bytes(b"ID3-fake")
         monkeypatch.setattr(video_module, "_AUDIO_MEDIA_ID_CACHE", {str(segment): 31})
         monkeypatch.setattr(video_module, "_UPLOADER", object())  # unused: cached id
+        # a short segment passes the provider's 30 s audio budget
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_duration", lambda p: 12.0)
         adapter = FakeBusyAdapter([])
         video_module.submit_episode(
             adapter,
@@ -599,3 +753,136 @@ class TestRefAudio:
                 "image_url": video_module.llm_tools.image_data_uri(image),
             }
         ]
+
+
+class TestFindVocalsStem:
+    def test_exact_stem_wins_over_alphabetical_glob(self, tmp_path):
+        # an older song's stem sorts first alphabetically but must lose
+        (tmp_path / "aaa-old-song-vocals.mp3").write_bytes(b"old")
+        (tmp_path / "zzz-current-vocals.mp3").write_bytes(b"new")
+        found = video_module.find_vocals_stem({"asr": tmp_path}, "zzz-current")
+        assert found is not None
+        assert found.name == "zzz-current-vocals.mp3"
+
+    def test_exact_stem_wav(self, tmp_path):
+        (tmp_path / "bbb-vocals.wav").write_bytes(b"wav")
+        found = video_module.find_vocals_stem({"asr": tmp_path}, "bbb")
+        assert found is not None
+        assert found.name == "bbb-vocals.wav"
+
+    def test_fallback_to_any_stem(self, tmp_path):
+        (tmp_path / "aaa-any-vocals.mp3").write_bytes(b"any")
+        found = video_module.find_vocals_stem({"asr": tmp_path}, "missing")
+        assert found is not None
+        assert found.name == "aaa-any-vocals.mp3"
+
+    def test_no_stems(self, tmp_path):
+        assert video_module.find_vocals_stem({"asr": tmp_path}, "nope") is None
+
+    def test_preferred_stem_missing_prefers_mp3_over_any_wav(self, tmp_path):
+        (tmp_path / "aaa-any-vocals.wav").write_bytes(b"wav")
+        # no exact match: glob order still applies (mp3 before wav)
+        (tmp_path / "any-vocals.mp3").write_bytes(b"mp3")
+        found = video_module.find_vocals_stem({"asr": tmp_path}, "")
+        assert found is not None
+        assert found.name == "any-vocals.mp3"
+
+
+class TestPromptBody:
+    def test_uses_prompts_separator(self, tmp_path):
+        prompt = tmp_path / "s01-e01.txt"
+        prompt.write_text(f"header: x\n{BODY_SEP}body text", encoding="utf-8")
+        assert caption_module.prompt_body(prompt) == "body text"
+
+    def test_missing_separator_raises(self, tmp_path):
+        prompt = tmp_path / "s01-e01.txt"
+        prompt.write_text("no separator here", encoding="utf-8")
+        with pytest.raises(ValueError, match=r"no body separator"):
+            caption_module.prompt_body(prompt)
+
+
+def _fresh_caption(*_args: object, **_kwargs: object) -> str:
+    return "fresh caption"
+
+
+class TestCaptionStaleness:
+    """Captions regenerate when the episode prompt changes (sha sidecar)."""
+
+    @staticmethod
+    def _season(tmp_path: Path) -> None:
+        (tmp_path / "acc" / "s01").mkdir(parents=True)
+        (tmp_path / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+        season_root = tmp_path / "acc" / "s01"
+        (season_root / "config.json").write_text(
+            json.dumps({"version": 1, "song_file": "song.mp3"}), encoding="utf-8"
+        )
+        (season_root / "audio" / "analysis").mkdir(parents=True)
+        (season_root / "audio" / "analysis" / "episodes.json").write_text(
+            json.dumps({"version": 1, "episodes": [{"id": "e01", "start": 0, "end": 15}]}),
+            encoding="utf-8",
+        )
+
+    def _setup(self, tmp_path, text: str = "old prompt") -> Path:
+        self._season(tmp_path)
+        prompt = tmp_path / "acc" / "s01" / "prompt" / "s01-e01.txt"
+        prompt.parent.mkdir(parents=True)
+        prompt.write_text(f"series: x\n{BODY_SEP}{text}", encoding="utf-8")
+        (prompt.parent / "s01-e01.caption.txt").write_text("cached caption", encoding="utf-8")
+        return prompt
+
+    def test_matching_sidecar_skips(self, tmp_path, monkeypatch):
+        from app.video import prompt_sha256
+
+        prompt = self._setup(tmp_path)
+        caption_module.caption_sha_path(prompt.parent, "s01", "e01").write_text(
+            prompt_sha256(prompt), encoding="utf-8"
+        )
+
+        # chat would regenerate; it must not be called
+        def _boom(*_args: object, **_kwargs: object) -> str:
+            raise AssertionError("chat must not run for a matching sidecar")
+
+        monkeypatch.setattr(caption_module.llm_tools, "chat", _boom)
+        assert caption_module.captions(tmp_path, "acc", "s01", force=False) == 0
+        assert "cached" in (prompt.parent / "s01-e01.caption.txt").read_text(encoding="utf-8")
+
+    def test_stale_sidecar_regenerates(self, tmp_path, monkeypatch):
+        from app.video import prompt_sha256
+
+        prompt = self._setup(tmp_path)
+        caption_module.caption_sha_path(prompt.parent, "s01", "e01").write_text(
+            prompt_sha256(prompt), encoding="utf-8"
+        )
+        # regenerate the prompt in place: the cached caption is now stale
+        prompt.write_text(f"series: x\n{BODY_SEP}new prompt", encoding="utf-8")
+        monkeypatch.setattr(caption_module.llm_tools, "chat", _fresh_caption)
+        assert caption_module.captions(tmp_path, "acc", "s01", force=False) == 0
+        assert "fresh caption" in (prompt.parent / "s01-e01.caption.txt").read_text(
+            encoding="utf-8"
+        )
+        # the sidecar now records the new prompt's sha
+        assert caption_module.caption_sha_path(prompt.parent, "s01", "e01").read_text(
+            encoding="utf-8"
+        ).strip() == prompt_sha256(prompt)
+
+    def test_no_sidecar_keeps_legacy_caption(self, tmp_path, monkeypatch):
+        # an old caption without a recorded sha is not provably stale: keep it
+        self._setup(tmp_path)
+
+        def _boom(*_args: object, **_kwargs: object) -> str:
+            raise AssertionError("chat must not run without a sidecar")
+
+        monkeypatch.setattr(caption_module.llm_tools, "chat", _boom)
+        assert caption_module.captions(tmp_path, "acc", "s01", force=False) == 0
+
+    def test_llm_failure_isolated(self, tmp_path, monkeypatch):
+        self._setup(tmp_path)
+
+        def _boom(*_args: object, **_kwargs: object) -> str:
+            from app import llm as llm_tools
+
+            raise llm_tools.LlmError("boom")
+
+        monkeypatch.setattr(caption_module.llm_tools, "chat", _boom)
+        # force: the setup leaves a cached caption, which would skip the call
+        assert caption_module.captions(tmp_path, "acc", "s01", force=True) == 1

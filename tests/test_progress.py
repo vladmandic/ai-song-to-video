@@ -1,0 +1,82 @@
+"""Unit tests for app/progress.py: thread-keyed progress tracking that the
+run registry surfaces as RunStatus.progress for the UI.
+"""
+
+# pylint: disable=redefined-outer-name
+
+from __future__ import annotations
+
+import threading
+
+from app import progress
+
+
+class TestProgress:
+    def test_report_stores_latest_for_named_thread(self):
+        # server runs execute on threads named "run-<id>" (app/server.py)
+        target = threading.Thread(
+            target=progress.report, args=(2, 5, "e02 summary"), name="run-abc"
+        )
+        target.start()
+        target.join()
+        state = progress.get("abc")
+        assert state is not None
+        assert (state.done, state.total, state.label) == (2, 5, "e02 summary")
+
+    def test_latest_report_wins(self):
+        for done in (0, 1, 2):
+            thread = threading.Thread(
+                target=progress.report, args=(done, 3, f"step {done}"), name="run-repeat"
+            )
+            thread.start()
+            thread.join()
+        state = progress.get("repeat")
+        assert state is not None
+        assert (state.done, state.total) == (2, 3)
+
+    def test_unnamed_thread_reports_without_tracking(self):
+        # CLI runs fall back to logging only: no run id, nothing stored
+        progress.report(1, 1, "solo")
+        assert progress.get("") is None
+
+    def test_begin_starts_at_zero(self):
+        thread = threading.Thread(target=progress.begin, args=(7, "prompts"), name="run-begin")
+        thread.start()
+        thread.join()
+        state = progress.get("begin")
+        assert state is not None
+        assert (state.done, state.total, state.label) == (0, 7, "prompts")
+
+    def test_get_unknown_run_is_none(self):
+        assert progress.get("nope") is None
+
+
+class TestAborts:
+    def test_cancelled_run_raises_on_its_own_thread(self):
+        # the run thread sees the token and unwinds; other threads do not
+        progress.request_cancel("go")
+        assert progress.cancelled("go")
+
+        outcome: list[str] = []
+
+        def body():
+            try:
+                progress.raise_if_cancelled()
+            except progress.Aborted:
+                outcome.append("aborted")
+
+        thread = threading.Thread(target=body, name="run-go")
+        thread.start()
+        thread.join()
+        assert outcome == ["aborted"]
+
+        outcome.clear()
+        other = threading.Thread(target=body, name="run-other")
+        other.start()
+        other.join()
+        assert not outcome  # a different run is unaffected
+
+    def test_cli_thread_never_aborts(self):
+        # request_cancel targets a run id, but a bare main thread (CLI) has
+        # no run: raise_if_cancelled is a no-op there
+        progress.raise_if_cancelled()

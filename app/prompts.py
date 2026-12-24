@@ -20,7 +20,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from app import config
+from app import config, progress
 from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, season_dirs, timecode
 from app.logger import log
@@ -845,15 +845,26 @@ def prompts(
 
     project = config.load_project_config(root)
     prompt_dir = dirs["prompt"]
+    # every LLM action is one progress step: the season bible plus summary
+    # and prompt per episode; skips/reuse/failures still advance the bar so
+    # the run always reaches its total
+    steps = 1 + 2 * len(episodes)
+    done = 0
+    progress.begin(steps, "prompts")
     season_summary = _season_summary(
         cfg, project.llm, insights, character, style, prompt_dir, force
     )
+    done += 1
+    progress.report(done, steps, "season bible")
     failures = 0
     # sequential episode loop: the story must evolve, so each episode is
     # told where the previous ones left off (condensed) and what number it
     # is in the season; prior summaries stay in-memory only
     prior: list[dict[str, Any]] = []
     for episode in episodes:
+        # a cancelled run stops here; the in-flight call unwinds and the
+        # remaining episodes never get submitted
+        progress.raise_if_cancelled()
         try:
             episode_id = config.validate_episode(str(episode.get("id", "")))
             out = prompt_dir / f"{cfg.season}-{episode_id}.txt"
@@ -871,6 +882,8 @@ def prompts(
                             "beats": cached.get("beats", []),
                         }
                     )
+                done += 2
+                progress.report(done, steps, f"{episode_id} skipped")
                 continue
             position = format_arc(episode_id, episodes)
             prior_lines = format_prior_arc(prior) or None
@@ -906,17 +919,29 @@ def prompts(
                 prior_lines=prior_lines,
                 text_share=text_share,
             )
+            done += 1
+            progress.report(done, steps, f"{episode_id} summary")
         except (llm_tools.LlmError, ConfigError, KeyError, ValueError) as exc:
             failures += 1
             label = episode.get("id", "?") if isinstance(episode, dict) else "?"
             log.error("episode %s: %s", label, exc)
+            # no summary exists this run, so the next episode's prior-episode
+            # context skips the failure (the arc has a gap); repairing it
+            # means rerunning prompts for this episode
+            log.warning("episode %s failed: later episodes lose its prior-episode context", label)
+            done += 2  # a failed episode consumed its steps too
+            progress.report(done, steps, f"{label} failed")
             continue
         if dry_run:
             log.info('=== "%s" ===\n%s', out.name, text)
+            done += 1
+            progress.report(done, steps, f"{episode_id} prompt")
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
         log.info('prompt saved: file="%s"', out)
+        done += 1
+        progress.report(done, steps, f"{episode_id} prompt")
         prior.append(
             {
                 "id": episode_id,

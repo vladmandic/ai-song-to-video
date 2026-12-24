@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from openai import OpenAI
 
-from app import timing
+from app import progress, timing
 from app.config import LlmConfig
 from app.logger import log
 
@@ -69,6 +69,8 @@ def chat(
     `capture` is a directory for the request-payload JSON audit trail; base64
     image payloads are stubbed with a byte count instead of being stored.
     """
+    # a cancelled run submits no new requests; an in-flight one still finishes
+    progress.raise_if_cancelled()
     client = build_client(llm)
     user_content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
     for img in images or []:
@@ -214,6 +216,8 @@ def chat_json(
             TypeError,
             IndexError,
         ) as exc:
+            # chat() raises Aborted on a cancelled run: it is not in the tuple
+            # above, so it unwinds straight out instead of burning another retry
             last_error = str(exc)
             transport = isinstance(exc, LlmError) and str(exc).startswith("LLM request failed")
             transport_failures = transport_failures + 1 if transport else 0

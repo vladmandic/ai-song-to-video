@@ -5,7 +5,9 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import {
   api,
   type ArtifactFile,
+  isTerminal,
   pollRun,
+  type RunProgress,
   type RunStatus,
   type SeasonConfig,
   type SeasonStatus,
@@ -24,7 +26,7 @@ import {
   TextField,
   TypedConfirm,
 } from "../components";
-import { Ico } from "../icons";
+import { Ico, type IcoGlyph } from "../icons";
 import { nav, openProjects, openSeasonTab, type SeasonTab as Tab } from "../store";
 
 export function SeasonView(props: { account: string; season: string }) {
@@ -142,12 +144,59 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
   const [current, setCurrent] = useState<Workflow | "">("");
   const [failed, setFailed] = useState("");
   const [activeRun, setActiveRun] = useState<RunStatus | null>(null);
+  // live log of the run in progress (tailing /runs/<id>/log on every status
+  // tick); the log pane stays visible after the run ends so its output cannot
+  // be lost before it is read
+  const [logText, setLogText] = useState("");
+  const [logTruncated, setLogTruncated] = useState(false);
+  const logRef = useRef<HTMLDivElement>(null);
+  const [stickToTail, setStickToTail] = useState(true);
+  const hasLog = Boolean(logText);
+
+  // autoscroll to the newest line while the log keeps its scroll pinned at
+  // the bottom; scrolling up (e.g. to read an error) stops the autoscroll
+  useEffect(() => {
+    if (stickToTail) logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
+  }, [logText, stickToTail]);
+
+  function onLogScroll() {
+    const el = logRef.current;
+    if (!el) return;
+    setStickToTail(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
+  }
+
+  /** Fetch the captured log tail for *id*; failures are silent (the run
+   *  status polling is the source of truth, the log is just extra visibility). */
+  async function tailLog(id: string) {
+    try {
+      const log = await api.runLog(id);
+      setLogText(log.text);
+      setLogTruncated(log.truncated);
+    } catch {
+      // no log captured (yet): leave the pane empty
+    }
+  }
+
+  /** Ask the server to abort the active run; the poll/SSE picks the terminal
+   *  status up on its own tick. */
+  async function stopRun() {
+    if (!activeRun) return;
+    try {
+      const stopped = await api.cancelRun(activeRun.id);
+      setActiveRun({ ...stopped });
+    } catch {
+      // the run may have finished already: the next tick resolves the state
+    }
+  }
 
   async function runSelected() {
     const steps = PIPELINE_STEPS.filter((w) => include[w]);
     if (!steps.length) return;
     setBusy(true);
     setFailed("");
+    setLogText("");
+    setLogTruncated(false);
+    setStickToTail(true);
     try {
       for (const step of steps) {
         setCurrent(step);
@@ -164,7 +213,13 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
           episodes,
         });
         setActiveRun(run0);
-        const final = await pollRun(run0.id, (r) => setActiveRun({ ...r }));
+        void tailLog(run0.id);
+        // refetch the log on every status tick: while the run is going, and
+        // once more on the terminal frame so the closing lines are captured
+        const final = await pollRun(run0.id, (r) => {
+          setActiveRun({ ...r });
+          void tailLog(r.id);
+        });
         props.reload();
         if (final.status !== "succeeded") {
           setFailed(`${step}: ${final.error || final.status}`);
@@ -182,20 +237,46 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
 
   return (
     <>
-      <Card title="run" icon={<Icon glyph={Ico.play} />}>
-        <ol class="stepper" aria-label="pipeline steps">
+      <Card title="pipeline" class="pipeline">
+        <ol
+          class="stepper"
+          aria-label="pipeline steps — click a step to include it in the next run"
+        >
           {PIPELINE_STEPS.map((step) => {
             const done = stepDone(s, step);
+            const sel = Boolean(include[step]);
             return (
-              <li key={step} class={`step${done ? " done" : ""}`} title={done ? "done" : "not done yet"}>
-                <span class="step-node" aria-hidden="true">
-                  <Icon glyph={done ? Ico.check : Ico.file} />
+              <li key={step} class={`step${done ? " done" : ""}${sel ? " included" : ""}`}>
+                {/* the step itself is the include toggle: the node + name
+                    button flips this workflow in/out of the next run */}
+                <button
+                  type="button"
+                  class="step-toggle"
+                  aria-pressed={sel}
+                  title={`${sel ? "remove from" : "add to"} the next run${
+                    done ? "\nalready done" : ""
+                  }\n${INCLUDE_TITLES[step]}`}
+                  onClick={() => setInclude({ ...include, [step]: !sel })}
+                >
+                  <span class="step-node" aria-hidden="true">
+                    <Icon glyph={WORKFLOW_ICONS[step]} />
+                  </span>
+                  <span class="step-name">{step}</span>
+                </button>
+                <span class="step-stages">
+                  {STEP_STAGES[step].map((stage, i) => (
+                    <span class={`step-stage stage-${stage.kind}`} key={i}>
+                      <span class="stage-kind" aria-hidden="true">{stage.kind}</span>
+                      {stage.label}
+                    </span>
+                  ))}
                 </span>
-                <span class="step-name">{step}</span>
               </li>
             );
           })}
         </ol>
+      </Card>
+      <Card title="run" icon={<Icon glyph={Ico.play} />}>
         <div class="field-row" style={{ marginTop: "8px" }}>
           <TextField
             label="episodes filter (video)"
@@ -203,36 +284,63 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
             value={episodes}
             onInput={setEpisodes}
           />
-          <RangeField
-            label="text frequency"
-            min={0}
-            max={100}
-            step={1}
-            title="Percent of lyric cues the director may turn into on-screen text (0-100, default 33; 0 forbids it, 100 allows every cue)"
-            value={textShare}
-            onInput={setTextShare}
-          />
         </div>
-        <div class="row" style={{ marginTop: "8px" }}>
-          <b>include:</b>
-          <CheckField
-            label="all"
-            title="Check/uncheck every workflow at once (run each selected step in chain order, stopping on the first failure)"
-            checked={allIncluded}
-            onChange={(v) => setInclude(Object.fromEntries(PIPELINE_STEPS.map((w) => [w, v])))}
-          />
-          {PIPELINE_STEPS.map((w) => (
-            <CheckField
-              key={w}
-              label={w}
-              title={INCLUDE_TITLES[w]}
-              checked={Boolean(include[w])}
-              onChange={(v) => setInclude({ ...include, [w]: v })}
+        {/* the selection echo is a second control surface: every workflow as a
+            toggle pill, in sync with the pipeline stepper (two-way toggle) */}
+        <div class="row run-summary" style={{ marginTop: "8px" }}>
+          <b>run:</b>
+          {PIPELINE_STEPS.map((w) => {
+            const on = Boolean(include[w]);
+            return (
+              <button
+                type="button"
+                class={`run-pill${on ? " on" : ""}`}
+                aria-pressed={on}
+                title={`${on ? "remove from" : "add to"} the next run\n${INCLUDE_TITLES[w]}`}
+                key={w}
+                onClick={() => setInclude({ ...include, [w]: !on })}
+              >
+                {w}
+              </button>
+            );
+          })}
+          <span class="run-summary-actions">
+            <button
+              class="small"
+              type="button"
+              disabled={allIncluded}
+              title="include every workflow"
+              onClick={() =>
+                setInclude(Object.fromEntries(PIPELINE_STEPS.map((w) => [w, true])))
+              }
+            >
+              all
+            </button>
+            <button
+              class="small"
+              type="button"
+              disabled={!anyIncluded}
+              title="clear the selection"
+              onClick={() => setInclude({})}
+            >
+              none
+            </button>
+          </span>
+        </div>
+        <details class="adv-opts">
+          <summary>advanced options</summary>
+          <div class="field-row" style={{ marginTop: "8px" }}>
+            <RangeField
+              label="text frequency"
+              min={0}
+              max={100}
+              step={1}
+              title="Percent of lyric cues the director may turn into on-screen text (0-100, default 33; 0 forbids it, 100 allows every cue)"
+              value={textShare}
+              onInput={setTextShare}
             />
-          ))}
-        </div>
-        <div class="row" style={{ marginTop: "8px" }}>
-          <b>options:</b>
+          </div>
+          <div class="row" style={{ marginTop: "8px" }}>
           <CheckField
             label="force"
             title="Regenerate artifacts that already exist instead of reusing them (applies to the selected workflows)"
@@ -259,27 +367,39 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
           />
           <CheckField
             label="asr-align"
-            title="ASR only: run an extra word-level alignment pass for precise lyric timestamps (used by the prompts workflow lyric cues)"
+            title="ASR only: extra word-level alignment pass with the qwen3 forced-aligner for precise lyric timestamps (used by the prompts workflow lyric cues)"
             checked={align}
             onChange={setAlign}
           />
           <CheckField
             label="use-lyrics"
-            title="Prompts only: feed the extracted lyrics into the prompts as story/lip-sync cues; off ignores them entirely (no effect when no lyrics exist)"
+            title="Prompts only: feed the extracted lyrics into the prompts as story/lip-sync cues; off ignores them entirely"
             checked={useLyrics}
             onChange={setUseLyrics}
           />
           <CheckField
             label="ref-vocals"
-            title="Prompts/video: send the vocals-only stem to the provider as a second reference audio (@vocals) so characters lip-sync to the real singer (no effect when no vocals stem exists)"
+            title="Prompts/video: send the vocals-only stem to the provider as a second reference audio (@vocals) so characters lip-sync to the real singer"
             checked={refVocals}
             onChange={setRefVocals}
           />
-        </div>
+          </div>
+        </details>
         <div class="row" style={{ marginTop: "12px" }}>
           <button class="accent big ico-btn" disabled={busy || !anyIncluded} onClick={runSelected}>
             <Icon glyph={busy ? Ico.sync : Ico.play} />
             {busy ? `running ${current}…` : "run"}
+          </button>
+          {/* stop lives next to run: dark magenta while a run is in flight,
+              plain gray (disabled) when nothing is running */}
+          <button
+            class="stop big ico-btn"
+            type="button"
+            disabled={!busy || !activeRun || isTerminal(activeRun)}
+            title="Stop after the current provider call finishes; no further steps are submitted"
+            onClick={() => void stopRun()}
+          >
+            stop
           </button>
         </div>
         <p class="muted">
@@ -294,10 +414,67 @@ function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
           </p>
         ) : null}
       </Card>
-      <ConfigCard account={s.account} season={s.season} />
-      <CopyExportCard account={s.account} season={s.season} reload={props.reload} />
-      <DeleteSeasonCard account={s.account} season={s.season} />
+      {/* while a run is active (or right after it) the log pane takes the
+          page and the housekeeping cards step aside - seeing the workflow
+          progress matters more than config/export/delete */}
+      {busy || hasLog ? (
+        <Card
+          title={`run log${activeRun ? ` - ${activeRun.workflow}` : " - last run"}`}
+          icon={<Icon glyph={Ico.file} />}
+        >
+          <div class="run-log-head">
+            <span class="muted">
+              {activeRun ? `run ${activeRun.id}` : "the last run"}
+              {activeRun ? (
+                <>
+                  {" — "}
+                  <Badge state={activeRun.status} />
+                </>
+              ) : null}
+              {logTruncated ? " (showing the server-side tail)" : ""}
+            </span>
+            <label class="run-log-stick">
+              <input
+                type="checkbox"
+                checked={stickToTail}
+                onChange={(e) => setStickToTail((e.target as HTMLInputElement).checked)}
+              />
+              follow
+            </label>
+          </div>
+          {activeRun?.progress ? <RunProgressBar progress={activeRun.progress} /> : null}
+          <div ref={logRef} class="textpanel runlog" onScroll={onLogScroll} tabIndex={0}>
+            <pre>{logText || (busy ? "waiting for the first lines…" : "(no log captured)")}</pre>
+          </div>
+        </Card>
+      ) : null}
+      {!busy ? (
+        <>
+          <ConfigCard account={s.account} season={s.season} />
+          <CopyExportCard account={s.account} season={s.season} reload={props.reload} />
+          <DeleteSeasonCard account={s.account} season={s.season} />
+        </>
+      ) : null}
     </>
+  );
+}
+
+/** Progress bar for the workflow currently running: the server reports the
+ *  planned step count and the completed steps (app/progress.py); this renders
+ *  it as a deterministic bar with the current step label. */
+function RunProgressBar(props: { progress: RunProgress }) {
+  const { done, total, label } = props.progress;
+  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  return (
+    <div class="run-progress">
+      <div class="run-progress-track" role="progressbar" aria-valuenow={done} aria-valuemax={total}>
+        <div class="run-progress-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <span class="run-progress-label">
+        {done}/{total}
+        {label ? ` — ${label}` : ""}
+      </span>
+    </div>
   );
 }
 
@@ -424,6 +601,17 @@ const PIPELINE_STEPS: Workflow[] = [
   "video",
 ];
 
+/** A distinct glyph per workflow so pipeline pills tell them apart at a glance. */
+export const WORKFLOW_ICONS: Record<Workflow, IcoGlyph> = {
+  madmom: Ico.wave,
+  audio: Ico.music,
+  asr: Ico.microphone,
+  image: Ico.image,
+  prompts: Ico.text,
+  caption: Ico.pencil,
+  video: Ico.film,
+};
+
 const INCLUDE_TITLES: Record<Workflow, string> = {
   madmom:
     "Deterministic timing telemetry on the season song: beats, downbeats, bpm and drop detection; merged into the prompts insights; skipped when the current analysis is already there",
@@ -433,11 +621,53 @@ const INCLUDE_TITLES: Record<Workflow, string> = {
   image:
     "LLM analysis of the character/style images into character.json + style.json bibles that the prompts reference; skipped when both already exist",
   prompts:
-    "Generate the per-episode video prompt files (prompt/<season>-<episode>.txt) from song analysis, character/style bibles, season config hints and (optionally) lyrics",
+    "Generate the per-episode video prompt files (prompt/<season>-<episode>.txt) from song analysis, character/style bibles, season config hints and lyrics",
   caption:
     "Write the per-episode social media caption/post files from the generated prompts; needs the prompt files to exist",
   video:
     "Generate the episode videos with the provider (re-muxing the original song audio onto each render), then concatenate/caption; honors the episodes filter and preview",
+};
+
+/** Where each stage runs: local machine (CPU), local GPU model, an LLM/VLM
+ *  API, or the paid media provider. */
+type StageKind = "local" | "gpu" | "llm" | "vlm" | "provider";
+
+/** The stages each pipeline step runs, shown under the step in the run
+ *  stepper — one line per stage, in run order. Labels stay short so the line
+ *  never wraps. */
+const STEP_STAGES: Record<Workflow, Array<{ kind: StageKind; label: string }>> = {
+  madmom: [
+    { kind: "local", label: "madmom pass" },
+    { kind: "local", label: "beats / bpm / drops" },
+  ],
+  audio: [
+    { kind: "local", label: "ffmpeg loudness" },
+    { kind: "local", label: "ffmpeg cuts" },
+    { kind: "llm", label: "song insights" },
+    { kind: "llm", label: "episode split" },
+  ],
+  asr: [
+    // qwen3-asr needs a local GPU; demucs runs on CPU
+    { kind: "local", label: "demucs split" },
+    { kind: "gpu", label: "qwen3-asr lyrics" },
+    { kind: "gpu", label: "qwen3 forced-align" },
+  ],
+  image: [
+    { kind: "vlm", label: "character analysis" },
+    { kind: "vlm", label: "style analysis" },
+  ],
+  prompts: [
+    { kind: "llm", label: "season bible" },
+    { kind: "llm", label: "episode summaries" },
+    { kind: "llm", label: "episode prompts" },
+  ],
+  caption: [{ kind: "llm", label: "social captions" }],
+  video: [
+    { kind: "provider", label: "render episodes" },
+    { kind: "local", label: "re-mux audio" },
+    { kind: "local", label: "av1 compress" },
+    { kind: "local", label: "concatenate" },
+  ],
 };
 
 /** mm:ss with one decimal, e.g. 0:07.3 / 2:03.4 */

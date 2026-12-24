@@ -18,7 +18,7 @@ import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from app import config, timing
+from app import config, progress, timing
 from app import ffmpeg as ffmpeg_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
@@ -85,21 +85,28 @@ def stems_fresh(out_dir: Path, song: Path) -> bool:
 
 
 def separate_stems(
-    song: Path, out_dir: Path, stem_name: str, device: str, compile_model: bool
+    song: Path,
+    out_dir: Path,
+    stem_name: str,
+    device: str,
+    compile_model: bool,
+    redo: bool = False,
 ) -> dict[str, Path]:
     """demucs -> one 16 kHz mono stem per type; cached per stem.
 
     A single demucs forward pass already produces every stem (vocals/drums/
     bass/other); they are all saved next to the vocals stem as
-    `<song stem>-<type>.mp3`. Stems that already exist are skipped, so a later
-    run only separates when something is missing. Returns {stem: path} with a
-    guaranteed 'vocals' entry (transcription depends on it).
+    `<song stem}-<type>.mp3`. Stems that already exist are skipped, so a later
+    run only separates when something is missing - unless *redo* is set
+    (swapped song: the stale stems must not be certified against the new one).
+    Returns {stem: path} with a guaranteed 'vocals' entry (transcription
+    depends on it).
     """
     import torch  # pyrefly: ignore[missing-import]
     from src.split import Demucs
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    todo = missing_stems(out_dir, stem_name)
+    todo = list(STEM_TYPES) if redo else missing_stems(out_dir, stem_name)
     if not todo:
         log.info('skip stem separation (all stems exist): dir="%s"', out_dir)
         return {stem: stem_path(out_dir, stem_name, stem) for stem in STEM_TYPES}
@@ -329,24 +336,40 @@ def run_asr(args: argparse.Namespace) -> int:
     dirs["asr"].mkdir(parents=True, exist_ok=True)
     stems: dict[str, Path] = {}
 
+    # three possible actions: stem separation, transcription, alignment; the
+    # alignment step only exists when --align was asked for
+    steps = 2 + (1 if args.align else 0)
+    done = 0
+    progress.begin(steps, "asr")
+
     # a swapped-in song (re-init under the same song_file name) invalidates the
     # cached stems + transcripts even when the lyrics file still exists
     fresh = stems_fresh(dirs["asr"], song)
     if not lyrics.is_file() or args.force or not fresh:
         if lyrics.is_file() and not fresh:
             log.info("song changed since the cached asr run; re-running")
+        # a swapped song must re-separate even when every stem name still
+        # exists: otherwise the OLD song's stems would be transcribed and
+        # then certified against the new song's sha - a stale transcript
+        redo = args.force or not fresh
         started = time.monotonic()
-        stems = separate_stems(song, dirs["asr"], stem, device, args.compile)
+        stems = separate_stems(song, dirs["asr"], stem, device, args.compile, redo=redo)
         timing.mark("demucs", time.monotonic() - started)
+        done += 1
+        progress.report(done, steps, "stems")
         vocals = stems["vocals"]
         ensure_stem_waveforms(dirs["asr"], stem, stems)
         genre = args.genre or load_insight_genre(dirs["analysis"])
         started = time.monotonic()
         transcribe(vocals, lyrics, genre, device)
         timing.mark("asr", time.monotonic() - started)
+        done += 1
+        progress.report(done, steps, "lyrics")
         (dirs["asr"] / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
     else:
         log.info('skip asr (lyrics exist): file="%s"', lyrics)
+        done += 2
+        progress.report(done, steps, "asr cached")
         vocals = stems["vocals"] if stems else stem_path(dirs["asr"], stem, "vocals")
         # stems may already exist from an earlier run; keep their waveforms current
         existing = {name: stem_path(dirs["asr"], stem, name) for name in STEM_TYPES}
@@ -356,6 +379,9 @@ def run_asr(args: argparse.Namespace) -> int:
         started = time.monotonic()
         align(vocals, lyrics, aligned, device)
         timing.mark("align", time.monotonic() - started)
+        progress.report(steps, steps, "alignment")
+    elif args.align:
+        progress.report(steps, steps, "alignment cached")
     return 0
 
 

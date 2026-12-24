@@ -258,14 +258,21 @@ export function CreateProjectCard(props: {
   /** when set, renders a cancel button that hides the panel again */
   onClose?: () => void;
 }) {
-  // three sections; all start expanded, collapse state is remembered
+  // four sections; all start expanded, collapse state is remembered
   const [collapsed, setCollapsed] = useState<{
     basic: boolean;
+    season: boolean;
     story: boolean;
     provider: boolean;
   }>(() => {
-    const initial: { basic: boolean; story: boolean; provider: boolean } = {
+    const initial: {
+      basic: boolean;
+      season: boolean;
+      story: boolean;
+      provider: boolean;
+    } = {
       basic: false,
+      season: false,
       story: false,
       provider: false,
     };
@@ -314,8 +321,8 @@ export function CreateProjectCard(props: {
       setError("account is required");
       return;
     }
-    if (!/^s(0[1-9]|[1-9][0-9])$/.test(sea)) {
-      setError("season must be s01–s99");
+    if (!/^[a-z0-9_-]+$/.test(sea)) {
+      setError("season must be lowercase letters/digits/-/_ only (e.g. s01, full)");
       return;
     }
     const episodesTrimmed = form.episodes.trim().toLowerCase();
@@ -382,8 +389,9 @@ export function CreateProjectCard(props: {
       };
       const res = await api.initSeason(acc, body);
       setMessage(res.message);
-      props.onCreated();
-      props.onClose?.();
+      // jump straight into the new season's workspace tab; the home grid is
+      // only the entry point, not the landing page of a fresh project
+      openSeason(acc, sea);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -409,8 +417,8 @@ export function CreateProjectCard(props: {
           ) : null}
         </div>
         <FormSection
-          title="basic"
-          icon={<Icon glyph={Ico.cogs} />}
+          title="basics"
+          icon={<Icon glyph={Ico.account} />}
           collapsed={!!collapsed.basic}
           onToggle={() => toggle("basic")}
         >
@@ -425,13 +433,31 @@ export function CreateProjectCard(props: {
               <p class="hint">a social account; creates a project folder</p>
             </div>
             <div>
+              <FileField label="character image *" icon={Ico.image} file={imageFile} onPick={setImageFile} />
+              <TextField
+                label="character image path"
+                placeholder="/path/to/char.jpg"
+                value={form.image}
+                onInput={(v) => set("image", v)}
+              />
+            </div>
+          </div>
+        </FormSection>
+        <FormSection
+          title="season"
+          icon={<Icon glyph={Ico.music} />}
+          collapsed={!!collapsed.season}
+          onToggle={() => toggle("season")}
+        >
+          <div class="field-row">
+            <div>
               <TextField
                 label="season id"
                 placeholder="s01"
                 value={form.season}
                 onInput={(v) => set("season", v)}
               />
-              <p class="hint">s01&ndash;s99</p>
+              <p class="hint">any lowercase name (s01, full)</p>
             </div>
             <div>
               <TextField
@@ -462,15 +488,6 @@ export function CreateProjectCard(props: {
                 placeholder="/path/to/song.mp3"
                 value={form.audio}
                 onInput={(v) => set("audio", v)}
-              />
-            </div>
-            <div>
-              <FileField label="character image *" icon={Ico.image} file={imageFile} onPick={setImageFile} />
-              <TextField
-                label="character image path"
-                placeholder="/path/to/char.jpg"
-                value={form.image}
-                onInput={(v) => set("image", v)}
               />
             </div>
             <div>

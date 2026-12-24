@@ -40,6 +40,11 @@
   --bad-soft: rgba(194, 85, 85, 0.28);
   --warn: #c07f22;
   --warn-soft: rgba(192, 127, 34, 0.3);
+  /* stop control: dark magenta while a run is in flight */
+  --stop: #a02c86;
+  --stop-strong: #7e1f69;
+  --stop-soft: rgba(160, 44, 134, 0.18);
+  --on-stop: #ffffff;
   --shadow-dark: rgba(158, 172, 196, 0.4);
   --shadow-light: rgba(255, 255, 255, 0.8);
   --row-alt: rgba(255, 255, 255, 0.38);
@@ -67,6 +72,10 @@ html.dark {
   --bad-soft: rgba(239, 125, 125, 0.24);
   --warn: #e5b05c;
   --warn-soft: rgba(229, 176, 92, 0.24);
+  --stop: #c04aa6;
+  --stop-strong: #a02c86;
+  --stop-soft: rgba(192, 74, 166, 0.22);
+  --on-stop: #ffffff;
   --shadow-dark: rgba(8, 10, 14, 0.7);
   --shadow-light: rgba(255, 255, 255, 0.04);
   --row-alt: rgba(255, 255, 255, 0.04);
@@ -136,20 +145,22 @@ html.dark body::before {
   position: sticky;
   top: 0;
   z-index: 20;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 18px;
   margin-bottom: 26px;
-  /* same card treatment as every other panel: rounded + raised */
-  border-radius: var(--radius);
+  /* full-bleed glass bar: content column matches the rest of the UI */
   background: color-mix(in srgb, var(--bg-raised) 78%, transparent);
   backdrop-filter: blur(16px) saturate(1.3);
   box-shadow:
-    inset 0 1px 0 var(--shadow-light),
     inset 0 -1px 0 var(--line),
-    5px 5px 14px var(--shadow-dark),
-    -4px -4px 10px var(--shadow-light);
+    0 10px 30px -18px rgba(20, 30, 60, 0.35);
+}
+
+.topbar-inner {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 12px 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .topbar .spacer {
@@ -443,6 +454,21 @@ html.dark body::before {
   overflow: hidden;
 }
 
+/* pipeline timeline card: the stepper spans edge-to-edge, tight padding */
+.card.pipeline {
+  padding: 16px 12px;
+}
+
+.card.pipeline .stepper {
+  margin: 0;
+}
+
+/* inside its own card the stage list ends the card; the card margin provides
+   the gap to the run section, so drop the extra bottom breathing room */
+.card.pipeline .step-stages {
+  margin-bottom: 0;
+}
+
 .card-group {
   margin-top: 6px;
 }
@@ -632,7 +658,7 @@ html.dark body::before {
 
 .chip {
   padding: 6px 14px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--bg-raised);
   color: var(--accent);
   font-size: 13px;
@@ -743,6 +769,29 @@ button.accent:hover {
 
 button.accent:active,
 button.accent.pressed {
+  box-shadow:
+    inset 4px 4px 9px rgba(0, 0, 0, 0.35),
+    inset -3px -3px 8px rgba(255, 255, 255, 0.18);
+}
+
+/* Stop control next to run: dark magenta while a run is in flight; when
+   nothing runs it is disabled and keeps the plain gray button look. */
+button.stop:not(:disabled) {
+  background: linear-gradient(145deg, var(--stop), var(--stop-strong));
+  color: var(--on-stop);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    3px 3px 8px var(--shadow-dark),
+    -3px -3px 7px var(--shadow-light),
+    0 6px 20px var(--stop-soft);
+}
+
+button.stop:not(:disabled):hover {
+  color: var(--on-stop);
+  filter: brightness(1.08);
+}
+
+button.stop:not(:disabled):active {
   box-shadow:
     inset 4px 4px 9px rgba(0, 0, 0, 0.35),
     inset -3px -3px 8px rgba(255, 255, 255, 0.18);
@@ -1060,9 +1109,9 @@ details.advanced[open] > summary {
 .step::before {
   content: "";
   position: absolute;
-  top: 10px;
-  left: calc(-50% + 13px);
-  right: calc(50% + 13px);
+  top: 28px; /* vertically centered on the 44px toggle node */
+  left: calc(-50% + 22px);
+  right: calc(50% + 22px);
   height: 4px;
   border-radius: 2px;
   background: var(--line);
@@ -1086,14 +1135,14 @@ details.advanced[open] > summary {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   background: var(--bg-raised);
   box-shadow:
     2px 2px 5px var(--shadow-dark),
     -2px -2px 4px var(--shadow-light);
-  font-size: 12px;
+  font-size: 24px;
   color: var(--text-dim);
 }
 
@@ -1132,7 +1181,7 @@ details.advanced[open] > summary {
 }
 
 .step-name {
-  font-size: 11.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.4px;
   color: var(--text-dim);
@@ -1148,6 +1197,180 @@ details.advanced[open] > summary {
 
 .step.failed .step-name {
   color: var(--bad);
+}
+
+/* each pipeline step doubles as the include toggle for the next run: the
+   node + name button flips the workflow in/out of the selection */
+.step-toggle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  cursor: pointer;
+}
+
+.step-toggle:hover {
+  background: color-mix(in srgb, var(--line) 40%, transparent);
+}
+
+.step-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* included in the next run: the whole node + name becomes an accent pill;
+   the ok/bad fills stay as progress state and are not touched */
+.step.included .step-toggle {
+  padding: 6px 18px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.step.included .step-name {
+  font-size: 15px;
+  letter-spacing: 0.5px;
+}
+
+.step.included .step-node {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 2px 2px 5px var(--shadow-dark);
+}
+
+.step.included .step-node {
+  box-shadow:
+    0 0 0 3px var(--accent-soft),
+    2px 2px 5px var(--shadow-dark),
+    -2px -2px 4px var(--shadow-light);
+}
+
+/* run card selection echo: every workflow as a toggle pill, two-way in sync
+   with the pipeline stepper (off = muted outline, on = accent fill) */
+.run-summary {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+button.run-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+button.run-pill:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+
+button.run-pill.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+button.run-pill.on:hover {
+  filter: brightness(0.96);
+}
+
+.run-summary-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+}
+
+/* advanced run options tuck behind a disclosure; they are rarely touched.
+   the extra top spacing separates the disclosure from the pills above it */
+.adv-opts {
+  margin-top: 18px;
+}
+
+.adv-opts > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+  user-select: none;
+}
+
+.adv-opts > summary:hover,
+.adv-opts[open] > summary {
+  color: var(--text);
+}
+
+/* the sub-stages the step runs, stacked under the step name; one line per
+   stage, in run order; left-aligned so the category tags form a clean edge */
+.step-stages {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  align-items: flex-start;
+  width: 100%;
+  margin-top: 1em; /* breathing room below the step name */
+  margin-bottom: 2em; /* breathing room before the run controls */
+}
+
+.step-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--text);
+  text-align: left;
+  white-space: nowrap; /* one stage per line: never wrap mid-label */
+}
+
+/* where each stage runs, as a colored tag: local machine vs LLM vs provider */
+.stage-kind {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 6px;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.stage-local .stage-kind {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.stage-llm .stage-kind {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.stage-provider .stage-kind {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.stage-gpu .stage-kind {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.stage-vlm .stage-kind {
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 table {
@@ -1265,6 +1488,75 @@ tbody tr:nth-child(odd) {
   box-shadow:
     inset 3px 3px 6px var(--shadow-dark),
     inset -2px -2px 5px var(--shadow-light);
+}
+
+/* live run log: header strip with the run status + follow checkbox, and a
+   taller monospace pane (the run stream is the thing to read while busy) */
+.run-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.run-log-stick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+/* workflow progress: inset track + accent fill, with the step counter and
+   the current step label beside it (values come from the run status) */
+.run-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+  margin-bottom: 20px;
+}
+
+.run-progress-track {
+  flex: 1;
+  height: 10px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  box-shadow:
+    inset 2px 2px 4px var(--shadow-dark),
+    inset -2px -2px 4px var(--shadow-light);
+}
+
+.run-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.run-progress-label {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.textpanel.runlog,
+.textpanel.runlog pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.textpanel.runlog {
+  max-height: 560px;
 }
 
 /* captured provider JSON: colored/collapsible viewer inside an inset panel */
@@ -2119,7 +2411,7 @@ html.dark .card-watermark {
   gap: 6px;
   margin-top: 8px;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   color: var(--ok);
   background: var(--ok-soft);
@@ -2225,6 +2517,14 @@ form.form-stack::before {
 
   .step-name {
     font-size: 10px;
+  }
+
+  .step-stage {
+    font-size: 9px;
+  }
+
+  .stage-kind {
+    font-size: 7.5px;
   }
 }
 

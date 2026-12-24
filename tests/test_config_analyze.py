@@ -56,6 +56,13 @@ def test_load_season_config_accepts_valid_types(tmp_path):
     assert cfg.provider == "pixverse"
 
 
+def test_load_season_config_casts_whole_float_episode_count(tmp_path):
+    # hand-edited JSON "8.0" must not leak a float into typed workflows
+    cfg = _season(_fresh(tmp_path), {"episode_count": 8.0})
+    assert cfg.episode_count == 8
+    assert isinstance(cfg.episode_count, int)
+
+
 def test_load_season_config_theme_migrates_to_prompt_hints(tmp_path):
     # pre-rename config.json: "theme" is read as "prompt_hints"
     cfg = _season(_fresh(tmp_path), {"theme": "old hint"})
@@ -78,10 +85,13 @@ def test_validate_name_rejects(bad: str) -> None:
 def test_validate_season_range() -> None:
     assert validate_season("s01") == "s01"
     assert validate_season("s99") == "s99"
+    # seasons are free-form names, not just sNN ids
+    assert validate_season("full") == "full"
+    assert validate_season("dancer-full") == "dancer-full"
     with pytest.raises(ConfigError):
-        validate_season("s00")
+        validate_season("My Season")
     with pytest.raises(ConfigError):
-        validate_season("s100")
+        validate_season("")
 
 
 def test_episode_id_and_validation() -> None:
