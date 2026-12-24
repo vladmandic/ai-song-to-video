@@ -22,6 +22,7 @@ from app import config, timing
 from app import ffmpeg as ffmpeg_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
+from app.madmom import SONG_SHA_NAME, song_sha
 
 if TYPE_CHECKING:
     import torch  # pyrefly: ignore[missing-import]
@@ -63,6 +64,24 @@ def stem_path(out_dir: Path, stem_name: str, stem: str) -> Path:
 def missing_stems(out_dir: Path, stem_name: str) -> list[str]:
     """STEM_TYPES stems that do not exist yet for the given song stem."""
     return [stem for stem in STEM_TYPES if not stem_path(out_dir, stem_name, stem).is_file()]
+
+
+def stems_fresh(out_dir: Path, song: Path) -> bool:
+    """True when the cached stems/lyrics were produced from THIS song file.
+
+    The stems are cached as plain files, so re-initializing a season with a
+    different song under the same name would otherwise silently transcribe the
+    OLD song's vocals; the song.sha256 sidecar (same convention as the
+    madmom/analyze artifacts) detects that.
+    """
+    sidecar = out_dir / SONG_SHA_NAME
+    if not sidecar.is_file():
+        return False
+    try:
+        recorded = sidecar.read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    return recorded == song_sha(song)
 
 
 def separate_stems(
@@ -226,9 +245,15 @@ def ensure_stem_waveforms(out_dir: Path, stem_name: str, stems: dict[str, Path])
     """
     for name, wav in stems.items():
         png = out_dir / f"{stem_name}-{name}-wave.png"
-        if png.is_file() and read_png_text(png, "socials-stem-wave") == "v5":
-            continue
         if not wav.is_file():
+            continue
+        # skip only when the png carries the CURRENT render tag and is newer
+        # than the stem it depicts (re-separated stems must re-render)
+        if (
+            png.is_file()
+            and png.stat().st_mtime >= wav.stat().st_mtime
+            and read_png_text(png, "socials-stem-wave") == "v6"
+        ):
             continue
         try:
             stem_waveform_png(wav, png, STEM_WAVEFORM_COLORS.get(name, "00e5ff"))
@@ -304,7 +329,12 @@ def run_asr(args: argparse.Namespace) -> int:
     dirs["asr"].mkdir(parents=True, exist_ok=True)
     stems: dict[str, Path] = {}
 
-    if not lyrics.is_file() or args.force:
+    # a swapped-in song (re-init under the same song_file name) invalidates the
+    # cached stems + transcripts even when the lyrics file still exists
+    fresh = stems_fresh(dirs["asr"], song)
+    if not lyrics.is_file() or args.force or not fresh:
+        if lyrics.is_file() and not fresh:
+            log.info("song changed since the cached asr run; re-running")
         started = time.monotonic()
         stems = separate_stems(song, dirs["asr"], stem, device, args.compile)
         timing.mark("demucs", time.monotonic() - started)
@@ -314,6 +344,7 @@ def run_asr(args: argparse.Namespace) -> int:
         started = time.monotonic()
         transcribe(vocals, lyrics, genre, device)
         timing.mark("asr", time.monotonic() - started)
+        (dirs["asr"] / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
     else:
         log.info('skip asr (lyrics exist): file="%s"', lyrics)
         vocals = stems["vocals"] if stems else stem_path(dirs["asr"], stem, "vocals")
@@ -321,7 +352,7 @@ def run_asr(args: argparse.Namespace) -> int:
         existing = {name: stem_path(dirs["asr"], stem, name) for name in STEM_TYPES}
         ensure_stem_waveforms(dirs["asr"], stem, existing)
 
-    if args.align and (not aligned.is_file() or args.force):
+    if args.align and (not aligned.is_file() or args.force or not fresh):
         started = time.monotonic()
         align(vocals, lyrics, aligned, device)
         timing.mark("align", time.monotonic() - started)

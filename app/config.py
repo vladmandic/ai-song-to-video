@@ -13,16 +13,20 @@ keys are env-only: configs store the env var name, never the secret.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 CONFIG_VERSION = 1
 DEFAULT_PROJECT_ROOT = "project"
 DEFAULT_LLM_BASE_URL = "http://localhost:8080"
+# secret VALUE fallback; the env var NAME default lives in DEFAULT_LLM_API_KEY_ENV
 DEFAULT_LLM_API_KEY = "test"
+DEFAULT_LLM_API_KEY_ENV = "SOCIALS_LLM_API_KEY"
 DEFAULT_LLM_MODEL = "local-model"
 DEFAULT_ASR_DEVICE = ""  # empty = auto-detect (cuda when available, else cpu)
 DEFAULT_PROVIDER = "pixverse"
@@ -97,7 +101,9 @@ def load_json(path: Path) -> dict[str, Any]:
 def save_json(path: Path, data: dict[str, Any]) -> None:
     """Write a JSON dict to disk atomically (parent must exist)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    # unique scratch name: concurrent writers (e.g. registry saves from worker
+    # threads) must never interleave their bytes into one shared ".tmp"
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid4().hex[:8]}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 
@@ -108,11 +114,12 @@ class LlmConfig:
 
     model: str = DEFAULT_LLM_MODEL
     base_url: str = DEFAULT_LLM_BASE_URL
-    api_key_env: str = "SOCIALS_LLM_API_KEY"
+    api_key_env: str = DEFAULT_LLM_API_KEY_ENV
 
     @property
     def api_key(self) -> str:
-        return os.environ.get(self.api_key_env, DEFAULT_LLM_API_KEY)
+        # an empty-string env var counts as unset, like the other SOCIALS_LLM_* vars
+        return os.environ.get(self.api_key_env) or DEFAULT_LLM_API_KEY
 
     def apply_env_overrides(self) -> LlmConfig:
         """Env vars override file settings: SOCIALS_LLM_* (docs/PLAN-1.md)."""
@@ -238,6 +245,25 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
             expected = "int" if field_name == "episode_count" else "number"
             found = type(value).__name__
             msg = f"{path}: '{field_name}' must be {expected}, got {found}"
+            raise ConfigError(msg)
+    # ranges: file loads and hand-edited configs never pass pydantic, so an
+    # out-of-band 0 / negative / fractional value must fail here instead of
+    # crashing workflows later (range(x) on a float, ZeroDivisionError, ...)
+    count = extra.get("episode_count")
+    if count is not None:
+        if isinstance(count, float) and not count.is_integer():
+            msg = f"{path}: 'episode_count' must be a whole number, got {count!r}"
+            raise ConfigError(msg)
+        if not 1 <= int(count) <= 99:
+            msg = f"{path}: 'episode_count' {count!r} outside 1..99"
+            raise ConfigError(msg)
+    duration = extra.get("episode_duration")
+    if duration is not None:
+        if isinstance(duration, float) and math.isnan(duration):
+            msg = f"{path}: 'episode_duration' must be a number, got NaN"
+            raise ConfigError(msg)
+        if not 0 < float(duration) <= 600:
+            msg = f"{path}: 'episode_duration' {duration!r} outside (0, 600]"
             raise ConfigError(msg)
     for name in (
         "provider",

@@ -67,6 +67,10 @@ class RunRegistry:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.runs: dict[str, models.RunStatus] = {}
+        # runs are mutated from the event-loop thread (create) AND from
+        # asyncio.to_thread workers (update); one lock keeps dict iteration
+        # and concurrent runs.json saves from racing each other
+        self._lock = threading.Lock()
         self._load()
 
     def _load(self) -> None:
@@ -77,6 +81,9 @@ class RunRegistry:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError) as exc:
             log.warning("%s: unreadable (%s); starting empty", RUNS_FILE, exc)
+            return
+        if not isinstance(data, dict):  # valid JSON, wrong shape: degrade, don't crash startup
+            log.warning("%s: not a JSON object; starting empty", RUNS_FILE)
             return
         for item in data.get("runs", []):
             try:
@@ -91,9 +98,15 @@ class RunRegistry:
         self._save()
 
     def _save(self) -> None:
+        """Persist the registry; the caller must hold self._lock."""
         config.save_json(
             self.root / RUNS_FILE, {"runs": [r.model_dump() for r in self.runs.values()]}
         )
+
+    def snapshot(self) -> list[models.RunStatus]:
+        """A stable copy of all runs (safe to iterate without the lock)."""
+        with self._lock:
+            return list(self.runs.values())
 
     def create(self, workflow: str, account: str, season: str) -> models.RunStatus:
         run = models.RunStatus(
@@ -104,30 +117,33 @@ class RunRegistry:
             status="queued",
             started_at=_now(),
         )
-        self.runs[run.id] = run
-        self._save()
+        with self._lock:
+            self.runs[run.id] = run
+            self._save()
         return run
 
     def update(self, run_id: str, status: str, error: str = "") -> None:
-        run = self.runs.get(run_id)
-        if run is None:
-            return
-        run.status = status
-        run.error = error
-        if status in ("succeeded", "failed", "lost"):
-            run.finished_at = _now()
-        run.log_exists = (self.root / RUN_LOG_DIR / f"{run_id}.log").is_file()
-        self._save()
+        with self._lock:
+            run = self.runs.get(run_id)
+            if run is None:
+                return
+            run.status = status
+            run.error = error
+            if status in ("succeeded", "failed", "lost"):
+                run.finished_at = _now()
+            run.log_exists = (self.root / RUN_LOG_DIR / f"{run_id}.log").is_file()
+            self._save()
 
     def list_for(
         self, account: str | None = None, season: str | None = None
     ) -> list[models.RunStatus]:
-        runs = [
-            run
-            for run in self.runs.values()
-            if (account is None or run.account == account)
-            and (season is None or run.season == season)
-        ]
+        with self._lock:
+            runs = [
+                run
+                for run in self.runs.values()
+                if (account is None or run.account == account)
+                and (season is None or run.season == season)
+            ]
         return sorted(runs, key=lambda r: r.started_at, reverse=True)
 
 
@@ -148,6 +164,7 @@ def _run_workflow(
     # _run_workflow always executes on its dedicated to_thread worker, so
     # tagging that thread's name is enough to separate this run's log lines
     worker = threading.current_thread()
+    original_name = worker.name
     worker.name = tag
 
     class _TagFilter(logging.Filter):
@@ -176,7 +193,7 @@ def _run_workflow(
     finally:
         log.removeHandler(handler)
         handler.close()
-        worker.name = f"ThreadPoolExecutor-{worker.name}"
+        worker.name = original_name
 
 
 def _invoke(workflow: str, root: Path, account: str, season: str, body: models.RunRequest) -> int:
@@ -254,7 +271,9 @@ async def _store_upload(upload: UploadFile, dst: Path) -> int:
 
     Returns the stored size. Over-limit uploads leave no partial file behind.
     """
-    tmp = dst.with_name(dst.name + ".part")
+    # unique scratch name: two simultaneous uploads of the same field would
+    # otherwise interleave their bytes into one shared ".part" file
+    tmp = dst.with_name(f"{dst.name}.{uuid4().hex[:8]}.part")
     size = 0
     try:
         with tmp.open("wb") as handle:
@@ -353,13 +372,24 @@ def create_app(project_root: Path) -> FastAPI:
         if not (base / "config.json").is_file():
             raise HTTPException(status_code=404, detail=f"account not found: {account}")
         root = Path(app.state.project_root)
+
+        def _mtime(path: Path) -> float:
+            try:
+                return path.stat().st_mtime
+            except OSError:  # deleted between glob and stat: sort it last
+                return 0.0
+
         for season_dir in sorted(base.glob("s*/"), reverse=True):
             image_dir = season_dirs(root, account, season_dir.name)["image"]
+            # images only: ARTIFACT_SUFFIXES also covers .json/.txt, and a
+            # stray char-notes.txt must not be served as the character image
             candidates = sorted(
-                image_dir.glob("char-*"), key=lambda p: p.stat().st_mtime, reverse=True
+                (p for p in image_dir.glob("char-*") if p.suffix.lower() in IMAGE_SUFFIXES),
+                key=_mtime,
+                reverse=True,
             )
             for path in candidates:
-                if path.is_file() and path.suffix.lower() in ARTIFACT_SUFFIXES:
+                if path.is_file():
                     return FileResponse(path)
         raise HTTPException(status_code=404, detail="no character image for this account")
 
@@ -467,13 +497,16 @@ def create_app(project_root: Path) -> FastAPI:
                     if f"{src}-" in path.name:
                         path.rename(path.with_name(path.name.replace(f"{src}-", f"{target}-")))
             # rewrite the copied config to the new season identity (the season
-            # id itself lives in the directory name; song_file embeds it)
+            # id itself lives in the directory name; song_file embeds it).
+            # the replacement must match the rename loop above ("{src}-" ->
+            # "{target}-"), else the config keeps pointing at an old name the
+            # rename loop already changed on disk
             data = config.load_json(dst_base / "config.json")
             if isinstance(data.get("season"), str):
                 data["season"] = target
             song_file = data.get("song_file")
-            if isinstance(song_file, str) and src in song_file:
-                data["song_file"] = song_file.replace(f"-{src}-", f"-{target}-")
+            if isinstance(song_file, str) and f"{src}-" in song_file:
+                data["song_file"] = song_file.replace(f"{src}-", f"{target}-")
             config.save_config(dst_base / "config.json", data)
 
         await asyncio.to_thread(_copy)
@@ -500,14 +533,24 @@ def create_app(project_root: Path) -> FastAPI:
         if include_analysis:
             include_roots.append(dirs["analysis"])
         buf = BytesIO()
+        written: set[str] = set()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for root_path in include_roots:
+                # every entry uses its base-relative path and is added once:
+                # the manifest flag would otherwise zip it twice (once via the
+                # base rglob, once flat under its bare name)
                 if root_path.is_file():
-                    zf.write(root_path, root_path.name)
+                    arc = str(root_path.relative_to(base))
+                    if arc not in written:
+                        written.add(arc)
+                        zf.write(root_path, arc)
                 elif root_path.is_dir():
                     for path in sorted(root_path.rglob("*")):
                         if path.is_file():
-                            zf.write(path, path.relative_to(base))
+                            arc = str(path.relative_to(base))
+                            if arc not in written:
+                                written.add(arc)
+                                zf.write(path, arc)
         if not buf.getbuffer():
             raise HTTPException(status_code=404, detail="nothing to export in this season yet")
         zip_name = f"{account}-{season}-export.zip"
@@ -543,7 +586,7 @@ def create_app(project_root: Path) -> FastAPI:
             summary.failed_runs = len(
                 [
                     run
-                    for run in registry.runs.values()
+                    for run in registry.snapshot()
                     if run.account == account_name and run.status == "failed"
                 ]
             )
@@ -604,7 +647,9 @@ def create_app(project_root: Path) -> FastAPI:
         if body.character_name:
             argv += ["--character-name", body.character_name]
         try:
-            code = init_module.main(argv)
+            # off the event loop: init runs ffmpeg work (normalize/probe) that
+            # would otherwise stall every other request for seconds
+            code = await asyncio.to_thread(init_module.main, argv)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if code != 0:
@@ -720,7 +765,7 @@ def create_app(project_root: Path) -> FastAPI:
         return {
             "model": str(llm.get("model", config.DEFAULT_LLM_MODEL)),
             "base_url": str(llm.get("base_url", config.DEFAULT_LLM_BASE_URL)),
-            "api_key_env": str(llm.get("api_key_env", config.DEFAULT_LLM_API_KEY)),
+            "api_key_env": str(llm.get("api_key_env", config.DEFAULT_LLM_API_KEY_ENV)),
             "asr_device": str(data.get("asr_device", config.DEFAULT_ASR_DEVICE)),
         }
 
@@ -728,7 +773,9 @@ def create_app(project_root: Path) -> FastAPI:
     async def put_settings(body: models.SettingsRequest) -> models.MessageResponse:
         path = Path(app.state.project_root) / "config.json"
         data = _optional_json(path)
-        if not isinstance(data.get("version"), int):
+        # repair ANY wrong version ("1", 0, future 99): _check_version demands
+        # exact equality, so a persisted wrong version keeps failing loads
+        if data.get("version") != config.CONFIG_VERSION:
             data["version"] = config.CONFIG_VERSION
         llm = data.get("llm")
         data["llm"] = {
@@ -752,7 +799,7 @@ def create_app(project_root: Path) -> FastAPI:
         episodes: list[models.EpisodeStatus] = []
         # episodes generated before wire capture never wrote response sidecars;
         # rebuild them from the manifest so the UI can show requests/responses
-        video_tools.backfill_wire_responses(dirs, season)
+        await asyncio.to_thread(video_tools.backfill_wire_responses, dirs, season)
         manifest_file = dirs["video"] / "manifest.json"
         manifest_entries: dict[str, Any] = {}
         if manifest_file.is_file():
@@ -958,7 +1005,10 @@ def create_app(project_root: Path) -> FastAPI:
         path = _safe_child(dirs["prompt"], f"{season}-{episode_id}.txt")
         if not path.is_file():
             raise HTTPException(status_code=404, detail="prompt file not found; run prompts first")
-        text = (await request.body()).decode("utf-8")
+        try:
+            text = (await request.body()).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=400, detail=f"body is not valid UTF-8: {exc}") from exc
         await asyncio.to_thread(path.write_text, text, "utf-8")
         return models.MessageResponse(message=f"saved prompt {account}/{season}/{episode_id}")
 
@@ -977,7 +1027,10 @@ def create_app(project_root: Path) -> FastAPI:
         path = _safe_child(dirs["prompt"], f"{season}-{episode_id}.caption.txt")
         if not path.is_file():
             raise HTTPException(status_code=404, detail="caption file not found; run caption first")
-        text = (await request.body()).decode("utf-8")
+        try:
+            text = (await request.body()).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=400, detail=f"body is not valid UTF-8: {exc}") from exc
         await asyncio.to_thread(path.write_text, text, "utf-8")
         return models.MessageResponse(message=f"saved caption {account}/{season}/{episode_id}")
 
@@ -1069,7 +1122,10 @@ def create_app(project_root: Path) -> FastAPI:
         swapped-in song never shows stale info.
         """
         dirs = _season_dirs(request, account, season)
-        cfg = config.load_season_config(_root(request), account, season)
+        try:
+            cfg = config.load_season_config(_root(request), account, season)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         path = _safe_child(dirs["audio"], cfg.song_file)
         if not path.is_file():
             raise HTTPException(status_code=404, detail="song file not found")
@@ -1085,7 +1141,10 @@ def create_app(project_root: Path) -> FastAPI:
         song file is replaced.
         """
         dirs = _season_dirs(request, account, season)
-        cfg = config.load_season_config(_root(request), account, season)
+        try:
+            cfg = config.load_season_config(_root(request), account, season)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         song = _safe_child(dirs["audio"], cfg.song_file)
         if not song.is_file():
             raise HTTPException(status_code=404, detail="song file not found")

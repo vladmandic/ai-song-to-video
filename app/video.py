@@ -227,10 +227,12 @@ def episode_vocals_clip(stem: Path, episode: str, start: float, end: float, out_
 
     The stem covers the whole song but a generation only needs the episode's
     own span, so the [-ss start, end] slice is cached as
-    <out_dir>/<stem>-<episode>.mp3 and reused while it is newer than the
-    stem. The name never matches find_vocals_stem's *-vocals glob.
+    <out_dir>/<stem>-<episode>-<start>-<end>.mp3 and reused while it is newer
+    than the stem. The cut window is part of the name: re-analyzed episode
+    timings must not silently reuse the old slice. The name never matches
+    find_vocals_stem's *-vocals glob.
     """
-    clip = out_dir / f"{stem.stem}-{episode}.mp3"
+    clip = out_dir / f"{stem.stem}-{episode}-{start:.2f}-{end:.2f}.mp3"
     if clip.is_file() and clip.stat().st_mtime >= stem.stat().st_mtime:
         return clip
     ffmpeg_tools.ensure_available()
@@ -308,7 +310,9 @@ def capture_wire_request(
     """
     name = f"{season}-{episode}.request.json"
     references: list[dict[str, Any]] = []
-    for ref in build_references(char_image, REF_STRATEGY):
+    # capture records the request submit_episode ACTUALLY sends first (always
+    # data-uri; the global REF_STRATEGY only tracks what logged last)
+    for ref in build_references(char_image, "data-uri"):
         entry: dict[str, Any] = {"type": ref["type"], "ref_name": ref["ref_name"]}
         if "img_id" in ref:
             entry["img_id"] = ref["img_id"]
@@ -508,7 +512,9 @@ def submit_episode(
     """One reference-to-video submit; data URI first, upload fallback once on provider error.
 
     Concurrency-limit (429) errors are retried with backoff under the same
-    strategy - they say nothing about the reference format.
+    strategy - they say nothing about the reference format. Poll timeouts are
+    re-raised: the task was accepted (and paid for), so re-submitting would
+    double-spend credits and orphan the first render.
     """
     try:
         return _submit_with_refs(
@@ -522,6 +528,9 @@ def submit_episode(
             ref_audio,
             vocals,
         )
+    except TimeoutError:
+        # accepted server-side; polling timed out - never re-submit
+        raise
     # provider rejects data URI refs -> upload once
     # pylint: disable-next=broad-exception-caught
     except Exception as exc:
@@ -581,20 +590,49 @@ def finalize(
             entry.compress_error = f"no audio segment and no raw file for {episode}"
             log.error("%s: %s", episode, entry.compress_error)
         return
-    if not raw.is_file():
-        entry.compress = "failed"
-        entry.compress_error = f"raw file missing for {episode}: {raw.name}"
-        log.error('episode=%s raw="%s" missing', episode, entry.compress_error)
-        return
     muxed = dirs["video"] / name
-    try:
-        ffmpeg_tools.mux_audio(raw, segment_audio, muxed)
+    if not raw.is_file():
+        # the raw file may already have been delivered into video/ (the
+        # segment-missing branch moves it there) or pruned by a disk cleanup:
+        # the video/ artifact is the compress source now, so a pending/failed
+        # compress completes instead of sticking forever on "raw missing"
+        if not muxed.is_file():
+            entry.compress = "failed"
+            entry.compress_error = f"raw file missing for {episode}: {raw.name}"
+            log.error('episode=%s raw="%s" missing', episode, entry.compress_error)
+            return
         entry.file = name
-    except ffmpeg_tools.FfmpegError as exc:
-        entry.compress = "failed"
-        entry.compress_error = str(exc)
-        log.error("%s: audio mux failed: %s", episode, exc)
-        return
+        if no_compress:
+            entry.compress = "skipped"
+            return
+        if is_av1(muxed):
+            entry.compress = "done"  # a compress already finished earlier
+            entry.compress_error = ""
+            return
+        log.info(
+            'episode=%s raw="%s" pruned; continuing from the delivered file',
+            episode,
+            raw.name,
+        )
+        # re-mux is idempotent: the same song segment replaces the audio track
+        try:
+            remux_tmp = dirs[RAW_DIR] / (name + ".remux.mp4")
+            ffmpeg_tools.mux_audio(muxed, segment_audio, remux_tmp)
+            remux_tmp.replace(muxed)
+        except ffmpeg_tools.FfmpegError as exc:
+            entry.compress = "failed"
+            entry.compress_error = str(exc)
+            log.error("%s: audio re-mux failed: %s", episode, exc)
+            return
+    else:
+        try:
+            ffmpeg_tools.mux_audio(raw, segment_audio, muxed)
+            entry.file = name
+        except ffmpeg_tools.FfmpegError as exc:
+            entry.compress = "failed"
+            entry.compress_error = str(exc)
+            log.error("%s: audio mux failed: %s", episode, exc)
+            return
     if no_compress:
         entry.compress = "skipped"
         return
@@ -666,10 +704,9 @@ def plan_jobs(
             continue
         sha = prompt_sha256(sha_source)
         # a 480p preview doesn't count as the final render; regenerate on the full run.
-        # a completed entry whose artifact was deleted must also regenerate, not skip.
-        missing_artifact = bool(
-            entry.status == "completed" and entry.file and not entry_is_current(entry, sha, dirs)
-        )
+        # a completed entry whose artifact was deleted (or whose file field is
+        # empty) must also regenerate, not skip.
+        missing_artifact = entry.status == "completed" and not entry_is_current(entry, sha, dirs)
         # a cached 480p preview must be re-rendered even on a non-forced run
         preview_stale = entry.status == "completed" and entry.preview and not preview
         if (
@@ -917,13 +954,21 @@ def video(
                     ref_audio=ref_audio_on,
                     vocals=vocals,
                 )
+            # one bad episode must not abort the season: an unexpected error
+            # counts as a per-episode failure like the provider-error path
+            # pylint: disable-next=broad-exception-caught
+            except Exception as exc:
+                log.error("%s: unexpected failure: %s", job.episode, exc)
+                return False
             finally:
                 adapter.close()
 
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(run_job, jobs))
-        failures += sum(1 for ok in results if not ok)
-    client_pkg.Client.close_all()
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(run_job, jobs))
+            failures += sum(1 for ok in results if not ok)
+        finally:
+            client_pkg.Client.close_all()  # never leak clients on an abort
     if failures:
         log.error("%d episode(s) failed", failures)
         return 1
@@ -974,6 +1019,9 @@ def maybe_concat_full(
         ffmpeg_tools.concat_videos(parts, full)
         overlay_song_audio(full, song)
     except ffmpeg_tools.FfmpegError as exc:
+        # a fresh-but-unoverlaid full would pass the next run's mtime freshness
+        # check, so the failed song overlay would never be retried
+        full.unlink(missing_ok=True)
         log.warning('full video build failed: video="%s" error=%s', full.name, exc)
 
 

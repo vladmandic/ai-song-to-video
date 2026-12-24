@@ -384,7 +384,10 @@ def video_cuts_from_samples(samples: np.ndarray, frame_rate: float) -> list[floa
     diff = np.abs(np.diff(samples.astype(np.float32, copy=False), axis=0)).mean(axis=1)
     if diff.size == 0:
         return []
-    threshold = float(np.median(diff)) + 2.0 * float(np.std(diff))
+    # absolute floor (gray levels of mean diff): a near-static video has
+    # sigma ~ 0 from encoder noise, and a pure adaptive threshold would then
+    # peak-pick every noise frame as a cut
+    threshold = max(float(np.median(diff)) + 2.0 * float(np.std(diff)), 1.0)
     times: list[float] = []
     for index in range(1, diff.size - 1):
         if (
@@ -502,7 +505,11 @@ def _open_first_episode(
     longer than the +/-50% duration tolerance allows.
     """
     start, end = spans[0]
-    confirmed = any(cut <= start for cut in cut_points)
+    # require a cut within the pull-back window: an onset far BELOW the start
+    # says nothing about the transition the LLM actually picked, so it must not
+    # "confirm" extending the first episode all the way to 0
+    window_lo = start - 0.5 * target_duration
+    confirmed = any(window_lo <= cut <= start for cut in cut_points)
     if start <= 0.3 or not confirmed:
         return
     if end - 0.0 > 1.5 * target_duration:
@@ -531,6 +538,7 @@ def tile_episodes(
         return [(0.0, total)]
     step = total / count
     bounds: list[float] = []
+    prev = 0.0
     for index in range(1, count):
         ideal = index * step
         cut: float | None = None
@@ -538,6 +546,11 @@ def tile_episodes(
             lo = (index - 1) * step + 0.5 * target_duration
             hi = index * step + 0.5 * target_duration
             if not lo <= candidate <= hi:
+                continue
+            # boundaries must stay strictly increasing: when step < target the
+            # snap windows of adjacent boundaries touch, and one cut picked by
+            # both would produce a zero-length episode
+            if candidate <= prev:
                 continue
             # episode before the boundary must stay within tolerance
             if candidate - (index - 1) * step > 1.5 * target_duration:
@@ -552,7 +565,7 @@ def tile_episodes(
         else:
             log.info("snapped boundary=%s -> %s (cut point)", _fmt_mmss(ideal), _fmt_mmss(cut))
             bounds.append(cut)
-    bounds.sort()
+        prev = bounds[-1]
     return [(0.0, bounds[0]), *itertools.pairwise(bounds), (bounds[-1], total)]
 
 
@@ -839,6 +852,26 @@ def _beat_snap(
     return spans
 
 
+def _usable_episode(entry: Any) -> bool:
+    """A stored episode entry is reusable only with a valid id + numeric spans.
+
+    Hand-edited or partially-written episodes.json files (null/missing
+    start/end, stringified numbers, bad ids) make the whole file unusable so
+    the run falls back to re-requesting instead of crashing mid-rewrite.
+    """
+    if not isinstance(entry.get("id"), str):
+        return False
+    try:
+        config.validate_episode(entry["id"])
+    except ConfigError:
+        return False
+    for key in ("start", "end"):
+        value = entry.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+    return True
+
+
 def _load_or_request_episodes(
     cfg: Any,
     dirs: dict[str, Path],
@@ -853,20 +886,19 @@ def _load_or_request_episodes(
     episodes_path = dirs["analysis"] / "episodes.json"
     if fresh and episodes_path.is_file() and not force:
         log.info('reusing episodes="%s"', episodes_path.name)
-        existing = _load_json_object(episodes_path)["episodes"]
+        existing = _load_json_object(episodes_path).get("episodes")
         if (
             isinstance(existing, list)
             and existing
-            and all(isinstance(entry, dict) for entry in existing)
+            and all(isinstance(entry, dict) and _usable_episode(entry) for entry in existing)
         ):
+            # every stored entry carries a valid id + numeric span, so the
+            # rewrite loop below can never half-apply (KeyError mid-rewrite)
+            # and the strict zip of entries/snapped spans cannot desync
             # re-derive stored spans so cut-detection or snap-logic changes apply
             # even without --force (idempotent when spans already settled):
             # auto seasons re-tile the whole track; manual picks re-snap
-            spans = [
-                (float(entry["start"]), float(entry["end"]))
-                for entry in existing
-                if entry.get("start") is not None and entry.get("end") is not None
-            ]
+            spans = [(float(entry["start"]), float(entry["end"])) for entry in existing]
             cut_points = _cut_points(cfg, dirs, song, video_only)
             if len(spans) == cfg.episode_count and getattr(cfg, "auto_episodes", False):
                 snapped = tile_episodes(cut_points, cfg.episode_count, cfg.episode_duration, total)

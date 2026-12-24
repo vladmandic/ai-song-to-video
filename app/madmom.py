@@ -85,7 +85,12 @@ def validate_madmom_result(data: Any) -> dict[str, Any]:
     if not isinstance(data["beats"], list) or not _as_float_list(data["beats"]):
         msg = "madmom beats must be a non-empty numeric array"
         raise ValueError(msg)
-    if not isinstance(data["downbeats"], list):
+    # every element must be numeric: a hand-edited or foreign artifact with
+    # stringified values passed this check but crashed float() downstream
+    if not isinstance(data["downbeats"], list) or not all(
+        isinstance(value, (int, float)) and not isinstance(value, bool)
+        for value in data["downbeats"]
+    ):
         msg = "madmom downbeats must be a numeric array"
         raise ValueError(msg)
     bar_length = data["bar_length_sec"]

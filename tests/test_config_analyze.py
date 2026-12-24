@@ -498,3 +498,44 @@ def test_video_cuts_from_samples_finds_hard_cut() -> None:
     frames = np.vstack([gradient, np.full((30, 32), 40, dtype=np.uint8)])
     cuts = video_cuts_from_samples(frames, frame_rate=25.0)
     assert cuts and abs(cuts[0] - 50 / 25) < 0.2
+
+
+def test_season_field_range_validation() -> None:
+    """episode_count/duration ranges fail at load time, not deep in workflows."""
+    from pathlib import Path
+
+    from app.config import _validate_season_fields
+
+    _validate_season_fields(Path("x"), {"episode_count": 8, "episode_duration": 15.0})
+    for bad_count in (0, -5, 100, 8.5):
+        with pytest.raises(ConfigError, match="episode_count"):
+            _validate_season_fields(Path("x"), {"episode_count": bad_count})
+    for bad_duration in (0, -1.0, float("nan"), 601.0):
+        with pytest.raises(ConfigError, match="episode_duration"):
+            _validate_season_fields(Path("x"), {"episode_duration": bad_duration})
+
+
+def test_stems_fresh_tracks_song_sha(tmp_path) -> None:
+    """The stem cache invalidates when the song file changes (sha sidecar)."""
+    from app.asr import stems_fresh
+    from app.madmom import song_sha
+
+    song = tmp_path / "song.mp3"
+    song.write_bytes(b"old-song")
+    assert not stems_fresh(tmp_path, song)  # no sidecar yet
+    (tmp_path / "song.sha256").write_text(song_sha(song) + "\n", encoding="utf-8")
+    assert stems_fresh(tmp_path, song)
+    song.write_bytes(b"different-song")  # re-init under the same name
+    assert not stems_fresh(tmp_path, song)
+
+
+def test_usable_episode_rejects_malformed_entries() -> None:
+    """Reuse-path entries need a valid id + numeric spans or the run re-requests."""
+    from app.analyze import _usable_episode
+
+    assert _usable_episode({"id": "e01", "start": 0.0, "end": 15.0})
+    assert not _usable_episode({"id": "e99", "start": None, "end": 15.0})
+    assert not _usable_episode({"id": "e01", "start": 0.0, "end": "abc"})
+    assert not _usable_episode({"id": 1, "start": 0.0, "end": 15.0})
+    assert not _usable_episode({"id": "e100", "start": 0.0, "end": 15.0})
+    assert not _usable_episode({"start": 0.0, "end": 15.0})

@@ -460,6 +460,66 @@ class TestMaybeConcatFull:
         )
 
 
+class TestFinalize:
+    """finalize() state machine: delivery, raw-pruned recovery, AV1 shortcuts."""
+
+    def _dirs(self, tmp_path) -> dict:
+        dirs = {"audio": tmp_path, "video": tmp_path, video_module.RAW_DIR: tmp_path / "raw"}
+        dirs[video_module.RAW_DIR].mkdir()
+        return dirs
+
+    def test_no_segment_no_raw_marks_failed(self, tmp_path) -> None:
+        entry = EpisodeEntry(id="e01", file="s01-e01.mp4")
+        video_module.finalize(FullEpCfg(), self._dirs(tmp_path), entry, "e01", [], False)
+        assert entry.compress == "failed"
+
+    def test_no_segment_delivers_raw_pending(self, tmp_path) -> None:
+        dirs = self._dirs(tmp_path)
+        (dirs[video_module.RAW_DIR] / "s01-e01.mp4").write_bytes(b"raw")
+        entry = EpisodeEntry(id="e01", file="s01-e01.mp4")
+        video_module.finalize(FullEpCfg(), dirs, entry, "e01", [], False)
+        assert entry.compress == "pending"
+        # the artifact now exists in video/ even though the segment is missing
+        assert (tmp_path / "s01-e01.mp4").read_bytes() == b"raw"
+
+    def test_raw_pruned_recovers_from_delivered(self, tmp_path, monkeypatch) -> None:
+        # raw/ was cleaned after an earlier delivery: the compress must run
+        # from the delivered file instead of sticking at "raw file missing"
+        dirs = self._dirs(tmp_path)
+        delivered = tmp_path / "s01-e01.mp4"
+        delivered.write_bytes(b"h264")
+        (tmp_path / "s01-e01.mp3").write_bytes(b"seg")  # the segment exists now
+        episodes = [{"id": "e01", "file": "s01-e01.mp3"}]
+        entry = EpisodeEntry(id="e01", file="s01-e01.mp4")
+        calls: list[str] = []
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_video_codec", lambda p: "h264")
+        monkeypatch.setattr(
+            video_module.ffmpeg_tools,
+            "mux_audio",
+            lambda src, seg, out: (calls.append("mux"), out.write_bytes(b"muxed"), out)[2],
+        )
+        monkeypatch.setattr(
+            video_module.ffmpeg_tools,
+            "compress_av1",
+            lambda src, out: (calls.append("compress"), out.write_bytes(b"av1"), out)[2],
+        )
+        video_module.finalize(FullEpCfg(), dirs, entry, "e01", episodes, False)
+        assert entry.compress == "done"
+        assert delivered.read_bytes() == b"av1"
+        assert calls == ["mux", "compress"]
+
+    def test_delivered_already_av1_marks_done(self, tmp_path, monkeypatch) -> None:
+        dirs = self._dirs(tmp_path)
+        delivered = tmp_path / "s01-e01.mp4"
+        delivered.write_bytes(b"av1")
+        (tmp_path / "s01-e01.mp3").write_bytes(b"seg")
+        episodes = [{"id": "e01", "file": "s01-e01.mp3"}]
+        entry = EpisodeEntry(id="e01", file="s01-e01.mp4", compress="failed")
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_video_codec", lambda p: "av1")
+        video_module.finalize(FullEpCfg(), dirs, entry, "e01", episodes, False)
+        assert entry.compress == "done"
+
+
 class TestRefAudio:
     def test_build_audio_references_cached_upload(self, tmp_path, monkeypatch) -> None:
         segment = tmp_path / "e01-seg.mp3"
@@ -484,7 +544,9 @@ class TestRefAudio:
     def test_episode_vocals_clip_reuses_fresh_cut(self, tmp_path, monkeypatch) -> None:
         stem = tmp_path / "song-vocals.mp3"
         stem.write_bytes(b"stem")
-        clip = tmp_path / "song-vocals-e01.mp3"
+        # the cut window is part of the cache name (re-analyzed timings must
+        # not silently reuse the old slice)
+        clip = tmp_path / "song-vocals-e01-12.50-45.00.mp3"
         clip.write_bytes(b"stale")
         cuts: list[list[str]] = []
 

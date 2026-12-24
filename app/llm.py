@@ -12,6 +12,7 @@ import base64
 import itertools
 import json
 import mimetypes
+import os
 import re
 import time
 from collections.abc import Callable
@@ -26,7 +27,9 @@ from app.config import LlmConfig
 from app.logger import log
 
 MAX_RETRIES = 3
-_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
+# NOT re.MULTILINE: only a fence wrapping the whole output is stripped; an
+# anchored-per-line pattern would also eat fence-looking lines inside strings
+_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$")
 _LLM_SEQ = itertools.count(1)
 
 
@@ -123,7 +126,8 @@ def write_request_capture(
     try:
         directory.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
-        path = directory / f"llm-request-{stamp}-{next(_LLM_SEQ):03d}.json"
+        # pid keeps captures from concurrent processes (CLI + server) apart
+        path = directory / f"llm-request-{stamp}-{os.getpid()}-{next(_LLM_SEQ):03d}.json"
         payload: dict[str, Any] = {
             "model": llm.model,
             "base_url": llm.base_url,
@@ -150,7 +154,7 @@ def write_response_capture(directory: Path, llm: LlmConfig, text: str | None) ->
     try:
         directory.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
-        path = directory / f"llm-response-{stamp}-{next(_LLM_SEQ):03d}.json"
+        path = directory / f"llm-response-{stamp}-{os.getpid()}-{next(_LLM_SEQ):03d}.json"
         payload: dict[str, Any] = {"model": llm.model, "raw_text": text}
         path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         log.debug('llm capture: response="%s"', path.name)

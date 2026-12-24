@@ -859,6 +859,18 @@ def prompts(
             out = prompt_dir / f"{cfg.season}-{episode_id}.txt"
             if out.is_file() and not force and not dry_run:
                 log.info('skip existing file="%s" (--force to redo)', out.name)
+                # the skip must still feed this episode into the arc:
+                # otherwise the NEXT episode's prior-episode context silently
+                # misses every skipped episode (the arc jumps)
+                cached = _load_optional_json(prompt_dir / f"{cfg.season}-{episode_id}-summary.json")
+                if cached:
+                    prior.append(
+                        {
+                            "id": episode_id,
+                            "summary": cached.get("summary", ""),
+                            "beats": cached.get("beats", []),
+                        }
+                    )
                 continue
             position = format_arc(episode_id, episodes)
             prior_lines = format_prior_arc(prior) or None

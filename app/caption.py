@@ -110,6 +110,9 @@ def _load_episodes(episodes_file: Path) -> list[str]:
     if not isinstance(episodes, list) or not episodes:
         msg = f"{episodes_file}: no episodes listed"
         raise ConfigError(msg)
+    if not all(isinstance(entry, dict) for entry in episodes):
+        msg = f"{episodes_file}: episode entries must be JSON objects"
+        raise ConfigError(msg)
     return [config.validate_episode(str(entry.get("id", ""))) for entry in episodes]
 
 

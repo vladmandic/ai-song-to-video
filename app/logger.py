@@ -1,3 +1,4 @@
+import json
 import logging
 import socket
 import time
@@ -29,11 +30,8 @@ console = Console(
 initialized = False
 
 # file log format is built in init() via ConsoleFormatter (identical to the
-# console line). The ring buffer keeps its own machine-readable JSON format.
-BUFFER_FORMAT = (
-    '{ "asctime":"%(asctime)s", "created":%(created)f, "pid":%(process)d, '
-    '"level":"%(levelname)s", "module":"%(module)s", "msg":"%(message)s" }'
-)
+# console line). The ring buffer keeps its own machine-readable JSON format
+# (built by BufferFormatter in init() so every entry is valid JSON).
 
 
 def install_traceback(suppress: list | None = None):
@@ -82,18 +80,35 @@ def init(log_file: str = "socials.log"):
 
     console_fmt = ConsoleFormatter("%(asctime)s %(levelname)s %(module)s %(message)s")
 
+    class BufferFormatter(logging.Formatter):
+        """One json.dumps'd object per record.
+
+        The old %-interpolated BUFFER_FORMAT produced invalid JSON for any
+        message containing quotes, backslashes or newlines (multi-line
+        tracebacks in particular), so every consumer json.loads'd the entry.
+        """
+
+        def format(self, record: logging.LogRecord) -> str:
+            return json.dumps(
+                {
+                    "asctime": self.formatTime(record),
+                    "created": record.created,
+                    "pid": record.process,
+                    "level": record.levelname,
+                    "module": record.module,
+                    "msg": record.getMessage(),
+                },
+                ensure_ascii=False,
+            )
+
     class RingBuffer(logging.StreamHandler):
         def __init__(self, capacity):
             super().__init__()
             self.capacity = capacity
-            self.buffer = []
-            self.formatter = logging.Formatter(BUFFER_FORMAT)
+            self.buffer: list[str] = []
+            self.formatter = BufferFormatter()
 
         def emit(self, record):
-            if record.msg is not None and not isinstance(record.msg, str):
-                record.msg = str(record.msg)
-            if isinstance(record.msg, str):
-                record.msg = record.msg.replace('"', "'")
             msg = self.format(record)
             self.buffer.append(msg)
             if len(self.buffer) > self.capacity:

@@ -121,6 +121,11 @@ def initialize(args: argparse.Namespace) -> Path:
         msg = "init needs exactly one of --audio or --video"
         raise ConfigError(msg)
     episode_spec = _parse_episodes(str(args.episodes))
+    # fail before any media is placed: a 0/negative duration divided by the
+    # song length below would otherwise traceback after the copy work
+    if not 0 < args.episode_duration <= 60:
+        msg = f"--episode-duration must be in (0, 60], got {args.episode_duration}"
+        raise ConfigError(msg)
     ffmpeg_tools.ensure_available()
 
     dirs = season_dirs(root, account, season)
@@ -131,10 +136,20 @@ def initialize(args: argparse.Namespace) -> Path:
             raise ConfigError(msg)
         # re-init with a new song: drop stale segments so they cannot mix with
         # the new analysis (config is rewritten below; prompts/captions/manifests
-        # reference the old song by sha and are stale by design)
-        for stale in sorted(dirs["audio"].glob("e??-??????-??????.mp[34]")):
-            stale.unlink()
-        log.info("re-initializing %s/%s; removed stale episode segments", account, season)
+        # reference the old song by sha and are stale by design). The glob is
+        # prefix-based on purpose: fixed-width timecode patterns silently stop
+        # matching when the timecode format changes.
+        removed = 0
+        for pattern in ("e[0-9][0-9]-*.mp3", "e[0-9][0-9]-*.mp4"):
+            for stale in sorted(dirs["audio"].glob(pattern)):
+                stale.unlink()
+                removed += 1
+        log.info(
+            "re-initializing %s/%s; removed %d stale episode segment(s)",
+            account,
+            season,
+            removed,
+        )
     else:
         dirs["base"].mkdir(parents=True, exist_ok=True)
 
@@ -209,6 +224,10 @@ def initialize(args: argparse.Namespace) -> Path:
         song_path = dirs["audio"] / f"{song_stem}.mp3"
         song_duration = ffmpeg_tools.probe_duration(song_path)
         episodes = max(1, round(song_duration / args.episode_duration))
+        if episodes > 99:
+            # episode_id caps at e99; saving 180 here would crash analyze later
+            log.warning("auto episodes %d exceeds the 99 limit; capping to 99", episodes)
+            episodes = 99
         log.info(
             "episodes=auto -> %d (song duration=%.1fs target=%.1fs)",
             episodes,

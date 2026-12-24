@@ -84,7 +84,10 @@ def run_full(
     """
     started = time.monotonic()
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, check=False)
+        # errors="replace": ffmpeg stderr can carry non-UTF-8 bytes (embedded
+        # metadata / filenames); without it, decoding crashes with
+        # UnicodeDecodeError instead of surfacing a clean FfmpegError path
+        proc = subprocess.run(args, capture_output=True, text=True, errors="replace", check=False)
     finally:
         timing.mark("ffmpeg", time.monotonic() - started)
     _ = drop_stderr_filter, keep_stderr_filter  # kept for parse-side callers
