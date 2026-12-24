@@ -44,7 +44,7 @@ def prompt_body(prompt_file: Path) -> str:
 
 def build_prompt(cfg: Any, character: dict[str, Any], body: str, tags: str = "") -> str:
     parts = [
-        f"Season theme: {cfg.theme or '(none given)'}",
+        f"Prompt hints: {cfg.prompt_hints or '(none given)'}",
         f"Song: {cfg.song}. Character: {character.get('name', 'the main character')}.",
         f"Episode narrative:\n{body}",
         "Write the post for this episode.",

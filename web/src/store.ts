@@ -1,23 +1,88 @@
 import { signal } from "@preact/signals";
 
 export type View = "projects" | "season" | "settings";
+/** Season workspace segment tabs; ids match the tab bar in SeasonView. */
+export type SeasonTab = "workspace" | "audio" | "asr" | "image" | "prompts" | "videos" | "runs" | "artifacts";
 
 export interface NavState {
   view: View;
   account: string;
   season: string;
+  tab: SeasonTab;
 }
 
-export const nav = signal<NavState>({ view: "projects", account: "", season: "" });
+export const SEASON_TABS: readonly SeasonTab[] = [
+  "workspace",
+  "audio",
+  "asr",
+  "image",
+  "prompts",
+  "videos",
+  "runs",
+  "artifacts",
+];
+
+const DEFAULT_NAV: NavState = { view: "projects", account: "", season: "", tab: "workspace" };
+
+/** Parse a hash fragment (location.hash) into navigation state.
+ *  Hash routing keeps deep links / refresh / back-forward working while the
+ *  server serves web/dist as plain static files (no SPA fallback needed). */
+export function parseHash(hash: string): NavState {
+  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  if (parts[0] === "settings") return { ...DEFAULT_NAV, view: "settings" };
+  if (parts.length >= 2 && parts[0] && parts[1]) {
+    const tab = SEASON_TABS.includes(parts[2] as SeasonTab) ? (parts[2] as SeasonTab) : "workspace";
+    return { view: "season", account: parts[0], season: parts[1], tab };
+  }
+  return { ...DEFAULT_NAV };
+}
+
+/** Serialize navigation state into a hash fragment. */
+export function navHash(s: NavState): string {
+  if (s.view === "settings") return "#/settings";
+  if (s.view === "season" && s.account && s.season)
+    return `#/${encodeURIComponent(s.account)}/${encodeURIComponent(s.season)}/${s.tab}`;
+  return "#/";
+}
+
+/** Restore nav from the URL on load; a refresh re-opens the same view/tab. */
+const initial = typeof location !== "undefined" ? parseHash(location.hash) : null;
+
+export const nav = signal<NavState>(initial ?? { ...DEFAULT_NAV });
+
+/** Replace the URL hash without re-notifying subscribers with an identical
+ *  state (openProjects on the projects home is a no-op URL-wise). */
+function writeHash(next: NavState): void {
+  const hash = navHash(next);
+  if (location.hash !== hash) history.pushState(null, "", hash);
+}
 
 export function openProjects(): void {
-  nav.value = { view: "projects", account: "", season: "" };
+  const next: NavState = { ...DEFAULT_NAV };
+  nav.value = next;
+  writeHash(next);
 }
 
-export function openSeason(account: string, season: string): void {
-  nav.value = { view: "season", account, season };
+export function openSeason(account: string, season: string, tab: SeasonTab = "workspace"): void {
+  const next: NavState = { view: "season", account, season, tab };
+  nav.value = next;
+  writeHash(next);
+}
+
+/** Change only the active season segment; keeps account/season, updates the tab. */
+export function openSeasonTab(tab: SeasonTab): void {
+  const next: NavState = { ...nav.value, tab };
+  nav.value = next;
+  writeHash(next);
 }
 
 export function openSettings(): void {
-  nav.value = { view: "settings", account: "", season: "" };
+  const next: NavState = { ...DEFAULT_NAV, view: "settings" };
+  nav.value = next;
+  writeHash(next);
 }
+
+// back / forward buttons: re-parse the hash into the nav signal
+window.addEventListener("popstate", () => {
+  nav.value = parseHash(location.hash);
+});

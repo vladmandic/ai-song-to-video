@@ -481,6 +481,35 @@ class TestRefAudio:
         assert video_module.build_audio_references(None) == []
         video_module._AUDIO_MEDIA_ID_CACHE.clear()
 
+    def test_episode_vocals_clip_reuses_fresh_cut(self, tmp_path, monkeypatch) -> None:
+        stem = tmp_path / "song-vocals.mp3"
+        stem.write_bytes(b"stem")
+        clip = tmp_path / "song-vocals-e01.mp3"
+        clip.write_bytes(b"stale")
+        cuts: list[list[str]] = []
+
+        monkeypatch.setattr(video_module.ffmpeg_tools, "ensure_available", lambda: "ffmpeg")
+
+        def fake_run(args: list[str], summary: str | None = None, quiet: bool = False) -> str:
+            cuts.append(args)
+            Path(str(args[-1])).write_bytes(b"cut")  # emulate ffmpeg's output
+            return str(args[-1])
+
+        monkeypatch.setattr(video_module.ffmpeg_tools, "run", fake_run)
+        # stale clip (older than the stem) -> cut is re-run
+        import os
+
+        os.utime(clip, (0, stem.stat().st_mtime - 10))
+        out = video_module.episode_vocals_clip(stem, "e01", 12.5, 45.0, tmp_path)
+        assert out == clip
+        assert len(cuts) == 1
+        assert cuts[0][cuts[0].index("-ss") + 1] == "12.50"
+        assert cuts[0][cuts[0].index("-to") + 1] == "45.00"
+        # fresh clip (newer than the stem) -> reused without ffmpeg
+        out2 = video_module.episode_vocals_clip(stem, "e01", 12.5, 45.0, tmp_path)
+        assert out2 == clip
+        assert len(cuts) == 1
+
     def test_submit_includes_audio_references(self, tmp_path, monkeypatch) -> None:
         image = tmp_path / "char.png"
         image.write_bytes(b"\x89PNG-fake")

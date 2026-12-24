@@ -103,8 +103,19 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
             images=char_images,
             capture=dirs["image_analysis"],
         )
+        # a manually configured name wins over the LLM-invented one
+        if cfg.character_name:
+            character["name"] = cfg.character_name
         config.save_json(character_path, character)
         log.info("character: %s", character_path)
+
+    # config.name override can change after an analysis was already cached
+    if cfg.character_name and character_path.is_file():
+        character = config.load_json(character_path)
+        if isinstance(character, dict) and character.get("name") != cfg.character_name:
+            character["name"] = cfg.character_name
+            config.save_json(character_path, character)
+            log.info('character name from config: name="%s"', cfg.character_name)
 
     style_path = dirs["image_analysis"] / "style.json"
     if not style_images:

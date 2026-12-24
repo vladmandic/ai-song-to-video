@@ -161,6 +161,195 @@ class TestRenderAndVerify:
         assert "Lyric cues" in text
         assert "(000232.00) hey" in text
 
+    def test_render_body_groups_decided_uses(self):
+        from app.prompts import render_body
+
+        seqs = [
+            _seq(0.0, 5.0, "a"),
+            _seq(5.0, 10.0, "b"),
+            _seq(10.0, 15.0, "c"),
+        ]
+        hints = [(3.0, 5.0, "burn it down"), (9.0, 11.0, "hey hey"), (12.0, 13.0, "ok")]
+        body = render_body(seqs, hints, ["lip-sync", "on-screen text", "skip"])
+        assert "LIP-SYNC (decided" in body
+        assert "(000003.00) burn it down" in body
+        assert "ON-SCREEN TEXT (decided" in body
+        assert "(000009.00) hey hey" in body
+        # skipped cue and imagery header must not appear
+        assert "ok" not in body
+        assert "IMAGERY CUES" not in body
+
+
+class TestLyricPlanValidation:
+    def test_no_cues_skips_lyrics_field(self):
+        from app.prompts import validate_prompt_plan
+
+        seqs = [
+            {"start": 0.0, "end": 5.0, "prompt": "a"},
+            {"start": 5.0, "end": 10.0, "prompt": "b"},
+            {"start": 10.0, "end": 15.0, "prompt": "c"},
+        ]
+        sequences, uses = validate_prompt_plan({"sequences": seqs}, 0.0, 19.5, 0)
+        assert uses == [] and len(sequences) == 3
+
+    def test_requires_one_entry_per_cue(self):
+        from app.prompts import validate_prompt_plan
+
+        seqs = [
+            {"start": 0.0, "end": 5.0, "prompt": "a"},
+            {"start": 5.0, "end": 10.0, "prompt": "b"},
+            {"start": 10.0, "end": 15.0, "prompt": "c"},
+        ]
+        with pytest.raises(ValueError, match=r"exactly 2 entries"):
+            validate_prompt_plan({"sequences": seqs, "lyrics": [{"use": "skip"}]}, 0.0, 19.5, 2)
+        with pytest.raises(ValueError, match=r"exactly 2 entries"):
+            validate_prompt_plan({"sequences": seqs}, 0.0, 19.5, 2)
+
+    def test_unknown_use_rejected_case_insensitive_norm(self):
+        from app.prompts import validate_prompt_plan
+
+        seqs = [
+            {"start": 0.0, "end": 5.0, "prompt": "a"},
+            {"start": 5.0, "end": 10.0, "prompt": "b"},
+            {"start": 10.0, "end": 15.0, "prompt": "c"},
+        ]
+        with pytest.raises(ValueError, match=r"lyrics\[2\]\.use"):
+            validate_prompt_plan(
+                {
+                    "sequences": seqs,
+                    "lyrics": [{"use": "Lip-Sync"}, {"use": "captions"}],
+                },
+                0.0,
+                19.5,
+                2,
+            )
+        _, uses = validate_prompt_plan(
+            {
+                "sequences": seqs,
+                "lyrics": [{"use": "On-Screen Text"}, {"use": " SKIP "}],
+            },
+            0.0,
+            19.5,
+            2,
+        )
+        assert uses == ["on-screen text", "skip"]
+
+    def test_on_screen_text_cap_enforced(self):
+        from app.prompts import on_screen_text_cap, validate_prompt_plan
+
+        # default share ~1/3, rounded; extremes 0 (forbid) and 100 (allow all)
+        assert on_screen_text_cap(0) == 0
+        assert on_screen_text_cap(1) == 0
+        assert on_screen_text_cap(2) == 1
+        assert on_screen_text_cap(6) == 2
+        assert on_screen_text_cap(9) == 3
+        assert on_screen_text_cap(9, 0) == 0
+        assert on_screen_text_cap(9, 100) == 9
+
+        seqs = [
+            {"start": 0.0, "end": 5.0, "prompt": "a"},
+            {"start": 5.0, "end": 10.0, "prompt": "b"},
+            {"start": 10.0, "end": 15.0, "prompt": "c"},
+            {"start": 15.0, "end": 19.0, "prompt": "d"},
+        ]
+        plan = {
+            "sequences": seqs,
+            # 6 cues, cap 2 -> three text uses must be rejected
+            "lyrics": [
+                {"use": "on-screen text"},
+                {"use": "on-screen text"},
+                {"use": "on-screen text"},
+                {"use": "lip-sync"},
+                {"use": "imagery"},
+                {"use": "skip"},
+            ],
+        }
+        with pytest.raises(ValueError, match="at most 2 allowed"):
+            validate_prompt_plan(plan, 0.0, 19.5, 6)
+        # share=100 disables the quota entirely
+        _, uses = validate_prompt_plan(plan, 0.0, 19.5, 6, 100)
+        assert uses.count("on-screen text") == 3
+        plan["lyrics"][2] = {"use": "imagery"}
+        _, uses = validate_prompt_plan(plan, 0.0, 19.5, 6)
+        assert uses.count("on-screen text") == 2
+
+
+class TestDirectorDirectives:
+    """Fixed editorial policy reaches every episode-plan call."""
+
+    def _cfg(self):
+        @dataclass
+        class Cfg:
+            account: str = "testacc"
+            season: str = "s01"
+            provider: str = "pixverse"
+            provider_model: str = "v7"
+            prompt_hints: str = ""
+            song: str = "test-song"
+
+        return Cfg()
+
+    def test_directives_always_in_user_prompt(self):
+        from app.prompts import _build_user_prompt
+
+        prompt = _build_user_prompt(
+            self._cfg(),
+            {"genre": "pop"},
+            {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"},
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+        )
+        assert "Editorial rules" in prompt
+        assert "without the character" in prompt
+        assert "faces the camera" in prompt
+
+    def test_on_screen_budget_stated_when_cues_exist(self):
+        from app.prompts import _build_user_prompt
+
+        hints = [(i * 2.0, i * 2.0 + 1.0, f"line {i}") for i in range(1, 8)]
+        prompt = _build_user_prompt(
+            self._cfg(),
+            {"genre": "pop"},
+            {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"},
+            {"name": "dancer"},
+            None,
+            hints,
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+        )
+        assert "On-screen text is a spice" in prompt
+        assert "at most 2 cues of these cues may become on-screen text" in prompt
+
+    def test_text_share_zero_forbids_and_hundred_allows(self):
+        from app.prompts import _build_user_prompt, budget_line
+
+        assert "pantry is empty" in budget_line(6, 0)
+        assert "none of these cues may become on-screen text" in budget_line(6, 0)
+        full = budget_line(6, 100)
+        assert "spice" in full and "at most 6 cues" in full
+        assert "at most 1 cue of these cues" in budget_line(3, 33)
+
+        hints = [(i * 2.0, i * 2.0 + 1.0, f"line {i}") for i in range(1, 5)]
+        for share, needle in (
+            (0, "pantry is empty"),
+            (100, "at most 4 cues of these cues"),
+        ):
+            prompt = _build_user_prompt(
+                self._cfg(),
+                {"genre": "pop"},
+                {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"},
+                "dancer",
+                None,
+                hints,
+                {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+                {"summary": "x", "beats": ["b"]},
+                text_share=share,
+            )
+            assert needle in prompt
+
 
 class TestRefAudioPrompt:
     """ref_audio=True adds @sound steering to the user prompt (LLM-facing)."""
@@ -177,7 +366,7 @@ class TestRefAudioPrompt:
             season: str = "s01"
             provider: str = "pixverse"
             provider_model: str = "v7"
-            theme: str = ""
+            prompt_hints: str = ""
             song: str = "test-song"
 
         return _build_user_prompt(
@@ -201,3 +390,139 @@ class TestRefAudioPrompt:
         prompt = self._user_prompt(False)
         assert "@sound" not in prompt
         assert "@character" in prompt  # the character rule always stays
+
+
+class TestArcContinuity:
+    """Sequential episode generation tells each call where the story stands."""
+
+    def _episodes(self) -> list[dict[str, object]]:
+        return [{"id": e, "start": 0.0, "end": 19.5, "file": f"{e}.mp3"} for e in ("e01", "e02")]
+
+    def test_format_arc_positions(self):
+        from app.prompts import format_arc
+
+        assert format_arc({}, "e02", self._episodes()) == {"index": 2, "total": 2, "id": "e02"}
+        # unknown id degrades to the season middle, never crashes
+        pos = format_arc({}, "e99", self._episodes())
+        assert pos["total"] == 2 and pos["index"] == 1
+
+    def test_format_prior_arc_window_keeps_opening(self):
+        from app.prompts import format_prior_arc
+
+        prior = [
+            {"id": "e01", "summary": "opening", "beats": ["b1"]},
+            *[{"id": f"e{i:02d}", "summary": f"s{i}", "beats": []} for i in range(2, 10)],
+        ]
+        lines = format_prior_arc(prior, max_entries=4)
+        assert len(lines) == 5  # opening + the last 4
+        assert lines[0].startswith("e01 ")
+        assert lines[-1].startswith("e09 ")
+
+    def test_user_prompt_includes_prior_state_and_position(self):
+        from app.prompts import _build_user_prompt, format_arc
+
+        @dataclass
+        class Cfg:
+            account: str = "testacc"
+            season: str = "s01"
+            provider: str = "pixverse"
+            provider_model: str = "v7"
+            prompt_hints: str = ""
+            song: str = "test-song"
+
+        episodes = self._episodes()
+        position = format_arc({}, "e02", episodes)
+        prompt = _build_user_prompt(
+            Cfg(),
+            {"genre": "pop"},
+            episodes[1],
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+            position=position,
+            prior_lines=["e01 (end state): the world is intact"],
+        )
+        assert "This is episode 2 of 2" in prompt
+        assert "e01 (end state): the world is intact" in prompt
+        assert "Continue from that state" in prompt
+
+    def test_user_prompt_without_position_has_no_arc_block(self):
+        from app.prompts import _build_user_prompt
+
+        @dataclass
+        class Cfg:
+            account: str = "testacc"
+            season: str = "s01"
+            provider: str = "pixverse"
+            provider_model: str = "v7"
+            prompt_hints: str = ""
+            song: str = "test-song"
+
+        prompt = _build_user_prompt(
+            Cfg(),
+            {"genre": "pop"},
+            {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01.mp3"},
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+        )
+        assert "This is episode" not in prompt
+
+
+class TestSeasonInstructions:
+    """system/prompt instructions from the season config reach the LLM calls."""
+
+    def _cfg(self, **fields: str):  # type: ignore[no-untyped-def]
+        @dataclass
+        class Cfg:
+            account: str = "testacc"
+            season: str = "s01"
+            provider: str = "pixverse"
+            provider_model: str = "v7"
+            prompt_hints: str = ""
+            song: str = "test-song"
+            system_instructions: str = fields.get("system_instructions", "")
+            prompt_instructions: str = fields.get("prompt_instructions", "")
+
+        return Cfg()
+
+    def test_system_prompt_appends_instructions(self):
+        from app.prompts import _system_prompt
+
+        assert _system_prompt("base", self._cfg(system_instructions="be neon")) == "base\n\nbe neon"
+        # no attribute at all: unchanged
+        assert _system_prompt("base", object()) == "base"
+
+    def test_user_prompt_appends_prompt_instructions(self):
+        from app.prompts import _build_user_prompt
+
+        prompt = _build_user_prompt(
+            self._cfg(prompt_instructions="Always show rain."),
+            {"genre": "pop"},
+            {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"},
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+        )
+        assert "Always show rain." in prompt
+
+    def test_user_prompt_without_instructions(self):
+        from app.prompts import _build_user_prompt
+
+        prompt = _build_user_prompt(
+            self._cfg(),
+            {"genre": "pop"},
+            {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"},
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+        )
+        assert "Prompt hints: (none given)" in prompt

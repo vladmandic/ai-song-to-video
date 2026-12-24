@@ -43,6 +43,7 @@ module-root = "."
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "pylint>=4.2.1",
     "pyrefly>=1.5.3",
     "pytest>=9.2.0",
     "ruff>=0.17.8",
@@ -73,6 +74,29 @@ include = ["app"]
 [tool.pyrefly]
 project-includes = ["app"]
 project-excludes = ["**/__pycache__", ".venv"]
+
+[tool.pylint.main]
+py-version = "3.13"
+max-line-length = 100
+# Only app/ and tests/ are linted (run: `pylint app tests`); submodules and
+# generated/venv trees are excluded, mirroring ruff's extend-exclude.
+ignore-paths = [
+    "^client/",
+    "^lyrics/",
+    "^madmom/",
+    "^samples/",
+    "^project/",
+    "^tmp/",
+    "^web/",
+    "^\\.venv/",
+]
+
+[tool.pylint."messages control"]
+disable = [
+    "fixme",                 # TODO/FIXME comments are used deliberately
+    "duplicate-code",        # workflow modules are kept whole on purpose
+    "too-few-public-methods" # small dataclass-ish classes are idiomatic here
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

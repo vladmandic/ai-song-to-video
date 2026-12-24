@@ -176,8 +176,11 @@ class SeasonConfig:
     episode_count: int = 8
     episode_duration: float = 15.0
     auto_episodes: bool = False  # init --episodes auto: tile the whole track start to end
-    ref_audio: bool = False  # video: send each episode's song segment as a v7 audio reference
-    theme: str = ""
+    ref_audio: bool = False  # legacy: run options decide now; kept for old config.json files
+    prompt_hints: str = ""  # season/story hints for the prompts and captions workflows
+    character_name: str = ""  # manual character name; empty = LLM invents one
+    system_instructions: str = ""  # prompts workflow: appended to every system prompt
+    prompt_instructions: str = ""  # prompts workflow: appended to every user prompt
     song: str = ""
     song_file: str = ""
     video_file: str = ""  # source video in audio/ when the season started from --video
@@ -215,6 +218,8 @@ def load_season_config(root: Path, account: str, season: str) -> SeasonConfig:
         for k, v in data.items()
         if k in SeasonConfig.__dataclass_fields__ and k not in reserved
     }
+    if "prompt_hints" not in extra and isinstance(data.get("theme"), str):
+        extra["prompt_hints"] = data["theme"]  # pre-rename config.json compat
     _validate_season_fields(path, extra)
     return SeasonConfig(
         account=account,
@@ -237,7 +242,17 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
             found = type(value).__name__
             msg = f"{path}: '{field_name}' must be {expected}, got {found}"
             raise ConfigError(msg)
-    for name in ("provider", "provider_model", "resolution", "aspect_ratio", "theme"):
+    for name in (
+        "provider",
+        "provider_model",
+        "resolution",
+        "aspect_ratio",
+        "theme",
+        "prompt_hints",
+        "character_name",
+        "system_instructions",
+        "prompt_instructions",
+    ):
         if name in extra and not isinstance(extra[name], str):
             msg = f"{path}: '{name}' must be a string, got {type(extra[name]).__name__}"
             raise ConfigError(msg)

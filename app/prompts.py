@@ -5,7 +5,7 @@ reviewable prompt file (prompt/<season>-<episode>.txt) describing 3-5 internal
 sequences. Deterministic header with a sha256 self-check line; prompts
 reference the character via the literal `@character` token (PLAN-4 r2v
 ref_name), and - when ref audio is enabled - the song segment via the
-literal `@sound` token (v7 audio_references ref_name). Idempotent: existing
+literal `@sound` token. Idempotent: existing
 files skipped unless --force; --dry-run prints without writing. Run:
 `python -m app.prompts` or `socials prompts`.
 """
@@ -30,39 +30,84 @@ from app.madmom import load_artifact as _madmom_load
 PROMPT_SYSTEM = (
     "You are a short-form music video director. Reply with strict JSON only."
     ' Schema: {"sequences": [{"start": <seconds>, "end": <seconds>,'
-    ' "prompt": "<text>"}, ...]} with 3-5 sequences covering the episode'
-    " span without gaps or overlap. Each episode is rendered as its own"
-    " silent video clip: ALL timecodes are relative to the clip start,"
-    " 00:00.00 is the first frame, and timecodes run from 0 up to the"
+    ' "prompt": "<text>"}, ...], "lyrics": [{"use": "lip-sync" |'
+    ' "imagery" | "on-screen text" | "skip"}, ...]} with 3-5 sequences'
+    " covering the episode span without gaps or overlap. The 'lyrics' array"
+    " answers the numbered lyric cues in the user prompt: one entry per cue,"
+    " in the order given, assigning a single use you decided yourself - the"
+    " video model then executes exactly those assignments and nothing else."
+    " Bake imagery decisions into the sequence prompts; lip-sync and"
+    " on-screen-text cues are executed from the assignments. Omit 'lyrics'"
+    " entirely when the user prompt lists no cues. Each episode is rendered"
+    " as its own silent video clip: ALL timecodes are relative to the clip"
+    " start, 00:00.00 is the first frame, and timecodes run from 0 up to the"
     " episode duration - never song-absolute times. Sequence prompts"
     " describe camera, action, lighting, and sync with the music energy."
     " When the character appears, refer to them with the literal token"
-    " @character and nothing else. The user prompt may include lyric cues;"
-    " when present, use them three ways: (1) as clues for imagery and story"
-    " beats, (2) for lip-sync - the character mouths those exact words at"
-    " those timecodes, (3) as diegetic text placed somewhere in the frame"
-    " (graffiti, a sign, writing on a surface, subtitles - be creative, not"
-    " always a literal caption)."
+    " @character and nothing else."
+)
+# fixed editorial rules injected into every episode-plan call: variety first,
+# the character most (not all) of the time, lip-sync only when the character
+# faces the camera, on-screen text sparingly (plus a deterministic quota
+# enforced in validate_prompt_plan)
+DIRECTOR_DIRECTIVES = (
+    "Editorial rules (fixed - vary the treatment so the episode feels "
+    "natural, never forced):\n"
+    " 1. Most sequences feature @character, but not all: keep at least one "
+    "sequence without the character - scenery, objects, light, the world "
+    "itself - so the clip breathes.\n"
+    " 2. Use lip-sync ONLY for cues where the character faces the camera and "
+    "sings into it; lip-syncing a back-of-head or side shot forces the "
+    "video model to refocus too hard. When unsure between lip-sync and "
+    "another use, choose imagery.\n"
+    " 3. On-screen text is a spice, not a sauce: spend it only when the "
+    "moment earns it.\n"
+    " 4. Do not repeat the same staging device twice inside one episode "
+    "(two text reveals, two lip-sync breaks, two mirror gags...); prefer a "
+    "different device for the second occurrence."
 )
 SEASON_SUMMARY_SYSTEM = (
     "You are a music video series producer. Condense the song analysis into a"
     " season series bible. Reply with strict JSON only."
     ' Schema: {"synopsis": "<the narrative arc of the season in 2-3 sentences>",'
     ' "visual_direction": "<consistent look/mood/palette for the whole season>",'
-    ' "motifs": ["<recurring visual motifs>", ...]}.'
+    ' "motifs": ["<recurring visual motifs>", ...],'
+    ' "arc": [{"episode": 1, "state": "<where the story stands AFTER this'
+    ' episode: one concrete change from the previous state>"}, ...] with exactly'
+    " one entry per episode (episode numbers 1..N); the final entry resolves"
+    " the season.}"
 )
 EPISODE_SUMMARY_SYSTEM = (
-    "You are a music video storyboard editor. Summarize one episode within the"
-    " season arc. Reply with strict JSON only."
-    ' Schema: {"summary": "<what this episode shows, 2-3 sentences>",'
+    "You are a music video storyboard editor. Summarize ONE episode of the"
+    " season. The episode is short (tens of seconds) and picks up from the"
+    " previous episode: state what this episode ADVANCES from that state and"
+    " how the story differs at its end - never restate the whole season or"
+    " re-establish the world. Reply with strict JSON only."
+    ' Schema: {"summary": "<what this episode advances from the previous state,'
+    ' 2-3 sentences, ending where the next episode picks up>",'
     ' "beats": ["<key visual beat>", ...]} aligned to the song section.'
 )
+LYRIC_USES = ("lip-sync", "imagery", "on-screen text", "skip")
+# default share of lyric cues that may become on-screen text (roughly a
+# third); adjustable per run via --text-share / RunRequest.text_share
+DEFAULT_TEXT_SHARE_PCT = 33
 MIN_SEQUENCES = 3
 MAX_SEQUENCES = 5
 BODY_SEP = "-----8<-----\n"
 SHA_PREFIX = "sha256:"
 TIMECODE_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})(?:\.(\d{2}))?$")
 HEADER_KEYS = ("account", "season", "episode", "source", "span", "duration", "provider")
+
+
+def _system_prompt(base: str, cfg: Any) -> str:
+    """Append the season's system instructions to a prompts-workflow system prompt."""
+    extra = str(getattr(cfg, "system_instructions", "") or "").strip()
+    return f"{base}\n\n{extra}" if extra else base
+
+
+def prompt_text_field(cfg: Any, name: str) -> str:
+    """Trimmed text field of the season config; empty string when absent."""
+    return str(getattr(cfg, name, "") or "").strip()
 
 
 def parse_timecode_seconds(tc: str) -> float:
@@ -119,6 +164,71 @@ def validate_sequences(data: Any, start: float, end: float) -> list[dict[str, An
     return parsed
 
 
+def validate_prompt_plan(
+    data: Any, start: float, end: float, n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Validate an episode-plan answer: sequences + per-cue lyric assignments.
+
+    Returns (sequences, uses); `uses` is one of LYRIC_USES per numbered cue
+    and empty when no cues were provided. chat_json retries on failure.
+    """
+    sequences = validate_sequences(data, start, end)
+    if n_cues == 0:
+        return sequences, []
+    items = data.get("lyrics") if isinstance(data, dict) else None
+    if not isinstance(items, list) or len(items) != n_cues:
+        msg = f"'lyrics' must list exactly {n_cues} entries, one per numbered cue"
+        raise ValueError(msg)
+    uses: list[str] = []
+    for index, item in enumerate(items, 1):
+        use = item.get("use") if isinstance(item, dict) else None
+        if not isinstance(use, str) or use.strip().lower() not in LYRIC_USES:
+            msg = f"lyrics[{index}].use must be one of {', '.join(LYRIC_USES)} (got {use!r})"
+            raise ValueError(msg)
+        uses.append(use.strip().lower())
+    on_screen_cap = on_screen_text_cap(n_cues, text_share)
+    on_screen = sum(1 for use in uses if use == "on-screen text")
+    if on_screen > on_screen_cap:
+        msg = (
+            f"{on_screen} on-screen text cues chosen but at most "
+            f"{on_screen_cap} allowed; re-decide with more variety"
+        )
+        raise ValueError(msg)
+    return sequences, uses
+
+
+def on_screen_text_cap(n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT) -> int:
+    """Budget of on-screen-text cues: *text_share* percent of them, rounded.
+
+    0 forbids on-screen text entirely; 100 lets every cue become text. The
+    default (33%) keeps the device a spice, not a sauce, so it never
+    dominates a clip.
+    """
+    if n_cues <= 0 or text_share <= 0:
+        return 0
+    return round(n_cues * text_share / 100)
+
+
+def budget_line(n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT) -> str:
+    """On-screen-text budget statement for the director prompt.
+
+    Keeps the "on-screen text is a spice" framing in the same voice as the
+    fixed editorial rules, with the configured budget appended.
+    """
+    cap = on_screen_text_cap(n_cues, text_share)
+    if cap <= 0:
+        return (
+            " On-screen text is a spice, and this run's pantry is empty:"
+            " none of these cues may become on-screen text."
+        )
+    plural = " cue" if cap == 1 else " cues"
+    return (
+        " On-screen text is a spice: at most"
+        f" {cap}{plural} of these cues may become on-screen text - the rest"
+        " stay audio or imagery."
+    )
+
+
 def extract_lyric_hints(
     aligned: dict[str, Any], start: float, end: float, offset: float = 0.0
 ) -> list[tuple[float, float, str]]:
@@ -144,13 +254,53 @@ def extract_lyric_hints(
     return hints
 
 
-def render_body(sequences: list[dict[str, Any]], hints: list[tuple[float, float, str]]) -> str:
-    """Deterministic prompt body: sequence blocks + optional lyric-hint section."""
+def render_body(
+    sequences: list[dict[str, Any]],
+    hints: list[tuple[float, float, str]],
+    lyric_uses: list[str] | None = None,
+) -> str:
+    """Deterministic prompt body: sequence blocks + executed lyric decisions.
+
+    With *lyric_uses* (one use per hint, from the director LLM) each cue is
+    rendered as an explicit directive the video model executes verbatim;
+    without it the cues fall back to the generic open-ended hint block.
+    """
     lines: list[str] = []
     for item in sequences:
         tc = f"{timecode(item['start'])}-{timecode(item['end'])}"
         lines.append(f"[{tc}] {item['prompt']}")
-    if hints:
+    if hints and lyric_uses and len(lyric_uses) == len(hints):
+        groups: dict[str, list[str]] = {use: [] for use in LYRIC_USES if use != "skip"}
+        for (chunk_start, _, text), use in zip(hints, lyric_uses, strict=True):
+            if use != "skip":
+                groups[use].append(f"  ({timecode(chunk_start)}) {text}")
+
+        def emit(header: str, key: str) -> None:
+            if groups[key]:
+                lines.append("")
+                lines.append(header)
+                lines.extend(groups[key])
+
+        emit(
+            "LIP-SYNC (decided - execute exactly): @character mouths these"
+            " exact words at these clip-relative times (00:00.00 = first"
+            " frame); follow @vocals when attached:",
+            "lip-sync",
+        )
+        emit(
+            "ON-SCREEN TEXT (decided - execute exactly): render these"
+            " phrases as diegetic text in the frame near these times -"
+            " a sign, graffiti, text on an object, never a plain"
+            " subtitle bar:",
+            "on-screen text",
+        )
+        emit(
+            "IMAGERY CUES (decided): already folded into the sequence"
+            " prompts above; near these times let the scene design echo"
+            " the words metaphorically (no visible text, no lip-sync):",
+            "imagery",
+        )
+    elif hints:
         lines.append("")
         lines.append(
             "Lyric cues (clip-relative timecodes, 00:00.00 = first frame) -"
@@ -174,9 +324,10 @@ def render_prompt(
     sequences: list[dict[str, Any]],
     hints: list[tuple[float, float, str]],
     ref_audio: bool = False,
+    lyric_uses: list[str] | None = None,
 ) -> str:
     """Full prompt file: header, separator, body, sha256 self-check line."""
-    body = render_body(sequences, hints)
+    body = render_body(sequences, hints, lyric_uses)
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
     header = [
         "account: " + account,
@@ -232,6 +383,34 @@ def validate_episode_summary(data: Any) -> dict[str, Any]:
     return data
 
 
+def format_arc(
+    season_summary: dict[str, Any], episode_id: str, episodes: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Position *episode_id* within the season's episode list.
+
+    Returns {"index": 1-based position, "total": episode count, "id": id};
+    the index defaults to the middle of the season when the id is unknown.
+    """
+    ids = [str(e.get("id", "")) for e in episodes]
+    total = len(ids) or 1
+    index = ids.index(episode_id) + 1 if episode_id in ids else max(1, total // 2)
+    return {"index": index, "total": total, "id": episode_id}
+
+
+def format_prior_arc(prior: list[dict[str, Any]], max_entries: int = 4) -> list[str]:
+    """Condense prior episode results into arc-history lines for the prompts.
+
+    Keeps the LAST *max_entries* episodes (the story just before the current
+    one is what matters) plus the opening episode for context.
+    """
+    lines: list[str] = []
+    window = prior if len(prior) <= max_entries else [*prior[:1], *prior[-max_entries:]]
+    for item in window:
+        beats = "; ".join(str(b) for b in item.get("beats", [])[:3])
+        lines.append(f"{item['id']} (end state): {item['summary']} Beats: {beats}")
+    return lines
+
+
 def _season_summary(
     cfg: Any,
     llm: Any,
@@ -249,7 +428,7 @@ def _season_summary(
             log.info('reuse file="%s" (--force to redo)', out.name)
             return cached
     parts = [
-        f"Season theme: {cfg.theme or '(none given)'}",
+        f"Prompt hints: {cfg.prompt_hints or '(none given)'}",
         f"Song analysis: {json.dumps(insights)}",
         f"Character bible: {json.dumps(character)}",
     ]
@@ -259,8 +438,14 @@ def _season_summary(
         "Write the season synopsis, the consistent visual direction, and the"
         " recurring motifs. JSON only."
     )
+    extra = prompt_text_field(cfg, "prompt_instructions")
+    if extra:
+        parts.append(extra)
     data = llm_tools.chat_json(
-        llm, SEASON_SUMMARY_SYSTEM, "\n".join(parts), validate=validate_season_summary
+        llm,
+        _system_prompt(SEASON_SUMMARY_SYSTEM, cfg),
+        "\n".join(parts),
+        validate=validate_season_summary,
     )
     config.save_json(out, data)
     log.info(
@@ -280,6 +465,8 @@ def _episode_summary(
     hints: list[tuple[float, float, str]],
     prompt_dir: Path,
     force: bool,
+    position: dict[str, Any] | None = None,
+    prior_lines: list[str] | None = None,
 ) -> dict[str, Any]:
     """Per-episode summary within the season arc: cached JSON, LLM when needed."""
     out = prompt_dir / f"{cfg.season}-{episode['id']}-summary.json"
@@ -294,6 +481,12 @@ def _episode_summary(
         f"Episode {episode['id']} covers [{episode['start']}, {episode['end']}] seconds.",
         f"Character bible: {json.dumps(character)}",
     ]
+    if position is not None:
+        parts.append(
+            f"This is episode {position['index']} of {position['total']}."
+            " The previous episodes left the story in this state:"
+        )
+        parts.extend(f" - {line}" for line in (prior_lines or []))
     if hints:
         cue_lines = [f"  ({item[0]:.1f}s) {item[2]}" for item in hints]
         parts.append("Aligned lyrics in this span:\n" + "\n".join(cue_lines))
@@ -301,8 +494,17 @@ def _episode_summary(
         "Summarize what this episode shows within the season arc, with the"
         " key visual beats in song order. JSON only."
     )
+    extra = prompt_text_field(cfg, "prompt_instructions")
+    if extra:
+        parts.append(extra)
     data = llm_tools.chat_json(
-        llm, EPISODE_SUMMARY_SYSTEM, "\n".join(parts), validate=validate_episode_summary
+        llm,
+        _system_prompt(EPISODE_SUMMARY_SYSTEM, cfg),
+        "\n".join(parts),
+        validate=validate_episode_summary,
+        # keep the request in the audit trail so the UI can show what
+        # generated the per-episode guidelines
+        capture=prompt_dir,
     )
     config.save_json(out, data)
     log.info(
@@ -413,9 +615,14 @@ def _build_user_prompt(
     season_summary: dict[str, Any],
     episode_summary: dict[str, Any],
     ref_audio: bool = False,
+    ref_vocals: bool = False,
+    position: dict[str, Any] | None = None,
+    prior_lines: list[str] | None = None,
+    text_share: int = DEFAULT_TEXT_SHARE_PCT,
 ) -> str:
     parts = [
-        f"Season theme: {cfg.theme or '(none given)'}",
+        f"Prompt hints: {cfg.prompt_hints or '(none given)'}",
+        DIRECTOR_DIRECTIVES,
         f"Song: {cfg.song}. Insights: {json.dumps(insights)}",
         f"Season bible: {json.dumps(season_summary)}",
         (
@@ -427,29 +634,61 @@ def _build_user_prompt(
         f"Series bible: {json.dumps(character)}",
         "Reference the character in sequence prompts ONLY via the literal token @character.",
     ]
+    if position is not None:
+        parts.append(
+            f"This is episode {position['index']} of {position['total']}. The story"
+            " just before this clip left off here:"
+        )
+        parts.extend(f" - {line}" for line in (prior_lines or []))
+        parts.append(
+            "Continue from that state: advance the story and change something"
+            " concrete (stake, location, relationship to the camera, palette)"
+            " versus the previous episodes. Do NOT restate the whole arc or"
+            " re-establish the world - the season bible and prior-episode"
+            " lines already did; start the clip in the new state."
+        )
     if ref_audio:
         parts.append(
             "This clip is generated with the song segment attached as a"
             " reference audio named @sound (the original song audio for"
-            " this exact span). When it helps - choreography, lip-sync,"
+            " this exact span). When it helps - choreography,"
             " beat/drop sync, scene energy - reference the sound in the"
             " sequence prompts ONLY via the literal token @sound; never"
             " narrate it as a separate uploaded track or a source of"
             " dialogue text."
         )
+    if ref_vocals:
+        parts.append(
+            "The clean vocals-only audio for this exact span is attached"
+            " as a reference audio named @vocals. Use it for lip-sync: when"
+            " the character sings, their mouth follows the vocal line in"
+            " this reference, not the full mix. Reference it ONLY via the"
+            " literal token @vocals; never narrate it as a separate track."
+        )
     if style:
         parts.append(f"Visual style to keep consistent: {json.dumps(style)}")
     if hints:
-        cue_lines = [f"  ({timecode(item[0])}) {item[2]}" for item in hints]
+        cue_lines = [
+            f"  {index}. ({timecode(item[0])}) {item[2]}" for index, item in enumerate(hints, 1)
+        ]
         parts.append(
-            "Lyrics overlapping this episode, with clip-relative timecodes"
-            " (0 = clip start).\n"
-            "Use every cue in three ways:\n"
-            " 1. as clues for imagery and story beats that fit the words;\n"
-            " 2. lip-sync: @character mouths those exact words at those times;\n"
-            " 3. placement: put the phrase somewhere in the scene as on-screen"
-            " diegetic text (graffiti on a wall, a sign, text on an object) -"
-            " creative, not only literal captions.\n" + "\n".join(cue_lines)
+            "Lyrics overlapping this episode, numbered, with clip-relative"
+            " timecodes (0 = clip start).\n"
+            "YOU decide what happens to each line - in the 'lyrics' field of"
+            " your JSON give one entry per cue, in this exact order, choosing"
+            " exactly one use:\n"
+            ' - "lip-sync": @character mouths those exact words at that time'
+            " (for sung lines; they get executed against @vocals);\n"
+            ' - "on-screen text": the phrase appears as diegetic text in the'
+            " frame near that time (sign, graffiti, text on an object);\n"
+            ' - "imagery": the phrase guides scene design and story beats'
+            " only - fold it into the sequence prompts;\n"
+            ' - "skip": the cue is ignored entirely.\n'
+            "Mix the uses - lip-syncing every line is wrong; instrumentals or"
+            " repeated hooks can be imagery or skipped."
+            + budget_line(len(hints), text_share)
+            + " Cues:\n"
+            + "\n".join(cue_lines)
         )
     duration = float(episode["end"]) - float(episode["start"])
     parts.append(
@@ -459,6 +698,9 @@ def _build_user_prompt(
         " lighting, music-energy sync. Unique engaging visual narrative;"
         " character need not appear in every sequence. JSON only."
     )
+    extra = prompt_text_field(cfg, "prompt_instructions")
+    if extra:
+        parts.append(extra)
     return "\n".join(parts)
 
 
@@ -474,6 +716,10 @@ def _prompt_for_episode(
     episode_summary: dict[str, Any],
     capture: Path | None = None,
     ref_audio: bool = False,
+    ref_vocals: bool = False,
+    position: dict[str, Any] | None = None,
+    prior_lines: list[str] | None = None,
+    text_share: int = DEFAULT_TEXT_SHARE_PCT,
 ) -> str:
     start, end = float(episode["start"]), float(episode["end"])
     # song span for overlap filtering; emitted timestamps are clip-relative
@@ -488,13 +734,18 @@ def _prompt_for_episode(
         season_summary,
         episode_summary,
         ref_audio=ref_audio,
+        ref_vocals=ref_vocals,
+        position=position,
+        prior_lines=prior_lines,
+        text_share=text_share,
     )
-    sequences = llm_tools.chat_json(
+    sequences, lyric_uses = llm_tools.chat_json(
         llm,
-        PROMPT_SYSTEM,
+        _system_prompt(PROMPT_SYSTEM, cfg),
         prompt,
-        # each clip has its own timeline: validate [0, duration]
-        validate=lambda data: validate_sequences(data, 0.0, end - start),
+        # each clip has its own timeline: validate [0, duration]; the
+        # director assigns every lyric cue a use we then render verbatim
+        validate=lambda data: validate_prompt_plan(data, 0.0, end - start, len(hints), text_share),
         capture=capture,
     )
     return render_prompt(
@@ -508,6 +759,7 @@ def _prompt_for_episode(
         sequences,
         hints,
         ref_audio=ref_audio,
+        lyric_uses=lyric_uses,
     )
 
 
@@ -518,7 +770,13 @@ def prompts(
     force: bool,
     dry_run: bool,
     ref_audio: bool | None = None,
+    use_lyrics: bool = True,
+    ref_vocals: bool = True,
+    text_share: int = DEFAULT_TEXT_SHARE_PCT,
 ) -> int:
+    if not 0 <= text_share <= 100:
+        msg = f"text share must be 0-100 (got {text_share})"
+        raise ConfigError(msg)
     cfg = load_season_config(root, account, config.validate_season(season))
     # CLI flag wins over the season config; with neither, ref audio stays off
     ref_audio_on: bool = cfg.ref_audio if ref_audio is None else ref_audio
@@ -558,16 +816,36 @@ def prompts(
         raise ConfigError(msg)
     style = _load_optional_json(dirs["image_analysis"] / "style.json")
     song_stem = Path(cfg.song_file).stem if cfg.song_file else "song"
-    # prefer word-aligned lyrics; fall back to plain qwen3-asr output
+
+    # the lip-sync reference (@vocals) only makes sense when the asr step
+    # produced a vocals stem for this season
+    def _vocals_candidate(suf: str) -> Path:
+        return dirs["asr"] / f"{song_stem}-vocals{suf}"
+
+    vocals_path: Path | None = next(
+        (p for p in map(_vocals_candidate, (".mp3", ".wav")) if p.is_file()),
+        None,
+    )
+    ref_vocals_on = ref_vocals and vocals_path is not None
+    if ref_vocals and vocals_path is None:
+        log.info("ref-vocals requested but no vocals stem exists (run asr first)")
+    # prefer word-aligned lyrics; fall back to plain qwen3-asr output; with
+    # use_lyrics disabled the extracted file is simply ignored
     lyrics_path = dirs["asr"] / f"{song_stem}-lyrics-aligned.json"
     aligned = _load_optional_json(lyrics_path)
+    found_aligned = aligned is not None
     if aligned is None:
         raw = _load_optional_json(dirs["asr"] / f"{song_stem}-lyrics.json")
         if raw is not None:
             aligned = {"timestamps": _merge_word_timestamps(raw.get("timestamps") or [])}
+    if aligned is not None and use_lyrics:
+        if found_aligned:
+            log.info('lyrics: file="%s"', lyrics_path.name)
+        else:
             log.info('lyrics: file="%s-lyrics.json" (unaligned; word timing merged)', song_stem)
-    else:
-        log.info('lyrics: file="%s"', lyrics_path.name)
+    elif aligned is not None:
+        log.info("lyrics present but use-lyrics is off; ignoring for this run")
+        aligned = None
 
     project = config.load_project_config(root)
     prompt_dir = dirs["prompt"]
@@ -575,6 +853,10 @@ def prompts(
         cfg, project.llm, insights, character, style, prompt_dir, force
     )
     failures = 0
+    # sequential episode loop: the story must evolve, so each episode is
+    # told where the previous ones left off (condensed) and what number it
+    # is in the season; prior summaries stay in-memory only
+    prior: list[dict[str, Any]] = []
     for episode in episodes:
         try:
             episode_id = config.validate_episode(str(episode.get("id", "")))
@@ -582,6 +864,8 @@ def prompts(
             if out.is_file() and not force and not dry_run:
                 log.info('skip existing file="%s" (--force to redo)', out.name)
                 continue
+            position = format_arc(season_summary, episode_id, episodes)
+            prior_lines = format_prior_arc(prior) or None
             start, end = float(episode["start"]), float(episode["end"])
             hints = extract_lyric_hints(aligned, start, end) if aligned else []
             episode_summary = _episode_summary(
@@ -594,6 +878,8 @@ def prompts(
                 hints,
                 prompt_dir,
                 force,
+                position=position,
+                prior_lines=prior_lines,
             )
             text = _prompt_for_episode(
                 cfg,
@@ -607,6 +893,10 @@ def prompts(
                 episode_summary,
                 capture=prompt_dir,
                 ref_audio=ref_audio_on,
+                ref_vocals=ref_vocals_on,
+                position=position,
+                prior_lines=prior_lines,
+                text_share=text_share,
             )
         except (llm_tools.LlmError, ConfigError, KeyError, ValueError) as exc:
             failures += 1
@@ -619,6 +909,13 @@ def prompts(
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
         log.info('prompt saved: file="%s"', out)
+        prior.append(
+            {
+                "id": episode_id,
+                "summary": episode_summary.get("summary", ""),
+                "beats": episode_summary.get("beats", []),
+            }
+        )
     if failures:
         msg = f"{failures} episode prompt(s) failed"
         log.error(msg)
@@ -643,6 +940,34 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--use-lyrics",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "feed extracted lyrics into the prompts as cues; --no-use-lyrics"
+            " ignores them entirely (no effect when no lyrics exist)"
+        ),
+    )
+    parser.add_argument(
+        "--ref-vocals",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "write prompts that reference the vocals stem as @vocals for"
+            " lip-sync (no effect when no vocals stem exists)"
+        ),
+    )
+    parser.add_argument(
+        "--text-share",
+        type=int,
+        default=DEFAULT_TEXT_SHARE_PCT,
+        metavar="0-100",
+        help=(
+            "percent of lyric cues that may become on-screen text"
+            f" (default {DEFAULT_TEXT_SHARE_PCT}; 0 forbids it, 100 allows all)"
+        ),
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="log rendered prompts to stdout, write nothing"
     )
     return parser
@@ -658,6 +983,9 @@ def main(argv: list[str] | None = None) -> int:
             bool(args.force),
             bool(args.dry_run),
             ref_audio=args.ref_audio,
+            use_lyrics=bool(args.use_lyrics),
+            ref_vocals=bool(args.ref_vocals),
+            text_share=args.text_share,
         )
     except (ConfigError, llm_tools.LlmError) as exc:
         log.error("%s", exc)

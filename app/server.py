@@ -217,7 +217,17 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
     if workflow == "prompts":
         from app import prompts
 
-        return prompts.prompts(root, account, season, body.force, dry_run=False)
+        return prompts.prompts(
+            root,
+            account,
+            season,
+            body.force,
+            dry_run=False,
+            ref_audio=body.ref_audio,
+            use_lyrics=body.use_lyrics,
+            ref_vocals=body.ref_vocals,
+            text_share=body.text_share,
+        )
     if workflow == "caption":
         from app import caption
 
@@ -236,6 +246,7 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
             body.episodes,
             body.no_compress,
             ref_audio=body.ref_audio,
+            ref_vocals=body.ref_vocals,
         )
     msg = f"unknown workflow {workflow!r}"
     raise ConfigError(msg)
@@ -587,8 +598,14 @@ def create_app(project_root: Path) -> FastAPI:
         ]
         if body.style_image:
             argv += ["--style-image", body.style_image]
-        if body.theme:
-            argv += ["--theme", body.theme]
+        if body.prompt_hints:
+            argv += ["--prompt-hints", body.prompt_hints]
+        if body.system_instructions:
+            argv += ["--system-instructions", body.system_instructions]
+        if body.prompt_instructions:
+            argv += ["--prompt-instructions", body.prompt_instructions]
+        if body.character_name:
+            argv += ["--character-name", body.character_name]
         try:
             code = init_module.main(argv)
         except Exception as exc:
@@ -668,8 +685,9 @@ def create_app(project_root: Path) -> FastAPI:
             "aspect_ratio": cfg.aspect_ratio,
             "episode_count": cfg.episode_count,
             "episode_duration": cfg.episode_duration,
-            "ref_audio": cfg.ref_audio,
-            "theme": cfg.theme,
+            "prompt_hints": cfg.prompt_hints,
+            "system_instructions": cfg.system_instructions,
+            "prompt_instructions": cfg.prompt_instructions,
             "song": cfg.song,
             "song_file": cfg.song_file,
         }
@@ -1161,6 +1179,11 @@ def _install_access_log() -> None:
         logger = logging.getLogger(name)
         logger.handlers.clear()
         logger.propagate = True  # records reach socials' handlers via the root logger
+        # uvicorn.access INFO logs every HTTP request; warnings/errors only.
+        # uvicorn.error/info stay at INFO so the startup banner ("Uvicorn
+        # running on ...", "Application startup complete") is visible -
+        # otherwise serve looks hung after the web-build line.
+        logger.setLevel(logging.WARNING if name == "uvicorn.access" else logging.INFO)
 
     # root starts as ERROR + NullHandler (logger.init sets basicConfig) — give it
     # the socials handlers so propagated uvicorn records render in app format
@@ -1170,6 +1193,10 @@ def _install_access_log() -> None:
     root.setLevel(logging.DEBUG)
     for handler in list(log.handlers):
         root.addHandler(handler)
+
+    # socials records would otherwise emit twice: once through their own
+    # handlers and again via propagation to the root handlers added above
+    logging.getLogger("socials").propagate = False
 
     # httpx/httpcore2 log every wire event at DEBUG (connect_tcp.started,
     # headers, bodies...); their summary lines are enough. httpcore2 splits

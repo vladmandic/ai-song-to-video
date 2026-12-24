@@ -1,6 +1,6 @@
 """Workflow 3 - audio ASR (docs/PLAN-2.md phase B).
 
-demucs separates vocals to a downsampled 16 kHz mono wav, qwen3-asr transcribes
+demucs separates vocals to a downsampled 16 kHz mono audio, qwen3-asr transcribes
 with the genre best-guessed in PLAN-1, optional forced alignment. Idempotent.
 Run: `python -m app.asr` or `socials asr`. The asr stack (lyrics[asr]) is a
 required dependency; it is imported directly, never shelled out. All heavy
@@ -26,7 +26,8 @@ from app import ffmpeg as ffmpeg_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
 
-VOCALS_SR = 16000  # 16 kHz mono wav: lossless for ASR, small (PLAN-2 decision)
+VOCALS_SR = 16000  # 16 kHz mono: small and lossless enough for ASR (PLAN-2 decision)
+STEM_FORMAT = "mp3"  # separated stems are written as mp3, not wav
 
 
 def detect_device(requested: str = "") -> str:
@@ -55,23 +56,23 @@ STEM_TYPES = ("vocals", "drums", "bass", "other")
 
 
 def stem_path(out_dir: Path, stem_name: str, stem: str) -> Path:
-    """Conventional path for one separated stem: `<song stem>-<type>.wav`."""
-    return out_dir / f"{stem_name}-{stem}.wav"
+    """Conventional path for one separated stem: `<song stem>-<type>.mp3`."""
+    return out_dir / f"{stem_name}-{stem}.mp3"
 
 
 def missing_stems(out_dir: Path, stem_name: str) -> list[str]:
-    """STEM_TYPES wavs that do not exist yet for the given song stem."""
+    """STEM_TYPES stems that do not exist yet for the given song stem."""
     return [stem for stem in STEM_TYPES if not stem_path(out_dir, stem_name, stem).is_file()]
 
 
 def separate_stems(
     song: Path, out_dir: Path, stem_name: str, device: str, compile_model: bool
 ) -> dict[str, Path]:
-    """demucs -> one 16 kHz mono wav per stem; cached per stem.
+    """demucs -> one 16 kHz mono stem per type; cached per stem.
 
     A single demucs forward pass already produces every stem (vocals/drums/
-    bass/other); they are all saved next to the vocals wav as
-    `<song stem>-<type>.wav`. Stems that already exist are skipped, so a later
+    bass/other); they are all saved next to the vocals stem as
+    `<song stem>-<type>.mp3`. Stems that already exist are skipped, so a later
     run only separates when something is missing. Returns {stem: path} with a
     guaranteed 'vocals' entry (transcription depends on it).
     """
@@ -105,7 +106,7 @@ def separate_stems(
         waveform = cast("torch.Tensor", stem["waveform"])  # dict values are object-typed
         sr = VOCALS_SR  # demucs resamples to target_sr; keep the known value typed
         target = stem_path(out_dir, stem_name, name)
-        splitter.save(str(target), waveform, sr, mode="wav")
+        splitter.save(str(target), waveform, sr, mode=STEM_FORMAT)
         saved[name] = target
         log.info('stem saved: file="%s" sample_rate=%d', target, sr)
     if not saved.get("vocals", Path()).is_file():

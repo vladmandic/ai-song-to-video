@@ -2,6 +2,8 @@ import { useComputed } from "@preact/signals";
 import { useCallback, useEffect, useState } from "preact/hooks";
 
 import { api, setApiKey } from "./api";
+import { Icon } from "./components";
+import { Ico } from "./icons";
 import { nav, openProjects, openSettings } from "./store";
 import { cycleTheme, theme } from "./theme";
 import { ProjectsView } from "./views/projects";
@@ -12,8 +14,6 @@ const TOKEN_KEY = "socials_api_key";
 
 export function App() {
   const [llmOk, setLlmOk] = useState<boolean | null>(null);
-  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) ?? "");
-  const [editingToken, setEditingToken] = useState(false);
 
   const checkHealth = useCallback(() => {
     setLlmOk(null);
@@ -29,14 +29,16 @@ export function App() {
     checkHealth();
   }, [checkHealth]);
 
-  function saveToken(value: string) {
-    setToken(value);
-    if (value) localStorage.setItem(TOKEN_KEY, value);
-    else localStorage.removeItem(TOKEN_KEY);
-    setApiKey(value);
-    setEditingToken(false);
-    checkHealth();
-  }
+  // keep the health pill fresh while the app is open: poll + refetch on focus
+  useEffect(() => {
+    const timer = setInterval(checkHealth, 10_000);
+    const onFocus = () => checkHealth();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [checkHealth]);
 
   const crumbs = useComputed(() =>
     nav.value.view === "season" && nav.value.account
@@ -52,45 +54,37 @@ export function App() {
     <div class="app">
       <header class="topbar">
         <button type="button" class="brand" onClick={openProjects} title="back to projects">
-          <span class="brand-mark" aria-hidden="true" />
+          {/* gradient orb logo: embedded tiny SVG so the accent colors do not
+              depend on the icon font (the PUA glyph sits on top as a fallback) */}
+          <svg class="brand-mark" aria-hidden="true" viewBox="0 0 20 20" width="18" height="18">
+            <defs>
+              <radialGradient id="brand-g" cx="32%" cy="30%" r="75%">
+                <stop offset="0%" stopColor="var(--accent)" />
+                <stop offset="65%" stopColor="var(--accent-strong)" />
+                <stop offset="100%" stopColor="var(--accent-2)" />
+              </radialGradient>
+            </defs>
+            <circle cx="10" cy="10" r="9" fill="url(#brand-g)" />
+            <text
+              class="ico"
+              x="10"
+              y="10"
+              textAnchor="middle"
+              dominantBaseline="central"
+              fontSize="9"
+              fill="rgba(255,255,255,0.92)"
+            >
+              {Ico.music}
+            </text>
+          </svg>
           socials
         </button>
         {crumbs.value ? (
           <button type="button" class="crumbs" onClick={openProjects} title="back to projects">
-            {crumbs.value} <span aria-hidden="true">✕</span>
+            {crumbs.value} <Icon glyph={Ico.close} />
           </button>
         ) : null}
         <span class="spacer" />
-        {editingToken ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              saveToken(new FormData(e.currentTarget as HTMLFormElement).get("token") as string ?? "");
-            }}
-          >
-            <input
-              name="token"
-              type="password"
-              placeholder="api key"
-              defaultValue={token}
-              autoFocus
-              style={{ width: "160px" }}
-              aria-label="api key"
-            />
-          </form>
-        ) : (
-          <button
-            type="button"
-            class="iconbtn"
-            onClick={() => setEditingToken(true)}
-            title={token ? "api key set (click to change)" : "set API key (bearer auth)"}
-            aria-label={token ? "api key set" : "set api key"}
-          >
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3" />
-            </svg>
-          </button>
-        )}
         <button
           type="button"
           class="iconbtn"
@@ -98,22 +92,10 @@ export function App() {
           title={`theme: ${theme.value} (click to cycle system / light / dark)`}
           aria-label={`theme: ${theme.value}`}
         >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-          </svg>
+          <Icon glyph={theme.value === "dark" ? Ico.moon : Ico.sun} />
         </button>
         <button type="button" class="iconbtn" onClick={openSettings} title="project settings" aria-label="settings">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <line x1="4" y1="21" x2="4" y2="14" />
-            <line x1="4" y1="10" x2="4" y2="3" />
-            <line x1="12" y1="21" x2="12" y2="12" />
-            <line x1="12" y1="8" x2="12" y2="3" />
-            <line x1="20" y1="21" x2="20" y2="16" />
-            <line x1="20" y1="12" x2="20" y2="3" />
-            <line x1="1" y1="14" x2="7" y2="14" />
-            <line x1="9" y1="8" x2="15" y2="8" />
-            <line x1="17" y1="16" x2="23" y2="16" />
-          </svg>
+          <Icon glyph={Ico.cog} />
         </button>
         <button
           type="button"
@@ -133,7 +115,7 @@ export function App() {
           season={nav.value.season}
         />
       ) : null}
-      {nav.value.view === "settings" ? <SettingsView /> : null}
+      {nav.value.view === "settings" ? <SettingsView onTokenChange={checkHealth} /> : null}
     </div>
   );
 }

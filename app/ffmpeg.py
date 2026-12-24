@@ -6,11 +6,14 @@ uses app.logger. Raises FfmpegError instead of asserting.
 
 from __future__ import annotations
 
+import codecs
+import contextlib
 import json
 import re
 import shutil
 import subprocess
 import time
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -67,6 +70,7 @@ def run_full(
     summary: str | None = None,
     drop_stderr_filter: re.Pattern[str] | None = None,
     keep_stderr_filter: Callable[[str], bool] | None = None,
+    quiet: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run a command; log ONE summary line on success, full as-is on failure.
 
@@ -74,7 +78,9 @@ def run_full(
     logged - stderr/stdout stay out of the log entirely. On failure the full
     stderr is logged verbatim via log.error so the problem is obvious. The
     filters only ever trim what is *returned/raised*; they never suppress the
-    error output. The full process (with complete stderr) is returned.
+    error output. *quiet* additionally suppresses the failure log (for
+    callers that turn an exception into a benign empty result - they raise
+    FfmpegError as usual). The full process (with complete stderr) is returned.
     """
     started = time.monotonic()
     try:
@@ -83,7 +89,7 @@ def run_full(
         timing.mark("ffmpeg", time.monotonic() - started)
     _ = drop_stderr_filter, keep_stderr_filter  # kept for parse-side callers
     if proc.returncode != 0:
-        if proc.stderr:
+        if proc.stderr and not quiet:
             log.error(
                 "ffmpeg failed: '%s'\n%s",
                 " ".join(args),
@@ -98,9 +104,9 @@ def run_full(
     return proc
 
 
-def run(args: list[str], summary: str | None = None) -> str:
+def run(args: list[str], summary: str | None = None, quiet: bool = False) -> str:
     """Run a command and return its stdout as text."""
-    return run_full(args, summary=summary).stdout
+    return run_full(args, summary=summary, quiet=quiet).stdout
 
 
 _CROPDETECT_RE = re.compile(r"crop=(\d+):(\d+):(\d+):(\d+)")
@@ -156,14 +162,15 @@ def probe_duration(path: Path) -> float:
             "json",
             str(path),
         ],
-        summary=f'probe duration audio="{path.name}"',
     )
     try:
         data = json.loads(out)
-        return float(data["format"]["duration"])
+        duration = float(data["format"]["duration"])
     except (KeyError, ValueError) as exc:
         msg = f"could not read duration of {path}: {exc}"
         raise FfmpegError(msg) from exc
+    log.info('ffmpeg: probe duration audio="%s" duration=%.3fs', path.name, duration)
+    return duration
 
 
 def probe_video_codec(path: Path) -> str:
@@ -181,12 +188,14 @@ def probe_video_codec(path: Path) -> str:
             "json",
             str(path),
         ],
-        summary=f'probe codec video="{path.name}"',
     )
     try:
-        return str(json.loads(out)["streams"][0]["codec_name"])
+        codec = str(json.loads(out)["streams"][0]["codec_name"])
     except (KeyError, IndexError, ValueError, TypeError):
+        log.info('ffmpeg: probe codec video="%s" (no video stream)', path.name)
         return ""
+    log.info('ffmpeg: probe codec video="%s" codec=%s', path.name, codec)
+    return codec
 
 
 def probe_frame_rate(path: Path) -> float:
@@ -204,14 +213,17 @@ def probe_frame_rate(path: Path) -> float:
             "json",
             str(path),
         ],
-        summary=f'probe frame rate video="{path.name}"',
     )
     try:
         numerator, _, denominator = json.loads(out)["streams"][0]["r_frame_rate"].partition("/")
         rate = float(numerator) / float(denominator or 1)
-        return rate if rate > 0 else 0.0
     except (KeyError, IndexError, ValueError, ZeroDivisionError):
+        log.info('ffmpeg: probe frame rate video="%s" (none found)', path.name)
         return 0.0
+    if rate <= 0:
+        rate = 0.0
+    log.info('ffmpeg: probe frame rate video="%s" fps=%.3f', path.name, rate)
+    return rate
 
 
 def probe_sample_rate(path: Path) -> int:
@@ -229,12 +241,14 @@ def probe_sample_rate(path: Path) -> int:
             "json",
             str(path),
         ],
-        summary=f'probe sample rate audio="{path.name}"',
     )
     try:
-        return int(json.loads(out)["streams"][0]["sample_rate"])
+        rate = int(json.loads(out)["streams"][0]["sample_rate"])
     except (KeyError, IndexError, ValueError):
+        log.info('ffmpeg: probe sample rate audio="%s" (no audio stream)', path.name)
         return 0
+    log.info('ffmpeg: probe sample rate audio="%s" rate=%dHz', path.name, rate)
+    return rate
 
 
 def probe_info(path: Path) -> dict[str, Any]:
@@ -259,7 +273,6 @@ def probe_info(path: Path) -> dict[str, Any]:
             "json",
             str(path),
         ],
-        summary=f'probe info audio="{path.name}"',
     )
     try:
         data = json.loads(out)
@@ -286,6 +299,13 @@ def probe_info(path: Path) -> dict[str, Any]:
     bitrate = stream.get("bit_rate") or fmt.get("bit_rate")
     if bitrate is not None:
         info["bit_rate"] = bitrate
+    log.info(
+        'ffmpeg: probe info audio="%s" codec=%s duration=%s sample_rate=%sHz',
+        path.name,
+        info.get("codec_name", "?"),
+        info.get("duration", "?"),
+        info.get("sample_rate", "?"),
+    )
     return info
 
 
@@ -309,7 +329,6 @@ def probe_video_info(path: Path) -> dict[str, Any]:
             "json",
             str(path),
         ],
-        summary=f'probe info video="{path.name}"',
     )
     try:
         data = json.loads(out)
@@ -340,6 +359,15 @@ def probe_video_info(path: Path) -> dict[str, Any]:
     for key in ("codec_name", "sample_rate", "channels"):
         if audio.get(key) is not None:
             info[f"audio_{key}"] = audio[key]
+    log.info(
+        'ffmpeg: probe info video="%s" codec=%s %sx%s fps=%s duration=%s',
+        path.name,
+        info.get("video_codec_name", "?"),
+        info.get("video_width", "?"),
+        info.get("video_height", "?"),
+        info.get("video_fps", "?"),
+        info.get("duration", "?"),
+    )
     return info
 
 
@@ -347,41 +375,76 @@ def extract_artwork(path: Path, dst: Path) -> bool:
     """Copy the first embedded cover image to dst; True when one exists.
 
     mp3/m4a/flac carry cover art as an attached_picture stream (stream_type
-    video with an mjpeg/png/webp codec or an attached_pic disposition); map
-    that stream and stream-copy when its codec can live in the target
-    extension, never transcodes. Missing artwork is not an error.
+    video with an mjpeg/png/webp codec or an attached_pic disposition); probe
+    for that stream first, then map and stream-copy it when its codec can
+    live in the target extension - never transcodes. Missing artwork is a
+    normal condition (the 404 path), not a logged ffmpeg error, so probe
+    before running ffmpeg at all.
     """
     dst = dst.with_suffix(".jpg")
     if dst.is_file():
         return dst.stat().st_size > 0
-    try:
-        run(
-            [
-                "ffmpeg",
-                *BASE_FLAGS,
-                "-y",
-                "-i",
-                str(path),
-                "-map",
-                "0:v:0",  # the attached cover image; -1 when there is none
-                "-c",
-                "copy",
-                "-update",
-                "1",
-                str(dst),
-            ],
-            summary=f'extract artwork audio="{path.name}"',
-        )
-    except FfmpegError:
+    probe = _has_cover_stream(path)
+    if probe is not True:
+        if probe is False:
+            log.info('no embedded artwork in audio="%s"', path.name)
         return False
+    run(
+        [
+            "ffmpeg",
+            *BASE_FLAGS,
+            "-y",
+            "-i",
+            str(path),
+            "-map",
+            "0:v:0",  # the attached cover image; probe confirmed it exists
+            "-c",
+            "copy",
+            "-update",
+            "1",
+            str(dst),
+        ],
+        summary=f'extract artwork audio="{path.name}"',
+        quiet=True,  # copy failure stays a silent False return
+    )
     return dst.is_file() and dst.stat().st_size > 0
+
+
+def _has_cover_stream(path: Path) -> bool | None:
+    """Whether *path* carries an attached cover-image video stream.
+
+    None when ffprobe itself fails (inconclusive); True only when a video
+    stream exists - for attached-picture streams that's the cover art.
+    """
+    out = _probe_json(["-select_streams", "v", "-show_entries", "stream=codec_type"], path)
+    if out is None:
+        return None
+    streams = out.get("streams")
+    return isinstance(streams, list) and any(
+        isinstance(s, dict) and s.get("codec_type") == "video" for s in streams
+    )
+
+
+def _probe_json(extra_args: list[str], path: Path) -> dict[str, Any] | None:
+    """Run ffprobe with extra args and parse JSON; None when it fails."""
+    args = ["ffprobe", "-v", "error", *extra_args, "-of", "json", str(path)]
+    try:
+        out = run(args, quiet=True)
+    except FfmpegError:
+        return None
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def probe_tags(path: Path) -> dict[str, str]:
     """Container-level metadata tags (title/artist/album/...) of a media file.
 
-    Returns {} when the file carries none or probe fails - never raises, so
-    callers can treat it as optional LLM input.
+    Tags whose value is not human-readable (binary id3v2 priv blocks, control
+    characters) are dropped. Returns {} when the file carries none or probe
+    fails - never raises, so callers can treat it as optional LLM input.
     """
     out = run(
         [
@@ -400,7 +463,82 @@ def probe_tags(path: Path) -> dict[str, str]:
         tags = json.loads(out)["format"].get("tags") or {}
     except (KeyError, ValueError):
         return {}
-    return {k.lower(): str(v) for k, v in tags.items() if v}
+    result: dict[str, str] = {}
+    for key, value in tags.items():
+        text = _readable_tag(str(value))
+        if text is not None:
+            result[key.lower()] = text
+    return result
+
+
+def _readable_tag(value: Any) -> str | None:
+    """Decode + validate a tag value; None when it is not readable text.
+
+    Raw id3v2 bytes reach here as literal \\xNN escapes (this ffprobe build
+    does not JSON-escape them) or as invalid-UTF-8 tails (U+FFFD); opaque
+    binary payloads (Zune/Windows media GUIDs) stay undecodable. UTF-16 text
+    (NUL-interleaved) is recovered to real text when it comes out mostly
+    printable; everything else that is not mostly printable text is dropped.
+    """
+    text = str(value)
+    if "\\x" in text:
+        with contextlib.suppress(UnicodeDecodeError, ValueError):
+            text = codecs.decode(text, "unicode_escape")
+    if "\x00" in text:
+        # real NUL bytes: UTF-16 text mis-decoded by ffprobe; only keep the
+        # recovery when it yields mostly ASCII-printable text (opaque GUID
+        # payloads decode to exotic CJK/symbol garbage and stay dropped)
+        recovered = _utf16_to_text(text)
+        if recovered and _mostly_ascii_printable(recovered):
+            return recovered
+    return text if _mostly_printable(text) else None
+
+
+def _utf16_to_text(text: str) -> str:
+    """Decode an ffprobe-mangled UTF-16 tag value back to plain text.
+
+    Each surviving char maps back to one byte (the mangling only re-encodes
+    bytes >= 0x80 as 2-char pairs, which the pair-merge below inverts), then
+    the byte sequence is decoded as UTF-16LE. '' when it does not parse.
+    """
+    recovered = bytearray()
+    chars = list(text)
+    i = 0
+    while i < len(chars):
+        code = ord(chars[i])
+        # lead byte >= 0xC0: next char is its 10xxxxxx continuation half
+        if code >= 0xC0 and i + 1 < len(chars) and 0x80 <= ord(chars[i + 1]) <= 0xBF:
+            recovered.append((((code & 0x1F) << 6) | (ord(chars[i + 1]) & 0x3F)) & 0xFF)
+            i += 2
+        else:
+            recovered.append(code & 0xFF)
+            i += 1
+    try:
+        return recovered.decode("utf-16-le", errors="ignore")
+    except ValueError:  # UnicodeDecodeError is a subclass; errors= already ignores
+        return ""
+
+
+def _mostly_printable(text: str) -> bool:
+    """True when the text holds no U+FFFD and few control characters."""
+    if not text or "\ufffd" in text:
+        return False
+    control = sum(
+        1 for ch in text if unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\t\n\r"
+    )
+    return control / len(text) <= 0.02
+
+
+def _mostly_ascii_printable(text: str) -> bool:
+    """True when the text is mostly printable ASCII (recovered UTF-16 text).
+
+    ID3 UTF-16 tags are ASCII-written; an opaque binary GUID decoded as UTF-16
+    lands in exotic CJK/symbol blocks and fails this check.
+    """
+    if not text:
+        return False
+    printable = sum(1 for ch in text if ch.isprintable() and ord(ch) < 0x80)
+    return printable / len(text) >= 0.9
 
 
 _SONG_SAMPLE_RATE = 44100

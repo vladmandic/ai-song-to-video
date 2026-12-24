@@ -194,26 +194,79 @@ def build_references(char_image: Path, strategy: str) -> list[dict[str, Any]]:
     ]
 
 
-def build_audio_references(ref_audio: Path | None) -> list[dict[str, Any]]:
-    """V7 reference audio for the episode's song segment (ref_name @sound).
+def build_audio_references(
+    ref_audio: Path | None, vocals: Path | None = None
+) -> list[dict[str, Any]]:
+    """Reference audio entries for the episode (@sound, optional @vocals).
 
-    The segment is uploaded once per file to POST /media/upload (ids are
-    account-scoped, so the same client that uploads then submits); prompts
-    should mention it as `@sound ` to steer how the model uses the audio.
+    The song segment (@sound) and - when a vocals stem is available - the
+    separated vocal track (@vocals, for lip-sync) are uploaded once per file
+    to POST /media/upload (ids are account-scoped, so the same client that
+    uploads then submits); prompts should mention each token to steer how the
+    model uses the audio.
     """
-    if ref_audio is None:
-        return []
-    from cli.pixverse import Pixverse  # local import: pixverse-only path
-
     global _UPLOADER
-    cached = _AUDIO_MEDIA_ID_CACHE.get(str(ref_audio))
-    if cached is not None:
-        return [{"ref_name": "sound", "audio_media_id": cached}]
-    if _UPLOADER is None:
-        _UPLOADER = Pixverse()
-    media_id = _UPLOADER.upload_media_file(str(ref_audio))
-    _AUDIO_MEDIA_ID_CACHE[str(ref_audio)] = media_id
-    return [{"ref_name": "sound", "audio_media_id": media_id}]
+    refs: list[dict[str, Any]] = []
+    for ref_name, path in (("sound", ref_audio), ("vocals", vocals)):
+        if path is None:
+            continue
+        cached = _AUDIO_MEDIA_ID_CACHE.get(str(path))
+        if cached is None:
+            if _UPLOADER is None:
+                from cli.pixverse import Pixverse  # local import: pixverse-only path
+
+                _UPLOADER = Pixverse()
+            cached = _UPLOADER.upload_media_file(str(path))
+            _AUDIO_MEDIA_ID_CACHE[str(path)] = cached
+        refs.append({"ref_name": ref_name, "audio_media_id": cached})
+    return refs
+
+
+def episode_vocals_clip(stem: Path, episode: str, start: float, end: float, out_dir: Path) -> Path:
+    """Cut one episode's window out of the season's full-song vocals stem.
+
+    The stem covers the whole song but a generation only needs the episode's
+    own span, so the [-ss start, end] slice is cached as
+    <out_dir>/<stem>-<episode>.mp3 and reused while it is newer than the
+    stem. The name never matches find_vocals_stem's *-vocals glob.
+    """
+    clip = out_dir / f"{stem.stem}-{episode}.mp3"
+    if clip.is_file() and clip.stat().st_mtime >= stem.stat().st_mtime:
+        return clip
+    ffmpeg_tools.ensure_available()
+    ffmpeg_tools.run(
+        [
+            "ffmpeg",
+            *ffmpeg_tools.BASE_FLAGS,
+            "-y",
+            "-ss",
+            f"{start:.2f}",
+            "-to",
+            f"{end:.2f}",
+            "-i",
+            str(stem),
+            "-vn",
+            "-c:a",
+            "libmp3lame",
+            "-q:a",
+            "2",
+            str(clip),
+        ],
+        summary=f'vocals clip {episode} -> audio="{clip.name}"',
+    )
+    return clip
+
+
+def find_vocals_stem(dirs: dict[str, Path]) -> Path | None:
+    """The season's separated vocals stem (mp3 preferred, wav fallback).
+
+    Returns None when the asr step never ran (lip-sync reference unavailable).
+    """
+    asr_dir = dirs["asr"]
+    for suffix in (".mp3", ".wav"):
+        for candidate in sorted(asr_dir.glob(f"*-vocals{suffix}")):
+            return candidate
+    return None
 
 
 _UPLOADER: Any = None
@@ -246,6 +299,7 @@ def capture_wire_request(
     duration: int,
     quality: str,
     ref_audio: Path | None = None,
+    vocals: Path | None = None,
 ) -> str:
     """Write the exact provider request as JSON next to the manifest.
 
@@ -269,7 +323,7 @@ def capture_wire_request(
         "image_references": references,
         **request_kwargs(cfg, duration, quality),
     }
-    audio_refs = build_audio_references(ref_audio)
+    audio_refs = build_audio_references(ref_audio, vocals)
     if audio_refs:
         payload["audio_references"] = audio_refs
     path = dirs["video"] / name
@@ -403,6 +457,7 @@ def _submit_with_refs(
     duration: int,
     quality: str,
     ref_audio: Path | None = None,
+    vocals: Path | None = None,
 ) -> Any:
     """Submit with one reference strategy, retrying concurrency-limit errors.
 
@@ -411,7 +466,7 @@ def _submit_with_refs(
     """
     references = build_references(char_image, strategy)
     base_kwargs = request_kwargs(cfg, duration, quality)
-    audio_refs = build_audio_references(ref_audio)
+    audio_refs = build_audio_references(ref_audio, vocals)
     if audio_refs:
         base_kwargs["audio_references"] = audio_refs
     delay = SUBMIT_RETRY_MIN_DELAY
@@ -448,15 +503,24 @@ def submit_episode(
     duration: int,
     quality: str,
     ref_audio: Path | None = None,
+    vocals: Path | None = None,
 ) -> Any:
-    """One v7 r2v submit; data URI first, upload fallback once on provider error.
+    """One reference-to-video submit; data URI first, upload fallback once on provider error.
 
     Concurrency-limit (429) errors are retried with backoff under the same
     strategy - they say nothing about the reference format.
     """
     try:
         return _submit_with_refs(
-            adapter, cfg, prompt_body, char_image, "data-uri", duration, quality, ref_audio
+            adapter,
+            cfg,
+            prompt_body,
+            char_image,
+            "data-uri",
+            duration,
+            quality,
+            ref_audio,
+            vocals,
         )
     except Exception as exc:  # provider rejects data URI refs -> upload once
         if _is_busy_error(exc):
@@ -469,7 +533,15 @@ def submit_episode(
             str(exc),
         )
         result = _submit_with_refs(
-            adapter, cfg, prompt_body, char_image, "img-id", duration, quality, ref_audio
+            adapter,
+            cfg,
+            prompt_body,
+            char_image,
+            "img-id",
+            duration,
+            quality,
+            ref_audio,
+            vocals,
         )
         global REF_STRATEGY
         REF_STRATEGY = "img-id"  # only stick after the retry actually succeeded
@@ -633,6 +705,7 @@ def run_episode(
     no_compress: bool,
     force: bool,
     ref_audio: bool = False,
+    vocals: Path | None = None,
 ) -> bool:
     """Generate + finalize one episode; returns True on success."""
     entry = manifest.entry(episode)
@@ -658,18 +731,46 @@ def run_episode(
     )
     quality = PREVIEW_QUALITY if preview else cfg.resolution
 
+    # trim the full-song vocals stem down to this episode's span; without
+    # numeric start/end the whole stem would go, which is a last resort
+    vocal_clip: Path | None = None
+    if vocals is not None:
+        if source and all(isinstance(source[0].get(k), (int, float)) for k in ("start", "end")):
+            vocal_clip = episode_vocals_clip(
+                vocals,
+                episode,
+                float(source[0]["start"]),
+                float(source[0]["end"]),
+                dirs["asr"],
+            )
+        else:
+            log.warning("%s: no numeric start/end; uploading the full vocals stem", episode)
+            vocal_clip = vocals
+
     if force or stale:
         entry.status = "pending"
-        # ref audio rides along as a v7 audio reference (@sound); a missing
-        # segment silently skips it rather than failing the generation.
+        # ref audio rides along as a reference audio (@sound) plus the
+        # episode's vocals clip (@vocals, lip-sync); missing ones skip it
+        # gracefully.
         ref_path = segment if ref_audio else None
         if ref_audio and ref_path is None:
             log.warning("%s: ref audio requested but no segment exists", episode)
         entry.wire_request = capture_wire_request(
-            dirs, episode, cfg.season, cfg, body, char_image, duration, quality, ref_path
+            dirs,
+            episode,
+            cfg.season,
+            cfg,
+            body,
+            char_image,
+            duration,
+            quality,
+            ref_path,
+            vocal_clip,
         )
         try:
-            response = submit_episode(adapter, cfg, body, char_image, duration, quality, ref_path)
+            response = submit_episode(
+                adapter, cfg, body, char_image, duration, quality, ref_path, vocal_clip
+            )
         except Exception as exc:  # provider exceptions are per-episode failures
             entry.status = "failed"
             entry.error = str(exc)
@@ -734,6 +835,7 @@ def video(
     episodes_filter: str,
     no_compress: bool,
     ref_audio: bool | None = None,
+    ref_vocals: bool = True,
 ) -> int:
     cfg = load_season_config(root, account, config.validate_season(season))
     # CLI flag wins over the season config (`ref_audio` in config.json); with
@@ -775,6 +877,9 @@ def video(
     dirs[RAW_DIR].mkdir(parents=True, exist_ok=True)
     char_image = find_char_images(dirs["image"])[0]
     manifest = load_manifest(dirs)
+    vocals = find_vocals_stem(dirs) if ref_vocals else None
+    if ref_vocals and vocals is None:
+        log.info("ref-vocals requested but no vocals stem found (run asr first); skipping")
 
     import cli as client_pkg
 
@@ -806,6 +911,7 @@ def video(
                     no_compress,
                     force=job.force,
                     ref_audio=ref_audio_on,
+                    vocals=vocals,
                 )
             finally:
                 adapter.close()
@@ -895,7 +1001,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--ref-audio",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="send each episode's song segment as a v7 reference audio (default: season config)",
+        help="send each episode's song segment as a reference audio (default: season config)",
+    )
+    parser.add_argument(
+        "--ref-vocals",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "upload the episode slice of the vocals stem for lip-sync"
+            " for lip-syncing (default: on; skipped when no stem exists)"
+        ),
     )
     return parser
 
@@ -912,6 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
             str(args.episodes),
             bool(args.no_compress),
             ref_audio=args.ref_audio,
+            ref_vocals=bool(args.ref_vocals),
         )
     except (ConfigError, ffmpeg_tools.FfmpegError, ValueError) as exc:
         log.error("%s", exc)

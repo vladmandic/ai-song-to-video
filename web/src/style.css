@@ -3,7 +3,25 @@
    the palette. The dark class is applied before first paint by the inline
    script in index.html (kept in sync with theme.ts). */
 
+/* Self-hosted fonts (web/assets). Ubuntu Nerd Font for everything,
+   IBM Plex Mono Nerd Font for monospace. Vite resolves the "../assets"
+   paths from this file and emits hashed copies into dist/assets. */
+@font-face {
+  font-family: "Ubuntu Nerd Font";
+  src: url("../assets/ubuntu-nerdfont.ttf") format("truetype");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono Nerd Font";
+  src: url("../assets/ibmplexmono-nerdfont-medium.ttf") format("truetype");
+  font-weight: 500;
+  font-display: swap;
+}
+
 :root {
+  --font: "Ubuntu Nerd Font", "Ubuntu", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono Nerd Font", ui-monospace, "Cascadia Mono", monospace;
   --bg: #dfe4ee;
   --bg-raised: #e9edf5;
   --bg-sunken: #d2d8e4;
@@ -12,6 +30,9 @@
   --accent: #2b7fff;
   --accent-strong: #1668f0;
   --accent-soft: rgba(43, 127, 255, 0.16);
+  /* secondary accent (violet): pairs with --accent for gradients/glows only */
+  --accent-2: #8b5cf6;
+  --accent-2-soft: rgba(139, 92, 246, 0.18);
   --on-accent: #ffffff;
   --ok: #379a6a;
   --ok-soft: rgba(55, 154, 106, 0.28);
@@ -37,6 +58,8 @@ html.dark {
   --accent: #3d9bff;
   --accent-strong: #1d86ea;
   --accent-soft: rgba(61, 155, 255, 0.2);
+  --accent-2: #a78bfa;
+  --accent-2-soft: rgba(167, 139, 250, 0.22);
   --on-accent: #ffffff;
   --ok: #4fd18f;
   --ok-soft: rgba(79, 209, 143, 0.24);
@@ -66,16 +89,39 @@ body {
   margin: 0;
   min-height: 100vh;
   background: var(--bg);
-  /* ambient glow across the whole viewport: panels/cards read as raised on
+  /* ambient aurora across the whole viewport: panels/cards read as raised on
      top of it, and it stays fixed so it never tiles when the page scrolls */
   background-image:
     radial-gradient(1100px 600px at 75% -8%, var(--accent-soft), transparent 62%),
+    radial-gradient(820px 560px at 18% -12%, var(--accent-2-soft), transparent 60%),
     radial-gradient(900px 700px at -6% 108%, var(--ok-soft), transparent 60%),
+    radial-gradient(760px 520px at 106% 104%, var(--accent-2-soft), transparent 58%),
     linear-gradient(160deg, var(--bg-raised), var(--bg) 42%, var(--bg-sunken));
   background-attachment: fixed;
   color: var(--text);
-  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: var(--font);
   font-size: 15px;
+}
+
+/* faint film grain over the ambient gradients: kills gradient banding and
+   gives surfaces a tactile, less "flat web page" finish */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.05;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+html.dark body::before {
+  opacity: 0.08;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text);
 }
 
 .app {
@@ -97,9 +143,11 @@ body {
   margin-bottom: 26px;
   /* same card treatment as every other panel: rounded + raised */
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--bg-raised) 82%, transparent);
-  backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--bg-raised) 78%, transparent);
+  backdrop-filter: blur(16px) saturate(1.3);
   box-shadow:
+    inset 0 1px 0 var(--shadow-light),
+    inset 0 -1px 0 var(--line),
     5px 5px 14px var(--shadow-dark),
     -4px -4px 10px var(--shadow-light);
 }
@@ -121,21 +169,27 @@ body {
   font-size: 19px;
   font-weight: 800;
   letter-spacing: 0.3px;
+  /* gradient wordmark: the identity piece gets the richer accent pair */
+  background: linear-gradient(120deg, var(--text) 30%, var(--accent) 85%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 .brand:hover {
   color: var(--text);
+  filter: brightness(1.15);
 }
 
 .brand-mark {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: radial-gradient(circle at 32% 30%, var(--accent), var(--accent-strong) 70%);
   box-shadow:
     2px 2px 5px var(--shadow-dark),
     -2px -2px 5px var(--shadow-light),
-    0 0 12px var(--accent-soft);
+    3px 3px 10px var(--accent-2-soft),
+    0 0 14px var(--accent-soft);
 }
 
 .crumbs {
@@ -166,6 +220,7 @@ body {
   padding: 0;
   border-radius: var(--radius-sm);
   color: var(--text-dim);
+  font-size: 19px;
 }
 
 .iconbtn:hover {
@@ -218,10 +273,57 @@ body {
   margin-bottom: 26px;
   border-radius: var(--radius);
   /* subtle tint so the featured panel stands off the busy page backdrop */
-  background: linear-gradient(150deg, var(--bg-raised), var(--accent-soft));
+  background:
+    radial-gradient(420px 200px at 90% -30%, var(--accent-2-soft), transparent 70%),
+    linear-gradient(150deg, var(--bg-raised), var(--accent-soft));
   box-shadow:
+    inset 0 1px 0 var(--shadow-light),
     10px 10px 24px var(--shadow-dark),
     -10px -10px 24px var(--shadow-light);
+}
+
+/* decorative equalizer graphic: right side of the hero, aria-hidden; the
+   bars pulse slowly in a staggered loop to hint at the audio pipeline.
+   Height is fixed so the hero keeps its shape while the bars animate. */
+.hero-eq {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 6px;
+  height: 84px;
+  margin: 0;
+  list-style: none;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.hero-eq li {
+  width: 7px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, var(--accent), var(--accent-2));
+  animation: eq-bounce 1.6s ease-in-out var(--d, 0s) infinite alternate;
+}
+
+/* per-bar idle height + stagger delay (nth-child, so no markup churn) */
+.hero-eq li:nth-child(1) { height: 26%; --d: 0s; }
+.hero-eq li:nth-child(2) { height: 62%; --d: -0.3s; }
+.hero-eq li:nth-child(3) { height: 40%; --d: -0.65s; }
+.hero-eq li:nth-child(4) { height: 100%; --d: -0.15s; }
+.hero-eq li:nth-child(5) { height: 52%; --d: -0.5s; }
+.hero-eq li:nth-child(6) { height: 78%; --d: -0.85s; }
+.hero-eq li:nth-child(7) { height: 34%; --d: -0.4s; }
+.hero-eq li:nth-child(8) { height: 58%; --d: -0.7s; }
+.hero-eq li:nth-child(9) { height: 24%; --d: -1s; }
+
+@keyframes eq-bounce {
+  from {
+    transform: scaleY(0.45);
+    opacity: 0.7;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
 }
 
 .hero-copy {
@@ -232,6 +334,11 @@ body {
   margin: 0 0 8px;
   font-size: 22px;
   line-height: 1.25;
+  letter-spacing: -0.2px;
+  background: linear-gradient(100deg, var(--text) 40%, var(--accent) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 .hero p {
@@ -241,40 +348,29 @@ body {
   line-height: 1.55;
 }
 
-.hero-steps {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 12px;
-  color: var(--text-dim);
-}
-
-.hero-steps li {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.hero-steps li + li::before {
-  content: "\2192";
-  margin-right: 2px;
-  color: var(--accent);
-}
-
 /* --------------------------------------------------------------- cards */
 
 .card {
   background: var(--bg-raised);
   border-radius: var(--radius);
   box-shadow:
+    inset 0 1px 0 var(--shadow-light),
     5px 5px 14px var(--shadow-dark),
     -4px -4px 10px var(--shadow-light);
   padding: 22px;
   margin-bottom: 22px;
+  animation: card-in 260ms ease both;
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .card h2 {
@@ -288,6 +384,18 @@ body {
   color: var(--text-dim);
   text-transform: uppercase;
   letter-spacing: 1.2px;
+}
+
+.card:not(.card-head) h5 {
+  margin: 14px 0 4px;
+  font-size: 12px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 1.2px;
+}
+
+.card h5:first-child {
+  margin-top: 0;
 }
 
 .card-head {
@@ -339,6 +447,11 @@ body {
   margin-top: 6px;
 }
 
+/* create-project form: separate its title bar from the first section */
+#create-season .form-stack > div:first-child {
+  margin-bottom: 18px;
+}
+
 /* ---------------------------------------------------- account cards grid */
 
 .accounts-grid {
@@ -358,8 +471,103 @@ body {
   border-radius: var(--radius);
   background: var(--bg-raised);
   box-shadow:
+    inset 0 1px 0 var(--shadow-light),
     4px 4px 10px var(--shadow-dark),
     -3px -3px 8px var(--shadow-light);
+  transition:
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+.account-card:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    inset 0 1px 0 var(--shadow-light),
+    6px 8px 18px var(--shadow-dark),
+    -3px -3px 8px var(--shadow-light),
+    0 0 0 1px var(--accent-soft);
+}
+
+/* virtual "add project" card: dashed placeholder slot in the grid that opens
+   the create form; same size/behavior family as the real account cards */
+.add-card {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+  min-height: 150px;
+  padding: 18px 20px;
+  border: 2px dashed color-mix(in srgb, var(--text-dim) 45%, transparent);
+  background: color-mix(in srgb, var(--bg-raised) 45%, transparent);
+  box-shadow: none;
+  color: var(--text-dim);
+  text-align: left;
+  transition:
+    border-color 160ms ease,
+    background 160ms ease,
+    color 160ms ease,
+    transform 160ms ease;
+}
+
+.add-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+  color: var(--accent);
+  box-shadow: none;
+}
+
+.add-card:active {
+  transform: none;
+}
+
+.add-card-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  font-size: 24px;
+  color: var(--text-dim);
+  background: var(--bg-raised);
+  box-shadow:
+    inset 0 1px 0 var(--shadow-light),
+    2px 2px 6px var(--shadow-dark),
+    -2px -2px 6px var(--shadow-light);
+  transition:
+    color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.add-card:hover .add-card-mark {
+  color: var(--accent);
+  box-shadow:
+    inset 0 1px 0 var(--shadow-light),
+    2px 2px 6px var(--shadow-dark),
+    -2px -2px 6px var(--shadow-light),
+    0 0 12px var(--accent-soft);
+}
+
+.add-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.add-card-body strong {
+  font-size: 16px;
+}
+
+.add-card-body .muted {
+  font-size: 13px;
+  white-space: normal;
+}
+
+.add-card:hover .add-card-body strong {
+  color: var(--accent);
 }
 
 .account-thumb {
@@ -424,14 +632,19 @@ body {
 
 .chip {
   padding: 6px 14px;
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   background: var(--bg-raised);
   color: var(--accent);
   font-size: 13px;
   font-weight: 700;
   box-shadow:
+    inset 0 1px 0 var(--shadow-light),
     2px 2px 5px var(--shadow-dark),
     -2px -2px 5px var(--shadow-light);
+  transition:
+    box-shadow 120ms ease,
+    color 120ms ease,
+    transform 120ms ease;
 }
 
 .chip:hover {
@@ -516,6 +729,11 @@ button.small {
 button.accent {
   background: linear-gradient(145deg, var(--accent), var(--accent-strong));
   color: var(--on-accent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    3px 3px 8px var(--shadow-dark),
+    -3px -3px 7px var(--shadow-light),
+    0 6px 20px var(--accent-soft);
 }
 
 button.accent:hover {
@@ -538,6 +756,16 @@ button.subtle {
     2px 2px 5px var(--shadow-dark),
     -2px -2px 4px var(--shadow-light);
   font-weight: 500;
+}
+
+/* form controls and summary elements use the UA font (not font: inherit in
+   all engines) - set them explicitly to the app font */
+button,
+input,
+select,
+textarea,
+summary {
+  font-family: var(--font);
 }
 
 input,
@@ -568,6 +796,20 @@ textarea:focus {
 input::placeholder {
   color: var(--text-dim);
   opacity: 0.6;
+}
+
+/* Range sliders: skip the inset text-input styling, use the accent color. */
+input[type="range"] {
+  padding: 8px 0;
+  background: transparent;
+  box-shadow: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+input[type="range"]:focus {
+  box-shadow: none;
+  outline: 2px solid var(--ring);
 }
 
 /* Style the native file-picker's Choose File button to match the theme. */
@@ -609,6 +851,28 @@ label {
   font-weight: 600;
 }
 
+/* Nerd Font icon glyph. Both bundled fonts carry the Material Design Icons
+   set in the Private Use Area, so plain codepoints render the icon. Keep the
+   glyph from being substituted by a system emoji/symbol fallback. */
+.ico {
+  font-family: var(--font);
+  font-style: normal;
+  /* never let the OS swap in a color emoji glyph for a PUA codepoint */
+  font-variant-emoji: text;
+  font-synthesis: none;
+  letter-spacing: 0;
+  line-height: 1;
+  vertical-align: -0.08em;
+}
+
+/* icon + text in one button/label: small gap, no wrap */
+.ico-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  white-space: nowrap;
+}
+
 .field {
   margin-bottom: 14px;
 }
@@ -618,6 +882,17 @@ label {
   gap: 12px;
   align-items: center;
   flex-wrap: wrap;
+}
+
+/* run button carrying a play icon */
+.run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.run-btn svg {
+  flex: none;
 }
 
 .field-row {
@@ -808,6 +1083,9 @@ details.advanced[open] > summary {
 .step-node {
   position: relative;
   z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 24px;
   height: 24px;
   border-radius: 50%;
@@ -815,18 +1093,24 @@ details.advanced[open] > summary {
   box-shadow:
     2px 2px 5px var(--shadow-dark),
     -2px -2px 4px var(--shadow-light);
+  font-size: 12px;
+  color: var(--text-dim);
 }
 
+/* the glyph sits inside the filled node: bright on the colored states */
 .step.done .step-node {
   background: var(--ok);
+  color: #fff;
 }
 
 .step.failed .step-node {
   background: var(--bad);
+  color: #fff;
 }
 
 .step.current .step-node {
   background: linear-gradient(145deg, var(--accent), var(--accent-strong));
+  color: var(--on-accent);
   box-shadow:
     0 0 0 4px var(--accent-soft),
     3px 3px 7px var(--shadow-dark);
@@ -870,6 +1154,27 @@ table {
   width: 100%;
   border-collapse: collapse;
   font-size: 14px;
+  /* fixed layout: every table on a page lays its first column identically */
+  table-layout: fixed;
+}
+
+/* Key/value tables (class="kv"): the first column is a label, so it gets a
+   consistent width and a quieter color — they read as label/value pairs.
+   Plain tables keep natural widths; data tables (class="video-table") are
+   unaffected. */
+table.kv {
+  table-layout: fixed;
+}
+
+table.kv td:first-child {
+  width: 40%;
+  color: var(--text-dim);
+}
+
+/* tables keep a single typeface: never render monospace inside cells */
+table .mono {
+  font-family: var(--font);
+  font-size: inherit;
 }
 
 th,
@@ -891,6 +1196,25 @@ tbody tr {
 
 tbody tr:nth-child(odd) {
   background: var(--row-alt);
+}
+
+/* prompt-file metadata header: compact key/value rows above the prompt body.
+   Auto layout on purpose: rows mix 2-cell and colspan-2 rows, and the global
+   `table-layout: fixed` + `width: 1%` label column collapsed the labels into
+   the values (overlapping text). */
+.prompt-meta {
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  table-layout: auto;
+}
+
+.prompt-meta td {
+  padding: 3px 10px;
+}
+
+.prompt-meta td:first-child {
+  color: var(--text-dim);
+  white-space: nowrap;
 }
 
 /* clickable data-table rows (videos list): select on click, keyboard focusable */
@@ -926,7 +1250,7 @@ tbody tr:nth-child(odd) {
 }
 
 .mono {
-  font-family: ui-monospace, "Cascadia Mono", monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
   white-space: pre-wrap;
   word-break: break-word;
@@ -949,13 +1273,28 @@ tbody tr:nth-child(odd) {
   overflow: auto;
   border-radius: var(--radius-sm);
   padding: 14px;
-  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: var(--font);
   font-size: 13.5px;
   font-weight: 400;
   line-height: 1;
   box-shadow:
     inset 3px 3px 6px var(--shadow-dark),
     inset -2px -2px 5px var(--shadow-light);
+}
+
+/* episode prompt display: each camera cut is its own paragraph with roomy
+   gaps between them for readability (display-only; the file is unchanged) */
+.prompt-cut {
+  margin: 0 0 1.2em;
+}
+
+.prompt-cut:last-child {
+  margin-bottom: 0;
+}
+
+.prompt-gap {
+  display: block;
+  height: 1.2em;
 }
 
 /* readability: roomier lines and gaps between entries (the package pins
@@ -1064,6 +1403,39 @@ video {
 .video-fit-actual {
   width: auto;
   max-width: none;
+}
+
+/* video tab: the flush title-free card keeps the video edge-to-edge (like the
+   audio tab waveforms); file meta and playback controls float as overlays at
+   the top/bottom of the media */
+.card.flush .video-overlay-top {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* right half of the top overlay: size/fit controls + hide button */
+.card.flush .video-overlay-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card.flush .video-overlay-top .muted,
+.card.flush .video-overlay-top .ico-btn {
+  background: color-mix(in srgb, var(--bg-raised) 82%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+}
+
+.card.flush .video-native video {
+  border-radius: 0;
 }
 
 /* fit-option icon buttons beside the video heading */
@@ -1442,7 +1814,350 @@ video {
   object-fit: contain;
 }
 
-/* ------------------------------------------------------------ nav lists */
+/* ------------------------------------------------- vertical spine (sections with an icon) */
+
+/* Cards/form sections with an icon get a wide left spine holding the icon,
+   the section title rotated 90° left under it, and the collapse toggle.
+   min-height 250px: the title zone (card - 124px chrome) must fit a normal
+   one-line vertical title (~110-120px for typical section names) without
+   clipping; longer titles wrap into a second column and clip beyond that. */
+.card.spined {
+  position: relative;
+  padding-left: 72px;
+  min-height: 250px;
+  /* smooth collapse/expand: min-height animates between the rail floor and
+     the collapsed bar; children fade via opacity transitions below */
+  transition: min-height 200ms ease;
+}
+
+/* collapsed cards are just the label bar again - no title zone to protect */
+.card.spined.collapsed {
+  min-height: 0;
+  /* content unmounts instantly in the DOM; fade it out for a smooth feel */
+}
+
+/* smooth collapse/expand: body content fades in on expand (it unmounts
+   instantly on collapse, so the fade-out side is covered by the card's own
+   min-height transition above) */
+.card.spined:not(.collapsed) > *:not(.card-spine) {
+  animation: fade-in 180ms ease;
+}
+
+.card-spine {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 72px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* hard-clip: on short cards the rotated title (up to 2 lines) is taller
+     than the rail and must not spill past the card's bottom edge */
+  overflow: hidden;
+}
+
+.card-spine .card-watermark {
+  position: static;
+  transform: none;
+  margin-top: 44px; /* leave room for the chevron above the icon */
+  flex: 0 0 auto;
+}
+
+/* title reads bottom-to-top (rotated 90° left) under the icon. It fills the
+   whole leftover rail height (top under the icon, small keep-out at the
+   bottom) so single-line titles are never clipped on tall cards; text
+   wraps into a second column (width 40px = two columns) when it overflows
+   one line, and anything beyond that clips (full text stays in the tooltip). */
+.card-spine-title {
+  width: 40px; /* two vertical-rl text columns side by side max */
+  writing-mode: vertical-rl;
+  rotate: 180deg;
+  /* vertical-rl packs text lines against the block-start (right) edge;
+     align-content centers them on the block axis in BOTH one- and two-line
+     cases so the title sits centered in the rail */
+  align-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 1.2px;
+  color: var(--text-dim);
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+/* collapse toggle: pinned to the TOP of the spine, above the icon */
+.card-spine-foot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  display: flex;
+  justify-content: center;
+  padding-top: 6px;
+  z-index: 1;
+}
+
+/* the spine icon doubles as a collapse toggle: identical look to the plain
+   watermark (same position/size/color, pointer-events re-enabled), subtle
+   hover feedback. Must re-state every watermark property explicitly: the
+   generic `button` rule sets font-weight/background/color, and `font: inherit`
+   inherits from `.card-spine` (13px) rather than the watermark's own size. */
+button.card-watermark {
+  /* .card-spine .card-watermark (0,2,0) would beat this (0,1,1) and reset
+     the font to inherited size; !important keeps the watermark's own metrics */
+  font: 400 48px/1 var(--font);
+  font-variant-emoji: text;
+  font-synthesis: none;
+  letter-spacing: 0;
+  line-height: 1;
+  font-size: 48px !important;
+  color: var(--text-dim);
+  opacity: 0.14;
+  pointer-events: auto;
+  border: 0;
+  background: none;
+  /* kill the generic button neumorphic ring: only the glyph itself shows */
+  box-shadow: none;
+  padding: 0;
+  cursor: pointer;
+  user-select: none;
+  text-align: center;
+  /* animate the hover highlight smoothly */
+  transition:
+    color 180ms ease,
+    opacity 180ms ease;
+}
+/* hovering a spined section highlights its spine icon: full-strength --ok,
+   no veil, no background-clip tricks - the glyph is painted directly. Only
+   the glyph pixels are colored (color property), so no border/effect shows. */
+.card.spined:hover button.card-watermark {
+  color: var(--ok);
+  opacity: 1;
+}
+
+html.dark button.card-watermark {
+  opacity: 0.18;
+}
+
+/* non-spined watermarked cards: same affordance */
+.card.watermarked:hover > .card-watermark {
+  color: var(--ok);
+  opacity: 1;
+}
+
+/* the rotated title is also clickable */
+.card-spine-title {
+  cursor: pointer;
+  user-select: none;
+}
+
+/* long section titles (dynamic ids, filenames) get a tooltip on the rail */
+.card.spined .card-spine-title {
+  cursor: default;
+}
+
+/* collapsed spined card: the card shrinks to a short full-width bar; the
+   spine becomes a horizontal row again - icon, the (unrotated) section
+   title, and the chevron toggle pushed to the right end */
+.card.spined.collapsed .card-spine {
+  right: 0;
+  width: auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+}
+
+.card.spined.collapsed .card-spine .card-watermark {
+  margin-top: 0;
+  font-size: 22px;
+}
+
+/* the collapsed-bar spine icon keeps its clickable-toggle look but at bar
+   size (no top margin, no rail centering) */
+.card.spined.collapsed button.card-watermark {
+  position: static;
+  transform: none;
+  margin-top: 0;
+  font-size: 22px;
+}
+
+.card.spined.collapsed .card-spine-title {
+  cursor: pointer;
+}
+
+/* undo the vertical-rail treatment: plain horizontal ellipsized label */
+.card.spined.collapsed .card-spine-title {
+  position: static;
+  transform: none;
+  width: auto;
+  max-height: none;
+  align-content: normal;
+  writing-mode: horizontal-tb;
+  rotate: none;
+  flex: 0 1 auto;
+  align-self: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card.spined.collapsed .card-spine-foot {
+  position: static;
+  padding-top: 0;
+  margin-left: auto; /* chevron at the far end of the collapsed bar */
+}
+
+/* ------------------------------------------------- create form graphics */
+
+/* Cards with a watermark icon get deeper left padding so content
+   clears the glyph zone (~56px) */
+.card:has(> .card-watermark) {
+  position: relative;
+  padding-left: 66px;
+}
+
+/* big muted watermark icon: sits in the card's left padding zone, behind
+   the content (pointer-events:none), subtle enough to read as texture */
+.card-watermark {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 48px;
+  line-height: 1;
+  color: var(--text-dim);
+  opacity: 0.14;
+  pointer-events: none;
+  user-select: none;
+  /* smooth the hover highlight (plain spans have no transition rule) */
+  transition:
+    color 180ms ease,
+    opacity 180ms ease;
+}
+
+html.dark .card-watermark {
+  opacity: 0.18;
+}
+
+/* tall expanded cards: pin the watermark to the head zone instead of the
+   vertical center so it reads as a section marker */
+.card:has(> .card-watermark):not(.collapsed) > .card-watermark {
+  top: 26px;
+  transform: none;
+}
+
+/* create form: per-section staggered entrance, content fades on collapse */
+#create-season .card {
+  opacity: 0;
+  transform: translateY(8px);
+  animation: card-in 300ms ease forwards;
+}
+
+#create-season .card:nth-child(2) {
+  animation-delay: 60ms;
+}
+
+#create-season .card:nth-child(3) {
+  animation-delay: 120ms;
+}
+
+#create-season .card:nth-child(4) {
+  animation-delay: 180ms;
+}
+
+#create-season .card:not(.collapsed) > *:not(.card-head) {
+  animation: fade-in 220ms ease;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ------------------------------------------------ upload dropzone cards */
+
+.dropzone {
+  padding: 14px;
+  border: 2px dashed color-mix(in srgb, var(--text-dim) 42%, transparent);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease;
+}
+
+.dropzone:hover,
+.dropzone.drag-over {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 50%, transparent);
+}
+
+.dropzone-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.dropzone-head .ico {
+  font-size: 18px;
+  color: var(--accent);
+}
+
+/* picked-file chip: green-tinted pill with the file name */
+.dropzone-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+/* --------------------------------------------------- vertical step rail */
+
+form.form-stack {
+  position: relative;
+  padding-left: 26px;
+}
+
+/* gradient line tying all section cards together */
+form.form-stack::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 14px;
+  bottom: 14px;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--accent-soft), var(--accent-2-soft));
+}
+
+.formsec-dot {
+  position: absolute;
+  left: -26px;
+  top: 22px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, var(--accent), var(--accent-2));
+  box-shadow:
+    0 0 0 4px var(--bg),
+    0 0 10px var(--accent-soft);
+}
+
+/* ---------------------------------------------------------------- nav lists */
 
 /* File navigation list: real list rows instead of long button chains. */
 .navlist {

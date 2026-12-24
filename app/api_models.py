@@ -28,7 +28,10 @@ class InitRequest(BaseModel):
     provider_model: str = "v7"
     resolution: str = "1080p"
     aspect_ratio: str = "9:16"
-    theme: str = ""
+    prompt_hints: str = ""
+    system_instructions: str = Field(default="", max_length=4000)
+    prompt_instructions: str = Field(default="", max_length=4000)
+    character_name: str = Field(default="", max_length=200)
 
 
 class RunRequest(BaseModel):
@@ -42,8 +45,12 @@ class RunRequest(BaseModel):
     align: bool = False  # asr alignment pass
     no_compress: bool = False  # video: skip 7c compression
     ref_audio: bool | None = (
-        None  # video: send song segments as v7 audio refs (None = season config)
+        None  # prompts/video: song segments as reference audio (None = season config)
     )
+    use_lyrics: bool = True  # prompts: feed extracted lyrics as cues; False = ignore them
+    ref_vocals: bool = True  # prompts/video: vocals stem as reference audio for lip-sync
+    # prompts: percent of lyric cues that may become on-screen text
+    text_share: Annotated[int, Field(ge=0, le=100)] = 33
     tags: str = ""  # caption: verbatim hashtags instead of auto-generated
 
 
@@ -104,8 +111,9 @@ class SeasonConfigRequest(BaseModel):
     aspect_ratio: str = Field(min_length=1, max_length=20)
     episode_count: int = Field(ge=1, le=99)
     episode_duration: float = Field(gt=0, le=60)
-    ref_audio: bool = False  # video: send each episode's song segment as a v7 audio reference
-    theme: str = Field(default="", max_length=500)
+    prompt_hints: str = Field(default="", max_length=500)
+    system_instructions: str = Field(default="", max_length=4000)
+    prompt_instructions: str = Field(default="", max_length=4000)
 
 
 class SettingsRequest(BaseModel):

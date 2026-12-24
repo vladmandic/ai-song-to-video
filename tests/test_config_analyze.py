@@ -56,6 +56,15 @@ def test_load_season_config_accepts_valid_types(tmp_path):
     assert cfg.provider == "pixverse"
 
 
+def test_load_season_config_theme_migrates_to_prompt_hints(tmp_path):
+    # pre-rename config.json: "theme" is read as "prompt_hints"
+    cfg = _season(_fresh(tmp_path), {"theme": "old hint"})
+    assert cfg.prompt_hints == "old hint"
+    # explicit new key wins over the legacy one
+    cfg = _season(_fresh(tmp_path), {"theme": "old", "prompt_hints": "new"})
+    assert cfg.prompt_hints == "new"
+
+
 def test_validate_name_accepts_lower_alnum_and_separators() -> None:
     assert validate_name("my-account_01") == "my-account_01"
 
@@ -98,6 +107,25 @@ def test_new_episode_file_naming(tmp_path) -> None:  # HHMMSS.cc timecodes
     path, tc = new_episode_file(tmp_path, "e01", 83.0, 105.0)
     assert path.name == "e01-000123.00-000145.00.mp3"
     assert tc == "000123.00-000145.00"
+
+
+def test_tag_readability_filters_binary_payloads() -> None:
+    """probe_tags output keeps readable text and drops binary id3v2 payloads."""
+    from app.ffmpeg import _mostly_ascii_printable, _mostly_printable, _readable_tag
+
+    # escaped binary: dropped (U+FFFD / control-heavy once decoded)
+    assert _readable_tag("\\x8c\\x08Wc\\x8cw\\xdc\\x11\\x94\\x03\\x00") is None
+    assert _readable_tag("\\x02\\x00\\xdb(\\xf3\\x00") is None
+    # opaque UTF-16 GUID: decodes to exotic CJK, not ASCII text -> dropped
+    assert _readable_tag("\\x00t\\x0a\\x81\\x00\\x01\\xdb\\x11\\x89\\xca\\x00\\x19\\xb9*93") is None
+    # plain text passes through unchanged
+    assert _readable_tag("Miami Vice") == "Miami Vice"
+    # UTF-16 ASCII text recovers to readable text (even byte count, as in files)
+    assert _readable_tag("Z\\x00A\\x00C\\x00R\\x00") == "ZACR"
+    assert _mostly_printable("hi\t")
+    assert not _mostly_printable("\x00\x01\x02\x03")
+    assert _mostly_ascii_printable("hello")
+    assert not _mostly_ascii_printable("琀脊Āᇛ쪉")
 
 
 def test_strip_code_fence() -> None:

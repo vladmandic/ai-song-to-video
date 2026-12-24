@@ -1,11 +1,14 @@
 import { useState } from "preact/hooks";
 
+import { Ico } from "./icons";
 import type { ComponentChildren, JSX } from "preact";
 
 export function Card(props: {
   title?: string;
   /** optional element rendered next to the title (e.g. a cancel action) */
   action?: ComponentChildren;
+  /** decorative watermark icon in a muted left-padding zone (needs a title) */
+  icon?: ComponentChildren;
   /** extra classes on the card section (e.g. "flush" for edge-to-edge media) */
   class?: string;
   children: ComponentChildren;
@@ -30,9 +33,55 @@ export function Card(props: {
       return next;
     });
   };
+  const hasSpine = Boolean(props.title && props.icon && !props.class?.includes("flush"));
+
   return (
-    <section class={`card${props.class ? ` ${props.class}` : ""}${collapsed ? " collapsed" : ""}`}>
-      {props.title ? (
+    <section
+      class={`card${props.class ? ` ${props.class}` : ""}${props.icon ? " watermarked" : ""}${hasSpine ? " spined" : ""}${collapsed ? " collapsed" : ""}`}
+    >
+      {hasSpine ? (
+        /* left spine: watermark icon and section title rotated 90° left both
+           toggle collapse (same as the chevron); full text stays in a tooltip */
+        <div class="card-spine" aria-hidden={undefined}>
+          <button
+            type="button"
+            class="card-watermark card-spine-toggle"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? "expand section" : "collapse section"}
+            title={collapsed ? "expand" : "collapse"}
+            onClick={toggle}
+          >
+            {props.icon}
+          </button>
+          <span
+            class="card-spine-title"
+            title={`${props.title} - click to ${collapsed ? "expand" : "collapse"}`}
+            aria-hidden="true"
+            onClick={toggle}
+          >
+            {props.title}
+          </span>
+          <div class="card-spine-foot">
+            {props.action ?? null}
+            <button
+              type="button"
+              class="card-collapse"
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? "expand section" : "collapse section"}
+              title={collapsed ? "expand" : "collapse"}
+              onClick={toggle}
+            >
+              <Icon glyph={collapsed ? Ico.chevronRight : Ico.chevronDown} />
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {props.icon && !hasSpine && !props.class?.includes("flush") ? (
+        <span class="card-watermark" aria-hidden="true">
+          {props.icon}
+        </span>
+      ) : null}
+      {props.title && !hasSpine ? (
         <div class="card-head">
           <h3>{props.title}</h3>
           <span class="card-head-actions">
@@ -45,7 +94,7 @@ export function Card(props: {
               title={collapsed ? "expand" : "collapse"}
               onClick={toggle}
             >
-              {collapsed ? "▶" : "▼"}
+              <Icon glyph={collapsed ? Ico.chevronRight : Ico.chevronDown} />
             </button>
           </span>
         </div>
@@ -82,6 +131,21 @@ function stateClass(state: string): string {
   }
 }
 
+/** Inline Nerd Font icon. Decorative by default (aria-hidden); pass a
+ *  `label` when the icon is the only content of a control. */
+export function Icon(props: { glyph: string; label?: string; title?: string }) {
+  return (
+    <span
+      class="ico"
+      aria-hidden={props.label ? undefined : "true"}
+      aria-label={props.label}
+      title={props.title}
+    >
+      {props.glyph}
+    </span>
+  );
+}
+
 export function Field(props: { label: string; children: JSX.Element }) {
   return (
     <div class="field">
@@ -97,6 +161,10 @@ export function TextField(props: {
   onInput: (v: string) => void;
   placeholder?: string;
   type?: string;
+  /** native tooltip content (title attribute) */
+  title?: string;
+  /** fired with the current value when the input loses focus (auto-commit) */
+  onBlur?: (v: string) => void;
 }) {
   return (
     <Field label={props.label}>
@@ -104,7 +172,53 @@ export function TextField(props: {
         type={props.type ?? "text"}
         value={props.value}
         placeholder={props.placeholder}
+        title={props.title}
         onInput={(e) => props.onInput((e.target as HTMLInputElement).value)}
+        onBlur={props.onBlur ? () => props.onBlur?.(props.value) : undefined}
+      />
+    </Field>
+  );
+}
+
+export function RangeField(props: {
+  label: string;
+  value: string;
+  onInput: (v: string) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  /** native tooltip content (title attribute) */
+  title?: string;
+}) {
+  return (
+    <Field label={`${props.label}: ${props.value}`}>
+      <input
+        type="range"
+        min={props.min ?? 0}
+        max={props.max ?? 100}
+        step={props.step ?? 1}
+        value={props.value}
+        title={props.title}
+        onInput={(e) => props.onInput((e.target as HTMLInputElement).value)}
+      />
+    </Field>
+  );
+}
+
+export function TextArea(props: {
+  label: string;
+  value: string;
+  onInput: (v: string) => void;
+  placeholder?: string;
+  rows?: number;
+}) {
+  return (
+    <Field label={props.label}>
+      <textarea
+        rows={props.rows ?? 3}
+        value={props.value}
+        placeholder={props.placeholder}
+        onInput={(e) => props.onInput((e.target as HTMLTextAreaElement).value)}
       />
     </Field>
   );
@@ -114,9 +228,11 @@ export function CheckField(props: {
   label: string;
   checked: boolean;
   onChange: (v: boolean) => void;
+  /** native tooltip content (title attribute) */
+  title?: string;
 }) {
   return (
-    <label class="checkbox">
+    <label class="checkbox" title={props.title}>
       <input
         type="checkbox"
         checked={props.checked}
@@ -150,13 +266,15 @@ export function TypedConfirm(props: {
       />
       <button
         type="button"
-        class="danger"
+        class="danger ico-btn"
         disabled={value !== props.expected}
         onClick={() => props.onConfirm(value)}
       >
+        <Icon glyph={Ico.check} />
         confirm
       </button>
-      <button type="button" onClick={props.onCancel}>
+      <button class="ico-btn" type="button" onClick={props.onCancel}>
+        <Icon glyph={Ico.close} />
         cancel
       </button>
     </div>

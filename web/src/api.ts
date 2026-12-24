@@ -23,8 +23,11 @@ export interface SeasonConfig {
   aspect_ratio: string;
   episode_count: number;
   episode_duration: number;
-  ref_audio: boolean;
-  theme: string;
+  prompt_hints: string;
+  /** prompts workflow: appended to every system prompt */
+  system_instructions: string;
+  /** prompts workflow: appended to every user prompt */
+  prompt_instructions: string;
   song: string;
   song_file: string;
 }
@@ -83,7 +86,10 @@ export interface InitRequest {
   provider_model?: string;
   resolution?: string;
   aspect_ratio?: string;
-  theme?: string;
+  prompt_hints?: string;
+  system_instructions?: string;
+  prompt_instructions?: string;
+  character_name?: string;
 }
 
 export type Workflow = "madmom" | "audio" | "image" | "asr" | "prompts" | "caption" | "video";
@@ -96,8 +102,14 @@ export interface RunRequest {
   device?: string;
   align?: boolean;
   no_compress?: boolean;
-  /** video: send each episode's song segment as a v7 audio reference; omit = season config */
+  /** prompts/video: send song segments as reference audio; omit = season config */
   ref_audio?: boolean;
+  /** prompts: feed extracted lyrics as cues; false = ignore them entirely */
+  use_lyrics?: boolean;
+  /** prompts/video: vocals stem as a second reference audio for lip-sync */
+  ref_vocals?: boolean;
+  /** prompts: percent (0-100) of lyric cues that may become on-screen text */
+  text_share?: number;
 }
 
 export type RunState = "queued" | "running" | "succeeded" | "failed" | "lost";

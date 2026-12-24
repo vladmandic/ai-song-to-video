@@ -1,8 +1,35 @@
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 import { apiKeySignal, api, type AccountSummary, type InitRequest, type Project } from "../api";
-import { Badge, Card, ErrorText, TextField, TypedConfirm } from "../components";
+import {
+  Badge,
+  Card,
+  ErrorText,
+  Icon,
+  TextArea,
+  TextField,
+  TypedConfirm,
+} from "../components";
+import { Ico, type IcoGlyph } from "../icons";
 import { openSeason } from "../store";
+import type { ComponentChildren } from "preact";
+
+/* The hero's CTA is a virtual card in the project grid instead of a button:
+   same openCreate handler, but it reads as "add a project here" and invites
+   clicks better than a floating button. The hero keeps only the pipeline steps. */
+function NewProjectCard(props: { onCreate: () => void }) {
+  return (
+    <button type="button" class="account-card add-card" onClick={props.onCreate}>
+      <span class="add-card-mark">
+        <Icon glyph={Ico.plus} />
+      </span>
+      <span class="add-card-body">
+        <strong>new project</strong>
+        <span class="muted">point a season at a track and a character image</span>
+      </span>
+    </button>
+  );
+}
 
 export function ProjectsView() {
   // Reading the signal in render subscribes this component, so setting a new
@@ -85,13 +112,15 @@ export function ProjectsView() {
 
   return (
     <>
-      <Hero onCreate={openCreate} />
+      <Hero />
+      {/* the create form takes the page over: hide the project grid while it is open */}
       {loading ? (
         <Card>
           <p class="muted">loading projects…</p>
         </Card>
-      ) : accounts.length === 0 ? null : (
+      ) : showCreate ? null : (
           <div class="accounts-grid">
+            <NewProjectCard onCreate={openCreate} />
             {accounts.map((p) => {
               const sum = summary.find((row) => row.account === p.account);
               return (
@@ -107,17 +136,21 @@ export function ProjectsView() {
                   />
                   <div class="account-body">
                     <div class="account-head">
-                      <strong>{p.account}</strong>
+                      <strong>
+                        <Icon glyph={Ico.account} /> {p.account}
+                      </strong>
                       {deleting === p.account ? (
-                        <button class="subtle small" onClick={() => setDeleting("")}>
-                          cancel
-                        </button>
+                          <button class="subtle small ico-btn" onClick={() => setDeleting("")}>
+                            <Icon glyph={Ico.close} />
+                            cancel
+                          </button>
                       ) : (
                         <button
-                          class="subtle small danger"
+                          class="subtle small danger ico-btn"
                           onClick={() => setDeleting(p.account)}
                           title={`delete workspace ${p.account}`}
                         >
+                          <Icon glyph={Ico.trash} />
                           delete
                         </button>
                       )}
@@ -157,15 +190,16 @@ export function ProjectsView() {
                           (accountSeasons[p.account] ?? []).map((season) => (
                             <button
                               key={season}
-                              class="chip"
+                              class="chip ico-btn"
                               title={`open season ${p.account}/${season}`}
                               onClick={() => openSeason(p.account, season)}
                             >
+                              <Icon glyph={Ico.film} />
                               {season}
                             </button>
                           ))
                         ) : (
-                          <span class="muted">no projects yet — create one below</span>
+                          <span class="muted">no projects yet — use the new project card</span>
                         )}
                       </div>
                     )}
@@ -178,16 +212,18 @@ export function ProjectsView() {
       <ErrorText error={error} />
       {showCreate || (!loading && accounts.length === 0) ? (
         <CreateProjectCard
+          // closing the form always returns to the project list
+          onClose={() => setShowCreate(false)}
           onCreated={reload}
-          onClose={accounts.length > 0 ? () => setShowCreate(false) : undefined}
         />
       ) : null}
     </>
   );
 }
 
-/** First-run orientation: what the app does, the pipeline, and a CTA. */
-function Hero(props: { onCreate: () => void }) {
+/** First-run orientation: what the app does, with an animated equalizer as
+ * the visual anchor (the pipeline itself is listed on the season page). */
+function Hero() {
   return (
     <section class="hero">
       <div class="hero-copy">
@@ -198,21 +234,17 @@ function Hero(props: { onCreate: () => void }) {
           short vertical clips by your video provider.
         </p>
       </div>
-      <div>
-        <ol class="hero-steps" aria-label="pipeline steps">
-          <li>audio</li>
-          <li>asr</li>
-          <li>image</li>
-          <li>prompts</li>
-          <li>caption</li>
-          <li>video</li>
-        </ol>
-        <div class="row" style={{ marginTop: "12px", justifyContent: "flex-end" }}>
-          <button class="accent" type="button" onClick={props.onCreate}>
-            + new project
-          </button>
-        </div>
-      </div>
+      <ul class="hero-eq" aria-hidden="true">
+        <li />
+        <li />
+        <li />
+        <li />
+        <li />
+        <li />
+        <li />
+        <li />
+        <li />
+      </ul>
     </section>
   );
 }
@@ -222,6 +254,36 @@ export function CreateProjectCard(props: {
   /** when set, renders a cancel button that hides the panel again */
   onClose?: () => void;
 }) {
+  // three sections; all start expanded, collapse state is remembered
+  const [collapsed, setCollapsed] = useState<{
+    basic: boolean;
+    story: boolean;
+    provider: boolean;
+  }>(() => {
+    const initial: { basic: boolean; story: boolean; provider: boolean } = {
+      basic: false,
+      story: false,
+      provider: false,
+    };
+    for (const key of Object.keys(initial) as (keyof typeof initial)[]) {
+      try {
+        const stored = localStorage.getItem(`create-collapsed:${key}`);
+        if (stored !== null) initial[key] = stored === "1";
+      } catch {
+        /* storage unavailable: collapse is best-effort */
+      }
+    }
+    return initial;
+  });
+  const toggle = (section: keyof typeof collapsed) => {
+    const next = !collapsed[section];
+    setCollapsed({ ...collapsed, [section]: next });
+    try {
+      localStorage.setItem(`create-collapsed:${section}`, next ? "1" : "0");
+    } catch {
+      /* storage unavailable: collapse is best-effort */
+    }
+  };
   const [form, setForm] = useState(defaultForm());
   // upload-or-path: a picked file is uploaded first and its returned server
   // path replaces the corresponding text field at submit time
@@ -273,11 +335,15 @@ export function CreateProjectCard(props: {
         provider_model: form.provider_model,
         resolution: form.resolution,
         aspect_ratio: form.aspect_ratio,
-        theme: form.theme,
+        prompt_hints: form.prompt_hints,
+        system_instructions: form.system_instructions,
+        prompt_instructions: form.prompt_instructions,
+        character_name: form.character_name,
       };
       const res = await api.initSeason(body.account || form.account, body);
       setMessage(res.message);
       props.onCreated();
+      props.onClose?.();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -287,13 +353,27 @@ export function CreateProjectCard(props: {
 
   return (
     <div id="create-season">
-      <Card title="new project" action={props.onClose ? (
-        <button class="subtle small" type="button" onClick={props.onClose} title="close">
-          cancel
-        </button>
-      ) : undefined}>
-        <form onSubmit={submit}>
-          <h3>basics</h3>
+      <form class="form-stack" onSubmit={submit}>
+        <div class="row" style={{ justifyContent: "space-between" }}>
+          <h2 style={{ margin: 0 }}>new project</h2>
+          {props.onClose ? (
+            <button
+              class="subtle small ico-btn"
+              type="button"
+              onClick={props.onClose}
+              title="close"
+            >
+              <Icon glyph={Ico.close} />
+              cancel
+            </button>
+          ) : null}
+        </div>
+        <FormSection
+          title="basic"
+          icon={<Icon glyph={Ico.cogs} />}
+          collapsed={!!collapsed.basic}
+          onToggle={() => toggle("basic")}
+        >
           <div class="field-row">
             <div>
               <TextField
@@ -331,13 +411,12 @@ export function CreateProjectCard(props: {
               />
             </div>
           </div>
-          <h3 class="card-group">media</h3>
           <p class="hint" style={{ marginBottom: "10px" }}>
-            Upload a file, or paste a path that already exists on the server.
+            media: upload a file, or paste a path that already exists on the server
           </p>
           <div class="field-row">
             <div>
-              <FileField label="song audio *" file={audioFile} onPick={setAudioFile} />
+              <FileField label="song audio *" icon={Ico.music} file={audioFile} onPick={setAudioFile} />
               <TextField
                 label="song audio path (on server)"
                 placeholder="/path/to/song.mp3"
@@ -346,7 +425,7 @@ export function CreateProjectCard(props: {
               />
             </div>
             <div>
-              <FileField label="character image *" file={imageFile} onPick={setImageFile} />
+              <FileField label="character image *" icon={Ico.image} file={imageFile} onPick={setImageFile} />
               <TextField
                 label="character image path"
                 placeholder="/path/to/char.jpg"
@@ -355,7 +434,12 @@ export function CreateProjectCard(props: {
               />
             </div>
             <div>
-              <FileField label="style image (optional)" file={styleFile} onPick={setStyleFile} />
+              <FileField
+                label="style image (optional)"
+                icon={Ico.imageOutline}
+                file={styleFile}
+                onPick={setStyleFile}
+              />
               <TextField
                 label="style image path (optional)"
                 value={form.style_image}
@@ -363,9 +447,48 @@ export function CreateProjectCard(props: {
               />
             </div>
           </div>
-          <details class="advanced">
-            <summary>video provider settings</summary>
-            <div class="field-row">
+        </FormSection>
+        <FormSection
+          title="story"
+          icon={<Icon glyph={Ico.robot} />}
+          collapsed={!!collapsed.story}
+          onToggle={() => toggle("story")}
+        >
+          <TextField
+              label="character name (optional)"
+              placeholder={'e.g. Rin "Sparrow" Kazama'}
+              value={form.character_name}
+              onInput={(v) => set("character_name", v)}
+            />
+            <span class="hint">
+              fixes the character's name; leave empty to have an LLM invent one from the image
+            </span>
+            <TextField
+              label="prompt hints (optional)"
+              placeholder="season story/plot hints"
+              value={form.prompt_hints}
+              onInput={(v) => set("prompt_hints", v)}
+            />
+            <TextArea
+              label="system instructions (prompts workflow)"
+              placeholder="appended to every prompts-workflow system prompt (optional)"
+              value={form.system_instructions}
+              onInput={(v) => set("system_instructions", v)}
+            />
+            <TextArea
+              label="prompt instructions (prompts workflow)"
+              placeholder="appended to every prompts-workflow user prompt (optional)"
+              value={form.prompt_instructions}
+              onInput={(v) => set("prompt_instructions", v)}
+            />
+        </FormSection>
+        <FormSection
+          title="provider"
+          icon={<Icon glyph={Ico.video} />}
+          collapsed={!!collapsed.provider}
+          onToggle={() => toggle("provider")}
+        >
+          <div class="field-row">
               <TextField
                 label="provider"
                 value={form.provider}
@@ -387,31 +510,142 @@ export function CreateProjectCard(props: {
                 onInput={(v) => set("aspect_ratio", v)}
               />
             </div>
-            <TextField label="theme hint (optional)" value={form.theme} onInput={(v) => set("theme", v)} />
-          </details>
+        </FormSection>
           <div class="row">
-            <button class="accent big" type="submit" disabled={busy}>
+            <button class="accent big ico-btn" type="submit" disabled={busy}>
+              <Icon glyph={Ico.plus} />
               {busy ? "creating…" : "create project"}
             </button>
             <span class="hint">next: open the season and run the pipeline</span>
           </div>
-          <ErrorText error={error} />
-          {message ? <p class="muted">{message}</p> : null}
-        </form>
-      </Card>
+        <ErrorText error={error} />
+        {message ? <p class="muted">{message}</p> : null}
+      </form>
     </div>
   );
 }
 
-function FileField(props: { label: string; file: File | null; onPick: (f: File | null) => void }) {
+/** One standalone collapsible section of the create-project form: a raised
+ *  panel like a card, but a top-level sibling of the other sections rather
+ *  than nested inside them. */
+function FormSection(props: {
+  title: string;
+  icon?: ComponentChildren;
+  collapsed: boolean;
+  onToggle: () => void;
+  children: ComponentChildren;
+}) {
+  return (
+    <section class={`card${props.collapsed ? " collapsed" : ""}${props.icon ? " spined" : ""}`}>
+      <span class="formsec-dot" aria-hidden="true" />
+      {props.icon ? (
+        /* left spine: watermark icon and section title rotated 90° left both
+           toggle collapse (same as the chevron); full text stays in a tooltip */
+        <div class="card-spine">
+          <button
+            type="button"
+            class="card-watermark card-spine-toggle"
+            aria-expanded={!props.collapsed}
+            aria-label={props.collapsed ? "expand section" : "collapse section"}
+            title={props.collapsed ? "expand" : "collapse"}
+            onClick={props.onToggle}
+          >
+            {props.icon}
+          </button>
+          <span
+            class="card-spine-title"
+            title={`${props.title} - click to ${props.collapsed ? "expand" : "collapse"}`}
+            aria-hidden="true"
+            onClick={props.onToggle}
+          >
+            {props.title}
+          </span>
+          <div class="card-spine-foot">
+            <button
+              type="button"
+              class="card-collapse"
+              aria-expanded={!props.collapsed}
+              aria-label={props.collapsed ? "expand section" : "collapse section"}
+              title={props.collapsed ? "expand" : "collapse"}
+              onClick={props.onToggle}
+            >
+              <Icon glyph={props.collapsed ? Ico.chevronRight : Ico.chevronDown} />
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* no icon: plain card head */
+        <div class="card-head">
+          <h3>{props.title}</h3>
+          <span class="card-head-actions">
+            <button
+              type="button"
+              class="card-collapse"
+              aria-expanded={!props.collapsed}
+              aria-label={props.collapsed ? "expand section" : "collapse section"}
+              title={props.collapsed ? "expand" : "collapse"}
+              onClick={props.onToggle}
+            >
+              <Icon glyph={props.collapsed ? Ico.chevronRight : Ico.chevronDown} />
+            </button>
+          </span>
+        </div>
+      )}
+      {!props.collapsed ? props.children : null}
+    </section>
+  );
+}
+
+/** Upload slot: a dashed dropzone card that opens the native file picker on
+ *  click and accepts drag & drop. Same contract as before - onPick receives
+ *  the picked (or dropped) file; the hidden input keeps keyboard access. */
+function FileField(props: {
+  label: string;
+  icon: IcoGlyph;
+  file: File | null;
+  onPick: (f: File | null) => void;
+}) {
+  const [dragOver, setDragOver] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
   return (
     <div class="field">
       <label>{props.label}</label>
-      <input
-        type="file"
-        onChange={(e) => props.onPick((e.target as HTMLInputElement).files?.[0] ?? null)}
-      />
-      {props.file ? <span class="muted">{props.file.name}</span> : null}
+      <div
+        class={`dropzone${dragOver ? " drag-over" : ""}`}
+        role="button"
+        tabIndex={-1}
+        title="click to browse, or drop a file here"
+        onClick={() => inputRef.current?.click()}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          const f = e.dataTransfer?.files?.[0] ?? null;
+          if (f) props.onPick(f);
+        }}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          style={{ display: "none" }}
+          onChange={(e) => props.onPick((e.target as HTMLInputElement).files?.[0] ?? null)}
+        />
+        <span class="dropzone-head">
+          <Icon glyph={props.icon} />
+          {props.file ? "replace file" : "browse or drop file"}
+        </span>
+        {props.file ? (
+          <span class="dropzone-file ico">
+            <Icon glyph={Ico.checkCircle} />
+            {props.file.name}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -461,7 +695,10 @@ interface InitForm {
   provider_model: string;
   resolution: string;
   aspect_ratio: string;
-  theme: string;
+  prompt_hints: string;
+  system_instructions: string;
+  prompt_instructions: string;
+  character_name: string;
 }
 
 function defaultForm(): InitForm {
@@ -477,6 +714,9 @@ function defaultForm(): InitForm {
     provider_model: "v7",
     resolution: "1080p",
     aspect_ratio: "9:16",
-    theme: "",
+    prompt_hints: "",
+    system_instructions: "",
+    prompt_instructions: "",
+    character_name: "",
   };
 }

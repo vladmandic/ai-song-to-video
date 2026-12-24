@@ -13,13 +13,24 @@ import {
   type VideoInfo,
   type Workflow,
 } from "../api";
-import { Badge, Card, CheckField, ErrorText, TextField, TypedConfirm } from "../components";
-import { openProjects } from "../store";
-
-type Tab = "workspace" | "audio" | "asr" | "image" | "videos" | "runs" | "artifacts";
+import {
+  Badge,
+  Card,
+  CheckField,
+  ErrorText,
+  Icon,
+  RangeField,
+  TextArea,
+  TextField,
+  TypedConfirm,
+} from "../components";
+import { Ico } from "../icons";
+import { nav, openProjects, openSeasonTab, type SeasonTab as Tab } from "../store";
 
 export function SeasonView(props: { account: string; season: string }) {
-  const [tab, setTab] = useState<Tab>("workspace");
+  // the active tab lives in the URL (via the nav store): refresh (F5), deep
+  // links and back/forward all reopen the same segment tab
+  const tab: Tab = nav.value.tab;
   // useSignal (not signal()): memoized per component instance, so the
   // callback deps below stay stable and writes trigger subscribed re-renders
   const status = useSignal<SeasonStatus | null>(null);
@@ -50,18 +61,27 @@ export function SeasonView(props: { account: string; season: string }) {
   const s = status.value;
 
   if (statusError.value && !s) {
-    return <Card><ErrorText error={statusError.value} /><button onClick={reload}>retry</button></Card>;
+    return (
+      <Card>
+        <ErrorText error={statusError.value} />
+        <button class="ico-btn" onClick={reload}>
+          <Icon glyph={Ico.refresh} />
+          retry
+        </button>
+      </Card>
+    );
   }
   if (!s) return <p class="muted">loading season…</p>;
 
-  const tabs: { id: Tab; label: string }[] = [
-    { id: "workspace", label: "workspace" },
-    { id: "audio", label: "audio" },
-    { id: "asr", label: "asr" },
-    { id: "image", label: "image" },
-    { id: "videos", label: "videos" },
-    { id: "runs", label: "history" },
-    { id: "artifacts", label: "artifacts" },
+  const tabs: { id: Tab; label: string; icon: string }[] = [
+    { id: "workspace", label: "workspace", icon: Ico.home },
+    { id: "audio", label: "audio", icon: Ico.wave },
+    { id: "asr", label: "asr", icon: Ico.microphone },
+    { id: "image", label: "image", icon: Ico.image },
+    { id: "prompts", label: "prompts", icon: Ico.text },
+    { id: "videos", label: "videos", icon: Ico.film },
+    { id: "runs", label: "history", icon: Ico.history },
+    { id: "artifacts", label: "artifacts", icon: Ico.folder },
   ];
   const doneSteps = PIPELINE_STEPS.filter((w) => stepDone(s, w)).length;
 
@@ -83,19 +103,19 @@ export function SeasonView(props: { account: string; season: string }) {
             type="button"
             role="tab"
             aria-selected={t.id === tab}
-            class={t.id === tab ? "active" : ""}
-            onClick={() => setTab(t.id)}
+            class={`ico-btn ${t.id === tab ? "active" : ""}`}
+            onClick={() => openSeasonTab(t.id)}
           >
+            <Icon glyph={t.icon} />
             {t.label}
           </button>
         ))}
       </div>
-      {tab === "workspace" ? (
-        <WorkspaceTab status={s} reload={reload} onReview={() => setTab("videos")} />
-      ) : null}
+      {tab === "workspace" ? <WorkspaceTab status={s} reload={reload} /> : null}
       {tab === "audio" ? <AudioTab status={s} /> : null}
       {tab === "asr" ? <AsrTab status={s} /> : null}
       {tab === "image" ? <ImageTab status={s} /> : null}
+      {tab === "prompts" ? <PromptsTab status={s} reload={reload} /> : null}
       {tab === "videos" ? <VideosTab status={s} reload={reload} /> : null}
       {tab === "runs" ? <RunsTab status={s} /> : null}
       {tab === "artifacts" ? <ArtifactsTab status={s} /> : null}
@@ -103,79 +123,170 @@ export function SeasonView(props: { account: string; season: string }) {
   );
 }
 
-function WorkspaceTab(props: {
-  status: SeasonStatus;
-  reload: () => void;
-  onReview: () => void;
-}) {
+function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
   const s = props.status;
+  const [include, setInclude] = useState<Record<string, boolean>>({});
+  const allIncluded = PIPELINE_STEPS.every((w) => include[w]);
+  const anyIncluded = PIPELINE_STEPS.some((w) => include[w]);
   const [force, setForce] = useState(false);
   const [preview, setPreview] = useState(false);
-  const [noCompress, setNoCompress] = useState(false);
-  const [refAudio, setRefAudio] = useState(false);
-  const [align, setAlign] = useState(false);
+  const [compress, setCompress] = useState(true); // on by default
+  const [refAudio, setRefAudio] = useState(true); // on by default
+  const [align, setAlign] = useState(true); // on by default
+  const [useLyrics, setUseLyrics] = useState(true); // on by default
+  const [refVocals, setRefVocals] = useState(true); // on by default
+  const [textShare, setTextShare] = useState("33"); // percent of lyric cues -> on-screen text
   const [episodes, setEpisodes] = useState("");
-  const [busy, setBusy] = useState<string>("");
-  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [current, setCurrent] = useState<Workflow | "">("");
+  const [failed, setFailed] = useState("");
   const [activeRun, setActiveRun] = useState<RunStatus | null>(null);
 
-  async function run(workflow: Workflow) {
-    setBusy(workflow);
-    setError("");
+  async function runSelected() {
+    const steps = PIPELINE_STEPS.filter((w) => include[w]);
+    if (!steps.length) return;
+    setBusy(true);
+    setFailed("");
     try {
-      const run0 = await api.startRun(s.account, s.season, {
-        workflow,
-        force,
-        preview,
-        no_compress: noCompress,
-        ref_audio: refAudio,
-        align,
-        episodes,
-      });
-      setActiveRun(run0);
-      const final = await pollRun(run0.id, (r) => setActiveRun({ ...r }));
-      if (final.status === "succeeded") props.reload();
+      for (const step of steps) {
+        setCurrent(step);
+        const run0 = await api.startRun(s.account, s.season, {
+          workflow: step,
+          force,
+          preview,
+          no_compress: !compress,
+          ref_audio: refAudio,
+          align,
+          use_lyrics: useLyrics,
+          ref_vocals: refVocals,
+          text_share: Math.max(0, Math.min(100, Math.round(Number(textShare) || 0))),
+          episodes,
+        });
+        setActiveRun(run0);
+        const final = await pollRun(run0.id, (r) => setActiveRun({ ...r }));
+        props.reload();
+        if (final.status !== "succeeded") {
+          setFailed(`${step}: ${final.error || final.status}`);
+          break;
+        }
+      }
     } catch (err) {
-      setError((err as Error).message);
+      setFailed((err as Error).message);
     } finally {
-      setBusy("");
+      setBusy(false);
+      setCurrent("");
       props.reload();
     }
   }
 
   return (
     <>
-      <PipelineCard status={s} reload={props.reload} onReview={props.onReview} />
-      <Card title="run a single step">
-        <div class="field-row">
+      <Card title="run" icon={<Icon glyph={Ico.play} />}>
+        <ol class="stepper" aria-label="pipeline steps">
+          {PIPELINE_STEPS.map((step) => {
+            const done = stepDone(s, step);
+            return (
+              <li key={step} class={`step${done ? " done" : ""}`} title={done ? "done" : "not done yet"}>
+                <span class="step-node" aria-hidden="true">
+                  <Icon glyph={done ? Ico.check : Ico.file} />
+                </span>
+                <span class="step-name">{step}</span>
+              </li>
+            );
+          })}
+        </ol>
+        <div class="field-row" style={{ marginTop: "8px" }}>
           <TextField
             label="episodes filter (video)"
             placeholder="e01,e02"
             value={episodes}
             onInput={setEpisodes}
           />
+          <RangeField
+            label="text frequency"
+            min={0}
+            max={100}
+            step={1}
+            title="Percent of lyric cues the director may turn into on-screen text (0-100, default 33; 0 forbids it, 100 allows every cue)"
+            value={textShare}
+            onInput={setTextShare}
+          />
         </div>
-        <div class="row">
-          <CheckField label="force" checked={force} onChange={setForce} />
-          <CheckField label="preview (video)" checked={preview} onChange={setPreview} />
-          <CheckField label="no compress (video)" checked={noCompress} onChange={setNoCompress} />
+        <div class="row" style={{ marginTop: "8px" }}>
+          <b>include:</b>
           <CheckField
-            label="ref audio (video)"
+            label="all"
+            title="Check/uncheck every workflow at once (run each selected step in chain order, stopping on the first failure)"
+            checked={allIncluded}
+            onChange={(v) => setInclude(Object.fromEntries(PIPELINE_STEPS.map((w) => [w, v])))}
+          />
+          {PIPELINE_STEPS.map((w) => (
+            <CheckField
+              key={w}
+              label={w}
+              title={INCLUDE_TITLES[w]}
+              checked={Boolean(include[w])}
+              onChange={(v) => setInclude({ ...include, [w]: v })}
+            />
+          ))}
+        </div>
+        <div class="row" style={{ marginTop: "8px" }}>
+          <b>options:</b>
+          <CheckField
+            label="force"
+            title="Regenerate artifacts that already exist instead of reusing them (applies to the selected workflows)"
+            checked={force}
+            onChange={setForce}
+          />
+          <CheckField
+            label="preview"
+            title="Video only: render just e01 at 480p as a cheap look at the style before spending credits on all episodes (conflicts with the episodes filter)"
+            checked={preview}
+            onChange={setPreview}
+          />
+          <CheckField
+            label="compress"
+            title="Video only: re-encode the finished videos to AV1 (7c) to shrink them for social upload; off sends the raw renders as-is"
+            checked={compress}
+            onChange={setCompress}
+          />
+          <CheckField
+            label="ref-audio"
+            title="Prompts/video: send each episode's original song segment to the provider as a reference audio, so prompts can reference it via @sound"
             checked={refAudio}
             onChange={setRefAudio}
           />
-          <CheckField label="align (asr)" checked={align} onChange={setAlign} />
+          <CheckField
+            label="asr-align"
+            title="ASR only: run an extra word-level alignment pass for precise lyric timestamps (used by the prompts workflow lyric cues)"
+            checked={align}
+            onChange={setAlign}
+          />
+          <CheckField
+            label="use-lyrics"
+            title="Prompts only: feed the extracted lyrics into the prompts as story/lip-sync cues; off ignores them entirely (no effect when no lyrics exist)"
+            checked={useLyrics}
+            onChange={setUseLyrics}
+          />
+          <CheckField
+            label="ref-vocals"
+            title="Prompts/video: send the vocals-only stem to the provider as a second reference audio (@vocals) so characters lip-sync to the real singer (no effect when no vocals stem exists)"
+            checked={refVocals}
+            onChange={setRefVocals}
+          />
         </div>
         <div class="row" style={{ marginTop: "12px" }}>
-          {(["madmom", "audio", "asr", "image", "prompts", "caption", "video"] as Workflow[]).map(
-            (w) => (
-              <button key={w} disabled={Boolean(busy)} onClick={() => run(w)}>
-                {busy === w ? `${w}…` : `run ${w}`}
-              </button>
-            )
-          )}
+          <button class="accent big ico-btn" disabled={busy || !anyIncluded} onClick={runSelected}>
+            <Icon glyph={busy ? Ico.sync : Ico.play} />
+            {busy ? `running ${current}…` : "run"}
+          </button>
         </div>
-        <ErrorText error={error} />
+        <p class="muted">
+          Runs the selected workflows in chain order (madmom → audio → asr → image →
+          prompts → caption → video); a failed step stops the chain (fix, then run again
+          to resume). Steps already completed are skipped fast by the workflows.
+        </p>
+        <ErrorText error={failed} />
         {activeRun ? (
           <p class="muted">
             run {activeRun.id}: <Badge state={activeRun.status} /> {activeRun.error}
@@ -219,7 +330,7 @@ function CopyExportCard(props: { account: string; season: string; reload: () => 
   }
 
   return (
-    <Card title="copy / export">
+    <Card title="copy / export" icon={<Icon glyph={Ico.download} />}>
       <form onSubmit={copy}>
         <div class="field-row">
           <TextField label={`copy ${props.account}/${props.season} to season id`} value={target} onInput={setTarget} placeholder="s02" />
@@ -227,11 +338,15 @@ function CopyExportCard(props: { account: string; season: string; reload: () => 
         <div class="row">
           <CheckField label="copy audio (song + analysis)" checked={copyAudio} onChange={setCopyAudio} />
           <CheckField label="copy videos" checked={copyVideo} onChange={setCopyVideo} />
-          <button class="accent" type="submit" disabled={busy || !target}>
+          <button class="accent ico-btn" type="submit" disabled={busy || !target}>
+            <Icon glyph={Ico.copy} />
             {busy ? "copying…" : "copy season"}
           </button>
           <a href={api.exportUrl(props.account, props.season)} download>
-            <button type="button">export prompts zip</button>
+            <button type="button" class="ico-btn">
+              <Icon glyph={Ico.download} />
+              export prompts zip
+            </button>
           </a>
         </div>
         <ErrorText error={error} />
@@ -246,9 +361,10 @@ function DeleteSeasonCard(props: { account: string; season: string }) {
   const [error, setError] = useState("");
 
   return (
-    <Card title="danger zone">
+    <Card title="danger zone" icon={<Icon glyph={Ico.trash} />}>
       {!confirming ? (
-        <button class="danger" onClick={() => setConfirming(true)}>
+        <button class="danger ico-btn" onClick={() => setConfirming(true)}>
+          <Icon glyph={Ico.trash} />
           delete season {props.account}/{props.season}
         </button>
       ) : (
@@ -287,6 +403,22 @@ const PIPELINE_STEPS: Workflow[] = [
   "caption",
   "video",
 ];
+
+const INCLUDE_TITLES: Record<Workflow, string> = {
+  madmom:
+    "Deterministic timing telemetry on the season song: beats, downbeats, bpm and drop detection; merged into the prompts insights; skipped when the current analysis is already there",
+  audio:
+    "Analyze the season song: loudness, energy, detected cuts/segments; episode boundaries and the insights.json insights used by later steps (run this first)",
+  asr: "Separate vocals with demucs and extract lyrics (qwen3-asr); with asr-align also runs word-level alignment used by the prompts lyric cues",
+  image:
+    "LLM analysis of the character/style images into character.json + style.json bibles that the prompts reference; skipped when both already exist",
+  prompts:
+    "Generate the per-episode video prompt files (prompt/<season>-<episode>.txt) from song analysis, character/style bibles, season config hints and (optionally) lyrics",
+  caption:
+    "Write the per-episode social media caption/post files from the generated prompts; needs the prompt files to exist",
+  video:
+    "Generate the episode videos with the provider (re-muxing the original song audio onto each render), then concatenate/caption; honors the episodes filter and preview",
+};
 
 /** mm:ss with one decimal, e.g. 0:07.3 / 2:03.4 */
 function stamp(seconds: unknown): string {
@@ -330,110 +462,6 @@ function stepDone(s: SeasonStatus, step: Workflow): boolean {
   }
 }
 
-function PipelineCard(props: {
-  status: SeasonStatus;
-  reload: () => void;
-  onReview: () => void;
-}) {
-  const s = props.status;
-  const [includeMadmom, setIncludeMadmom] = useState(true);
-  const [includeAsr, setIncludeAsr] = useState(true);
-  const [pauseBeforeVideo, setPauseBeforeVideo] = useState(true);
-  const [running, setRunning] = useState(false);
-  const [current, setCurrent] = useState<Workflow | "">("");
-  const [failed, setFailed] = useState("");
-  const [awaitingReview, setAwaitingReview] = useState(false);
-
-  async function runSteps(steps: Workflow[]) {
-    setFailed("");
-    for (const step of steps) {
-      setCurrent(step);
-      try {
-        const run0 = await api.startRun(s.account, s.season, { workflow: step });
-        const final = await pollRun(run0.id, undefined, 2000);
-        props.reload();
-        if (final.status !== "succeeded") {
-          setFailed(`${step}: ${final.error || final.status}`);
-          return;
-        }
-      } catch (err) {
-        setFailed(`${step}: ${(err as Error).message}`);
-        return;
-      }
-    }
-    setCurrent("");
-  }
-
-  async function runPipeline() {
-    setRunning(true);
-    setAwaitingReview(false);
-    const steps = PIPELINE_STEPS.filter(
-      (w) => (w !== "madmom" || includeMadmom) && (w !== "asr" || includeAsr)
-    );
-    const preVideo = steps.filter((w) => w !== "video");
-    await runSteps(preVideo);
-    if (!failed && steps.includes("video") && pauseBeforeVideo) {
-      setAwaitingReview(true); // gate: review prompts before burning provider credits
-    } else if (!failed) {
-      await runSteps(["video"]);
-    }
-    setRunning(false);
-  }
-
-  async function runVideoStep() {
-    setRunning(true);
-    setAwaitingReview(false);
-    await runSteps(["video"]);
-    setRunning(false);
-  }
-
-  return (
-    <Card title="pipeline">
-      <ol class="stepper" aria-label="pipeline steps">
-        {PIPELINE_STEPS.map((step) => {
-          const isCurrent = current === step;
-          const isFailed = failed.startsWith(`${step}:`);
-          const done = stepDone(s, step);
-          const cls = isCurrent ? "current" : isFailed ? "failed" : done ? "done" : "";
-          return (
-            <li
-              key={step}
-              class={`step ${cls}`.trim()}
-              title={isCurrent ? "running" : isFailed ? "failed" : done ? "done" : "pending"}
-            >
-              <span class="step-node" aria-hidden="true" />
-              <span class="step-name">{step}</span>
-            </li>
-          );
-        })}
-      </ol>
-      <div class="row">
-        <button class="accent big" disabled={running} onClick={runPipeline}>
-          {running && !awaitingReview ? "running pipeline…" : "run pipeline"}
-        </button>
-        <CheckField label="include madmom" checked={includeMadmom} onChange={setIncludeMadmom} />
-        <CheckField label="include asr" checked={includeAsr} onChange={setIncludeAsr} />
-        <CheckField
-          label="pause before video (review prompts)"
-          checked={pauseBeforeVideo}
-          onChange={setPauseBeforeVideo}
-        />
-      </div>
-      <p class="muted">
-        Chain: madmom → audio → asr → image → prompts → caption → video. Completed steps are
-        skipped fast; a failed step stops the chain (fix, then run pipeline again to resume).
-      </p>
-      <ErrorText error={failed} />
-      {awaitingReview ? (
-        <div class="row" style={{ marginTop: "8px" }}>
-          <button onClick={props.onReview}>review prompts / captions</button>
-          <button class="accent" onClick={runVideoStep}>prompts look good — run video</button>
-        </div>
-      ) : null}
-    </Card>
-  );
-}
-
 function ConfigCard(props: { account: string; season: string }) {
   const [config, setConfig] = useState<SeasonConfig | null>(null);
   const [lastSaved, setLastSaved] = useState<SeasonConfig | null>(null);
@@ -460,8 +488,9 @@ function ConfigCard(props: { account: string; season: string }) {
     lastSaved !== null &&
     (lastSaved.episode_count !== config.episode_count ||
       lastSaved.episode_duration !== config.episode_duration ||
-      lastSaved.ref_audio !== config.ref_audio ||
-      lastSaved.theme !== config.theme);
+      lastSaved.prompt_hints !== config.prompt_hints ||
+      lastSaved.system_instructions !== config.system_instructions ||
+      lastSaved.prompt_instructions !== config.prompt_instructions);
 
   async function save(e: Event) {
     e.preventDefault();
@@ -482,7 +511,7 @@ function ConfigCard(props: { account: string; season: string }) {
   }
 
   return (
-    <Card title="season config">
+    <Card title="season config" icon={<Icon glyph={Ico.cog} />}>
       <form onSubmit={save}>
         <div class="field-row">
           <TextField
@@ -517,26 +546,37 @@ function ConfigCard(props: { account: string; season: string }) {
           />
         </div>
         <div class="field-row">
-          <TextField label="theme hint" value={config.theme} onInput={(v) => set("theme", v)} />
-        </div>
-        <div class="row" style={{ marginTop: "8px" }}>
-          <CheckField
-            label="ref audio (v7: send each episode's song segment as a reference audio)"
-            checked={config.ref_audio}
-            onChange={(v) => set("ref_audio", v)}
+          <TextField
+            label="prompt hints"
+            value={config.prompt_hints}
+            onInput={(v) => set("prompt_hints", v)}
+            placeholder="season story/plot hints (optional)"
           />
         </div>
+        <TextArea
+          label="system instructions (prompts workflow)"
+          value={config.system_instructions}
+          onInput={(v) => set("system_instructions", v)}
+          placeholder="appended to every prompts-workflow system prompt (optional)"
+        />
+        <TextArea
+          label="prompt instructions (prompts workflow)"
+          value={config.prompt_instructions}
+          onInput={(v) => set("prompt_instructions", v)}
+          placeholder="appended to every prompts-workflow user prompt (optional)"
+        />
         <p class="muted">
           song: {config.song_file || "(none)"}
         </p>
         {stale ? (
           <p class="muted">
-            episode count/duration/theme changed since last save - regenerate prompts and
-            captions before running video.
+            episode count/duration/hints/instructions changed since last save -
+            regenerate prompts and captions before running video.
           </p>
         ) : null}
         <div class="row">
-          <button class="accent" type="submit" disabled={busy}>
+          <button class="accent ico-btn" type="submit" disabled={busy}>
+            <Icon glyph={Ico.check} />
             {busy ? "saving…" : "save config"}
           </button>
         </div>
@@ -673,7 +713,7 @@ function AudioTab(props: { status: SeasonStatus }) {
 
   if (!s.analysis_exists) {
     return (
-      <Card title="audio">
+      <Card title="audio" icon={<Icon glyph={Ico.music} />}>
         <p class="muted">
           no analysis yet — run “audio” in the workspace tab (or “madmom” to build beat
           analysis on its own).
@@ -746,9 +786,9 @@ function AudioTab(props: { status: SeasonStatus }) {
       />
       <SongInfoCard info={songInfo} error={infoError} />
       <SongMetaCard info={songInfo} />
-      <Card title="Analysis">
+      <Card title="analysis" icon={<Icon glyph={Ico.magnify} />}>
         {insights ? (
-          <table>
+          <table class="kv">
             <tbody>
               {insights.genre ? (
                 <tr>
@@ -819,7 +859,7 @@ function AudioTab(props: { status: SeasonStatus }) {
                 <tr>
                   <td>sections</td>
                   <td>
-                    <table>
+                    <table class="kv">
                       <tbody>
                         {(insights.sections as Record<string, unknown>[]).map((section, i) => (
                           <tr key={i}>
@@ -844,9 +884,9 @@ function AudioTab(props: { status: SeasonStatus }) {
           </p>
         )}
       </Card>
-      <Card title="loudness">
+      <Card title="loudness" icon={<Icon glyph={Ico.wave} />}>
         {loudnorm ? (
-          <table>
+          <table class="kv">
             <tbody>
               <tr>
                 <td>input loudness (LUFS-I)</td>
@@ -888,9 +928,9 @@ function AudioTab(props: { status: SeasonStatus }) {
 function BeatCard(props: { beat: Record<string, unknown> | null; exists: boolean }) {
   const b = props.beat;
   return (
-    <Card title="beat analysis">
+    <Card title="beat analysis" icon={<Icon glyph={Ico.wave} />}>
       {props.exists && b ? (
-        <table>
+        <table class="kv">
           <tbody>
             {typeof b.bpm === "number" ? (
               <tr>
@@ -942,7 +982,7 @@ function BeatCard(props: { beat: Record<string, unknown> | null; exists: boolean
 
 /** Basic technical facts about the song file (ffprobe). */
 function SongInfoCard(props: { info: SongInfo | null; error: string }) {
-  if (props.error) return <Card title="info"><ErrorText error={props.error} /></Card>;
+  if (props.error) return <Card title="info" icon={<Icon glyph={Ico.text} />}><ErrorText error={props.error} /></Card>;
   const info = props.info;
   if (!info) return null;
   const rows: [string, string][] = [];
@@ -956,8 +996,8 @@ function SongInfoCard(props: { info: SongInfo | null; error: string }) {
   if (info.bits_per_raw_sample) rows.push(["bit depth", info.bits_per_raw_sample]);
   if (info.size) rows.push(["file size", `${(Number(info.size) / (1024 * 1024)).toFixed(2)} MB`]);
   return (
-    <Card title="info">
-      <table>
+    <Card title="info" icon={<Icon glyph={Ico.text} />}>
+      <table class="kv">
         <tbody>
           {rows.map(([label, value]) => (
             <tr key={label}>
@@ -975,9 +1015,9 @@ function SongInfoCard(props: { info: SongInfo | null; error: string }) {
 function SongMetaCard(props: { info: SongInfo | null }) {
   const tags = props.info?.tags;
   return (
-    <Card title="metadata">
+    <Card title="metadata" icon={<Icon glyph={Ico.file} />}>
       {tags && Object.keys(tags).length > 0 ? (
-        <table>
+        <table class="kv">
           <tbody>
             {Object.entries(tags).map(([key, value]) => (
               <tr key={key}>
@@ -1017,11 +1057,12 @@ function SongTransport(props: {
     <div class="transport">
       <button
         type="button"
-        class="transport-play accent"
+        class="transport-play accent ico-btn"
         onClick={props.onToggle}
         aria-label={props.playing ? "pause" : "play"}
       >
-        {props.playing ? "⏸ pause" : "▶ play"}
+        <Icon glyph={props.playing ? Ico.pause : Ico.play} />
+        {props.playing ? "pause" : "play"}
       </button>
       <span class="transport-time mono">
         {fmtPrecise(props.currentTime)} / {fmtPrecise(props.duration)}
@@ -1146,7 +1187,8 @@ function AudioImagesCard(props: {
           hidden[img.name] ? (
             <div key={img.name} class="image-hidden-row">
               <span class="muted">{img.label}</span>
-              <button type="button" class="image-toggle" onClick={() => toggle(img.name)}>
+              <button type="button" class="image-toggle ico-btn" onClick={() => toggle(img.name)}>
+                <Icon glyph={Ico.eye} />
                 show
               </button>
             </div>
@@ -1213,12 +1255,13 @@ function AudioImagesCard(props: {
                   : null}
                 <button
                   type="button"
-                  class="image-toggle"
+                  class="image-toggle ico-btn"
                   aria-label={`hide ${img.label}`}
                   title={`hide ${img.label}`}
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={() => toggle(img.name)}
                 >
+                  <Icon glyph={Ico.eyeOff} />
                   hide
                 </button>
                 {fraction > 0 ? <div class="playhead" style={{ left: `${fraction * 100}%` }} /> : null}
@@ -1284,8 +1327,8 @@ function MeasuredCard(props: { insights: Record<string, unknown> | null }) {
       : null;
   const bass = musicData && Array.isArray(musicData.bass) ? (musicData.bass as Record<string, unknown>[]) : null;
   return (
-    <Card title="measurements">
-      <table>
+    <Card title="measurements" icon={<Icon glyph={Ico.checkCircle} />}>
+      <table class="kv">
         <tbody>
           {measured.duration_s !== undefined ? (
             <tr>
@@ -1367,7 +1410,7 @@ function MeasuredCard(props: { insights: Record<string, unknown> | null }) {
             <tr>
               <td>bass pitch timeline</td>
               <td>
-                <table>
+                <table class="kv">
                   <tbody>
                     {bass.map((entry, i) => (
                       <tr key={i}>
@@ -1566,7 +1609,7 @@ function AsrTab(props: { status: SeasonStatus }) {
     };
   }, [config?.song_file, s.account, s.season]);
 
-  // blob-fetch every stem wav next to its waveform artifact
+  // blob-fetch every stem audio next to its waveform artifact
   useEffect(() => {
     if (stems.length === 0) return;
     let cancelled = false;
@@ -1575,16 +1618,26 @@ function AsrTab(props: { status: SeasonStatus }) {
     void (async () => {
       await Promise.all(
         stems.map(async (path) => {
-          const wav = path.replace(/-wave\.png$/, ".wav");
+          // prefer the mp3 stem; fall back to a wav from an older run
+          const stem = path.replace(/-wave\.png$/, ".mp3");
+          const legacy = path.replace(/-wave\.png$/, ".wav");
           try {
-            const url = await api.fetchArtifactBlobUrl(s.account, s.season, wav);
+            const url = await api.fetchArtifactBlobUrl(s.account, s.season, stem);
             if (cancelled) URL.revokeObjectURL(url);
             else {
               urls[path] = url;
               created.push(url);
             }
           } catch {
-            /* stem missing: that row simply stays silent */
+            try {
+              const url = await api.fetchArtifactBlobUrl(s.account, s.season, legacy);
+              if (!cancelled) {
+                urls[path] = url;
+                created.push(url);
+              } else URL.revokeObjectURL(url);
+            } catch {
+              /* stem missing: that row simply stays silent */
+            }
           }
         }),
       );
@@ -1631,7 +1684,7 @@ function AsrTab(props: { status: SeasonStatus }) {
 
   if (!s.asr_exists) {
     return (
-      <Card title="asr">
+      <Card title="asr" icon={<Icon glyph={Ico.microphone} />}>
         <p class="muted">no asr yet — run “asr” in the workspace tab.</p>
       </Card>
     );
@@ -1688,7 +1741,7 @@ function AsrTab(props: { status: SeasonStatus }) {
 
   return (
     <>
-      <Card title="stems">
+      <Card title="stems" icon={<Icon glyph={Ico.note} />}>
         {src ? (
           <audio
             key={src}
@@ -1777,7 +1830,7 @@ function AsrTab(props: { status: SeasonStatus }) {
         )}
         <ErrorText error={error} />
       </Card>
-      <Card title="lyrics">
+      <Card title="lyrics" icon={<Icon glyph={Ico.text} />}>
         {lines.length > 0 ? (
           <div class="lyrics-timeline">
             {lines.map((line, li) => (
@@ -1791,7 +1844,7 @@ function AsrTab(props: { status: SeasonStatus }) {
                     togglePlay();
                   }}
                 >
-                  {fmtPrecise(line.start)}
+                  <Icon glyph={Ico.play} /> {fmtPrecise(line.start)}
                 </button>
                 <span class="lyrics-words">
                   {line.words.map(() => {
@@ -1834,7 +1887,7 @@ function ImageTab(props: { status: SeasonStatus }) {
 
   return (
     <>
-      <Card title="images">
+      <Card title="images" icon={<Icon glyph={Ico.image} />}>
         {s.images.length === 0 ? (
           <p class="muted">
             no images yet — upload a character image and run “image” in the workspace tab.
@@ -1849,7 +1902,9 @@ function ImageTab(props: { status: SeasonStatus }) {
                 title={img.name}
               >
                 <ArtifactImage account={s.account} season={s.season} path={`image/${img.name}`} />
-                <div class="muted">{img.name}</div>
+                <div class="muted">
+                  <Icon glyph={iconForPath(img.name)} /> {img.name}
+                </div>
               </button>
             ))}
           </div>
@@ -1858,6 +1913,15 @@ function ImageTab(props: { status: SeasonStatus }) {
       <ImageDetails status={s} selected={active} />
     </>
   );
+}
+
+/** Icon matching a season artifact's kind; used for file-list captions. */
+function iconForPath(path: string): string {
+  const p = path.toLowerCase();
+  if (/\.(mp3|wav|ogg|m4a|flac)$/.test(p)) return Ico.music;
+  if (/\.(mp4|mov|webm|mkv)$/.test(p)) return Ico.film;
+  if (/\.(png|jpe?g|webp)$/.test(p)) return Ico.image;
+  return Ico.file;
 }
 
 /** Full analysis details for the selected season image (character/style JSON). */
@@ -1899,16 +1963,20 @@ function ImageDetails(props: { status: SeasonStatus; selected: string }) {
 
   if (!props.selected) {
     return (
-      <Card title="details">
+      <Card title="details" icon={<Icon glyph={Ico.magnify} />}>
         <p class="muted">select an image to see its analysis details.</p>
       </Card>
     );
   }
   const img = s.images.find((candidate) => candidate.name === props.selected);
   return (
-    <Card title={`details: ${props.selected}`}>
-      <table>
+    <Card title="details" icon={<Icon glyph={Ico.magnify} />}>
+      <table class="kv">
         <tbody>
+          <tr>
+            <td>file</td>
+            <td class="mono">{props.selected}</td>
+          </tr>
           <tr>
             <td>kind</td>
             <td>{isChar ? "character" : isStyle ? "style reference" : "other image"}</td>
@@ -1958,7 +2026,7 @@ function AnalysisDetails(props: { json: Record<string, unknown> }) {
   return (
     <>
       <h3 style={{ marginTop: "14px" }}>analysis</h3>
-      <table>
+      <table class="kv">
         <tbody>
           {entries.map(([key, value]) => (
             <tr key={key}>
@@ -2012,82 +2080,99 @@ function JsonPanel(props: { text: string }) {
   );
 }
 
-function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
+/**
+ * Complete prompt-authoring surface for a season: season + per-episode
+ * guidelines (read-only), the actual LLM request captures, and the editable
+ * prompt/caption text artifacts. Selecting an episode loads every per-episode
+ * piece; nothing here is video-provider specific (that stays in the videos tab).
+ */
+/** Prompt files carry a `key: value` metadata header before the
+ * `-----8<-----` separator; split it off the body for display. */
+function splitPromptFile(text: string): { header: Array<[string, string]>; body: string } {
+  const marker = text.match(/^-----8<-----\n?/m);
+  if (!marker || marker.index === undefined) return { header: [], body: text };
+  const head = text.slice(0, marker.index);
+  const body = text.slice(marker.index + marker[0].length);
+  const header: Array<[string, string]> = [];
+  for (const line of head.split("\n")) {
+    const m = line.match(/^([A-Za-z_][\w-]*):\s?(.*)$/);
+    if (m) header.push([m[1], m[2]]);
+    else if (line.trim()) header.push(["", line]);
+  }
+  return { header, body };
+}
+
+/** Read-only metadata block shown above the prompt body. */
+function PromptHeader(props: { text: string; file?: string }) {
+  const { header } = splitPromptFile(props.text);
+  if (!header.length && !props.file) return null;
+  return (
+    <table class="prompt-meta">
+      <tbody>
+        {props.file ? (
+          <tr>
+            <td>file</td>
+            <td class="mono">project/{props.file}</td>
+          </tr>
+        ) : null}
+        {header.map(([k, v], i) =>
+          k ? (
+            <tr key={i}>
+              <td>{k}</td>
+              <td class="mono">{v}</td>
+            </tr>
+          ) : (
+            <tr key={i}>
+              <td colSpan={2}>{v}</td>
+            </tr>
+          )
+        )}
+      </tbody>
+    </table>
+  );
+}
+
+/** Prompt text without the metadata header (empty body -> whole text). */
+function promptBody(text: string): string {
+  return splitPromptFile(text).body;
+}
+
+function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
   const s = props.status;
   const [selected, setSelected] = useState<string>("");
+  const [cfg, setCfg] = useState<SeasonConfig | null>(null);
+  const [summaryRaw, setSummaryRaw] = useState("");
+  const [episodeSummaryRaw, setEpisodeSummaryRaw] = useState("");
   const [promptText, setPromptText] = useState("");
   const [captionText, setCaptionText] = useState("");
-  const [requestText, setRequestText] = useState("");
-  const [responseText, setResponseText] = useState("");
-  const [error, setError] = useState("");
+  const [captures, setCaptures] = useState<{ summary: string; director: string } | null>(null);
   const [busy, setBusy] = useState("");
-  // edit mode for prompts/captions (PLAN-UI phase 3)
+  const [error, setError] = useState("");
   const [editing, setEditing] = useState<"" | "prompt" | "caption">("");
   const [draft, setDraft] = useState("");
-  // inline playback for episodes that already have a rendered video
-  const [playing, setPlaying] = useState("");
-  const [videoSrc, setVideoSrc] = useState("");
-  const [videoError, setVideoError] = useState("");
-  // playback sizing: 1:1 pixels, full card width, viewport-fit, or 50% viewport
-  const [fitMode, setFitMode] = useState<VideoFit>("actual");
-  // remembered across sessions so the preferred size sticks
-  useEffect(() => {
-    try {
-      const stored = localStorage.getItem("video-fit");
-      if (stored === "actual" || stored === "full" || stored === "viewport" || stored === "half") {
-        setFitMode(stored);
-      }
-    } catch {
-      /* storage unavailable: default size is fine */
-    }
-  }, []);
-  const chooseFit = (mode: VideoFit) => {
-    setFitMode(mode);
-    try {
-      localStorage.setItem("video-fit", mode);
-    } catch {
-      /* best-effort */
-    }
-  };
-
-  /** Fit-option icon buttons shown next to the video heading. */
-  const fitButtons = (
-    <span class="fit-buttons" role="group" aria-label="video size">
-      {(
-        [
-          ["actual", "1:1", "actual size - no scaling"],
-          ["full", "⇔", "full card width"],
-          ["viewport", "⛶", "fit viewport height"],
-          ["half", "½", "half-viewport height"],
-        ] as [VideoFit, string, string][]
-      ).map(([mode, glyph, label]) => (
-        <button
-          key={mode}
-          type="button"
-          class={`fit-button small${fitMode === mode ? " active" : ""}`}
-          aria-pressed={fitMode === mode}
-          title={label}
-          onClick={() => chooseFit(mode)}
-        >
-          {glyph}
-        </button>
-      ))}
-    </span>
-  );
-
   const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    api
+      .getSeasonConfig(s.account, s.season)
+      .then(setCfg)
+      .catch(() => setCfg(null));
+    api
+      .artifactText(s.account, s.season, `prompt/${s.season}-summary.json`)
+      .then(setSummaryRaw)
+      .catch(() => setSummaryRaw("(no season summary yet - run the prompts workflow)"));
+  }, [s.account, s.season]);
 
   const load = useCallback(
     (episode: string) => {
-      const seq = ++loadSeqRef.current; // drops late responses when switching episodes fast
+      const seq = ++loadSeqRef.current; // drops late responses when switching fast
       setPromptText("");
       setCaptionText("");
-      setRequestText("");
-      setResponseText("");
-      setError("");
+      setEpisodeSummaryRaw("");
+      setCaptures(null);
       setEditing("");
       setDraft("");
-      setPlaying("");
+      setError("");
       if (!episode) return;
       api
         .promptText(s.account, s.season, episode)
@@ -2095,7 +2180,7 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
           if (loadSeqRef.current === seq) setPromptText(t);
         })
         .catch(() => {
-          if (loadSeqRef.current === seq) setPromptText("(no prompt file)");
+          if (loadSeqRef.current === seq) setPromptText("(no prompt file - run prompts)");
         });
       api
         .captionText(s.account, s.season, episode)
@@ -2103,37 +2188,46 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
           if (loadSeqRef.current === seq) setCaptionText(t);
         })
         .catch(() => {
-          if (loadSeqRef.current === seq) setCaptionText("(no caption file)");
+          if (loadSeqRef.current === seq) setCaptionText("(no caption file - run captions)");
         });
-      // provider wire captures load automatically so the section cards show
-      // their content right away (no toggle needed - sections collapse)
-      const wire = ((s.episodes.find((item) => item.id === episode)?.video ?? {}) as Record<
-        string,
-        unknown
-      >);
-      if (wire.wire_request) {
-        api
-          .requestJson(s.account, s.season, episode)
-          .then((text) => {
-            if (loadSeqRef.current === seq) setRequestText(text);
-          })
-          .catch(() => {
-            if (loadSeqRef.current === seq) setRequestText("(no captured request)");
-          });
-      }
-      if (wire.wire_response) {
-        api
-          .responseJson(s.account, s.season, episode)
-          .then((text) => {
-            if (loadSeqRef.current === seq) setResponseText(text);
-          })
-          .catch(() => {
-            if (loadSeqRef.current === seq) setResponseText("(no captured response)");
-          });
-      }
+      api
+        .artifactText(s.account, s.season, `prompt/${s.season}-${episode}-summary.json`)
+        .then((t) => {
+          if (loadSeqRef.current === seq) setEpisodeSummaryRaw(t);
+        })
+        .catch(() => {
+          if (loadSeqRef.current === seq)
+            setEpisodeSummaryRaw("(no per-episode guidelines yet - run prompts)");
+        });
+      // the real LLM payloads live as llm-request-*.json captures in prompt/;
+      // identify the episode's summary + director calls by marker phrases
+      (async () => {
+        try {
+          const files = await api.listArtifacts(s.account, s.season);
+          const caps = files
+            .filter((f) => f.path.startsWith("prompt/llm-request-"))
+            .sort((a, b) => (a.path < b.path ? 1 : -1)); // newest first
+          let summary = "";
+          let director = "";
+          for (const f of caps) {
+            if (summary && director) break;
+            const text = await api.artifactText(s.account, s.season, f.path);
+            if (!summary && text.includes(`Episode ${episode} covers`)) summary = text;
+            if (!director && text.includes(`Episode ${episode} is song seconds`)) director = text;
+          }
+          if (loadSeqRef.current === seq) setCaptures({ summary, director });
+        } catch {
+          if (loadSeqRef.current === seq) setCaptures({ summary: "", director: "" });
+        }
+      })();
     },
-    [s.account, s.season, s.episodes]
+    [s.account, s.season]
   );
+
+  function selectRow(ep: SeasonStatus["episodes"][number]) {
+    setSelected(ep.id === selected ? "" : ep.id);
+    load(ep.id === selected ? "" : ep.id);
+  }
 
   async function regenerate(kind: "prompts" | "caption") {
     setBusy(kind);
@@ -2175,6 +2269,379 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
       setBusy("");
     }
   }
+
+  /** Pretty-printed JSON view with a plain-text fallback. */
+  const renderJson = (raw: string) => {
+    try {
+      return <JsonPanel text={raw} />;
+    } catch {
+      return <div class="textpanel mono">{raw}</div>;
+    }
+  };
+
+  type SeasonDoc = { synopsis?: string; visual_direction?: string; motifs?: string[] };
+  type EpisodeDoc = { summary?: string; beats?: string[] };
+  const parseJson = <T,>(raw: string): T | null => {
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return null;
+    }
+  };
+  const summaryDoc = parseJson<SeasonDoc>(summaryRaw);
+  const episodeDoc = parseJson<EpisodeDoc>(episodeSummaryRaw);
+
+  return (
+    <>
+      <Card title="season guidelines" icon={<Icon glyph={Ico.book} />}>
+        {!s.prompts_exist ? (
+          <p class="muted">no prompt artifacts yet — run “prompts” in the workspace tab.</p>
+        ) : null}
+        <table class="kv">
+          <tbody>
+            <tr>
+              <td>song</td>
+              <td class="mono">{cfg?.song ?? "…"}</td>
+            </tr>
+            <tr>
+              <td>prompt hints</td>
+              <td>{cfg?.prompt_hints || "(none)"}</td>
+            </tr>
+            <tr>
+              <td>system instructions</td>
+              <td>{cfg?.system_instructions || "(none)"}</td>
+            </tr>
+            <tr>
+              <td>prompt instructions</td>
+              <td>{cfg?.prompt_instructions || "(none)"}</td>
+            </tr>
+          </tbody>
+        </table>
+      </Card>
+      <Card title="season series bible" icon={<Icon glyph={Ico.book} />}>
+        {summaryDoc ? (
+          <>
+            <h5>synopsis</h5>
+            <p>{summaryDoc.synopsis ?? ""}</p>
+            {summaryDoc.visual_direction ? (
+              <>
+                <h5>visual direction</h5>
+                <p>{summaryDoc.visual_direction}</p>
+              </>
+            ) : null}
+            {summaryDoc.motifs?.length ? (
+              <>
+                <h5>motifs</h5>
+                <ul>
+                  {summaryDoc.motifs.map((m) => (
+                    <li key={m}>{m}</li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+          </>
+        ) : (
+          <div class="textpanel mono">
+            {summaryRaw || "loading season summary…"}
+          </div>
+        )}
+      </Card>
+      <Card title="episodes" icon={<Icon glyph={Ico.film} />}>
+        {s.episodes.length === 0 ? (
+          <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
+        ) : (
+          <table class="video-table">
+            <thead>
+              <tr>
+                <th>episode</th>
+                <th>from</th>
+                <th>to</th>
+                <th>len</th>
+                <th>prompt</th>
+                <th>caption</th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.episodes.map((ep) => (
+                <tr
+                  key={ep.id}
+                  class={ep.id === selected ? "active" : ""}
+                  tabIndex={0}
+                  role="button"
+                  aria-pressed={ep.id === selected}
+                  onClick={() => selectRow(ep)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      selectRow(ep);
+                    }
+                  }}
+                >
+                  <td>{ep.id}</td>
+                  <td class="mono">{stamp(ep.start)}</td>
+                  <td class="mono">{stamp(ep.end)}</td>
+                  <td class="mono">{(ep.end - ep.start).toFixed(1)}s</td>
+                  <td>{ep.prompt_exists ? "✓" : "—"}</td>
+                  <td>{ep.caption_exists ? "✓" : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+      {selected ? (
+        <Card title="episode guidelines" icon={<Icon glyph={Ico.book} />}>
+          {episodeDoc ? (
+            <>
+              <p>{episodeDoc.summary ?? ""}</p>
+              <ul>
+                {(episodeDoc.beats ?? []).map((b) => (
+                  <li key={b}>{b}</li>
+                ))}
+              </ul>
+              <details style={{ marginTop: "8px" }}>
+                <summary class="muted">raw json</summary>
+                <div class="textpanel mono" style={{ marginTop: "6px" }}>
+                  {episodeSummaryRaw}
+                </div>
+              </details>
+            </>
+          ) : episodeSummaryRaw ? (
+            <p class="muted">{episodeSummaryRaw}</p>
+          ) : (
+            <p class="muted">loading…</p>
+          )}
+        </Card>
+      ) : null}
+      {selected && captures ? (
+        <Card title="llm prompts" icon={<Icon glyph={Ico.robot} />}>
+          {!captures.summary && !captures.director ? (
+            <p class="muted">no llm request captures for this episode.</p>
+          ) : (
+            <>
+              {captures.summary ? (
+                <details style={{ marginBottom: "8px" }}>
+                  <summary>episode-summary llm request (what generated the guidelines)</summary>
+                  <div style={{ marginTop: "6px" }}>{renderJson(captures.summary)}</div>
+                </details>
+              ) : null}
+              {captures.director ? (
+                <details>
+                  <summary>director llm request (what generated the episode prompt)</summary>
+                  <div style={{ marginTop: "6px" }}>{renderJson(captures.director)}</div>
+                </details>
+              ) : null}
+            </>
+          )}
+        </Card>
+      ) : null}
+      {selected ? (
+        <Card title="prompt" icon={<Icon glyph={Ico.text} />}>
+          <div class="row" style={{ margin: "0 0 10px" }}>
+            <button class="ico-btn" disabled={Boolean(busy)} onClick={() => regenerate("prompts")}>
+              <Icon glyph={Ico.refresh} />
+              {busy === "prompts" ? "regenerating…" : "regenerate prompt"}
+            </button>
+            {editing === "prompt" ? (
+              <>
+                {draft !== promptText ? <span class="muted">• unsaved changes</span> : null}
+                <button class="accent ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
+                  <Icon glyph={Ico.check} />
+                  {busy === "save" ? "saving…" : "save"}
+                </button>
+                <button class="ico-btn" onClick={() => startEdit("prompt")} title="reset to saved text">
+                  <Icon glyph={Ico.undo} />
+                  reset
+                </button>
+                <button class="ico-btn" onClick={() => setEditing("")}>
+                  <Icon glyph={Ico.close} />
+                  cancel
+                </button>
+              </>
+            ) : (
+              <button class="ico-btn" onClick={() => startEdit("prompt")}>
+                <Icon glyph={Ico.pencil} />
+                edit
+              </button>
+            )}
+          </div>
+          {editing === "prompt" ? (
+            <textarea
+              class="mono"
+              rows={12}
+              value={draft}
+              onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)}
+            />
+          ) : (
+            <>
+              <PromptHeader
+                text={promptText}
+                file={`${s.account}/${s.season}/prompt/${s.season}-${selected}.txt`}
+              />
+              <div class="textpanel mono prompt-body">
+                {promptBody(promptText)
+                  .split("\n")
+                  .map((line, i) =>
+                    line.trim() ? (
+                      <p class="prompt-cut" key={i}>
+                        {line}
+                      </p>
+                    ) : (
+                      // blank separator lines: add vertical space only
+                      <span class="prompt-gap" key={i}>
+                        {"\n"}
+                      </span>
+                    )
+                  )}
+              </div>
+            </>
+          )}
+        </Card>
+      ) : null}
+      {selected ? (
+        <Card title="caption" icon={<Icon glyph={Ico.text} />}>
+          <div class="row" style={{ margin: "0 0 10px" }}>
+            <button class="ico-btn" disabled={Boolean(busy)} onClick={() => regenerate("caption")}>
+              <Icon glyph={Ico.refresh} />
+              {busy === "caption" ? "regenerating…" : "regenerate caption"}
+            </button>
+            {editing === "caption" ? (
+              <>
+                {draft !== captionText ? <span class="muted">• unsaved changes</span> : null}
+                <button class="accent ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
+                  <Icon glyph={Ico.check} />
+                  {busy === "save" ? "saving…" : "save"}
+                </button>
+                <button class="ico-btn" onClick={() => startEdit("caption")} title="reset to saved text">
+                  <Icon glyph={Ico.undo} />
+                  reset
+                </button>
+                <button class="ico-btn" onClick={() => setEditing("")}>
+                  <Icon glyph={Ico.close} />
+                  cancel
+                </button>
+              </>
+            ) : (
+              <button class="ico-btn" onClick={() => startEdit("caption")}>
+                <Icon glyph={Ico.pencil} />
+                edit
+              </button>
+            )}
+          </div>
+          {editing === "caption" ? (
+            <textarea
+              class="mono"
+              rows={6}
+              value={draft}
+              onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)}
+            />
+          ) : (
+            <div class="textpanel mono">{captionText}</div>
+          )}
+        </Card>
+      ) : null}
+      <ErrorText error={error} />
+    </>
+  );
+}
+
+function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
+  const s = props.status;
+  const [selected, setSelected] = useState<string>("");
+  const [requestText, setRequestText] = useState("");
+  const [responseText, setResponseText] = useState("");
+  const [error, setError] = useState("");
+  // inline playback for episodes that already have a rendered video
+  const [playing, setPlaying] = useState("");
+  const [videoSrc, setVideoSrc] = useState("");
+  const [videoError, setVideoError] = useState("");
+  // playback sizing: 1:1 pixels, full card width, viewport-fit, or 50% viewport
+  const [fitMode, setFitMode] = useState<VideoFit>("actual");
+  // remembered across sessions so the preferred size sticks
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem("video-fit");
+      if (stored === "actual" || stored === "full" || stored === "viewport" || stored === "half") {
+        setFitMode(stored);
+      }
+    } catch {
+      /* storage unavailable: default size is fine */
+    }
+  }, []);
+  const chooseFit = (mode: VideoFit) => {
+    setFitMode(mode);
+    try {
+      localStorage.setItem("video-fit", mode);
+    } catch {
+      /* best-effort */
+    }
+  };
+
+  /** Fit-option icon buttons shown next to the video heading. */
+  const fitButtons = (
+    <span class="fit-buttons" role="group" aria-label="video size">
+      {(
+        [
+          ["actual", "1:1", "actual size - no scaling"],
+          ["full", Ico.expandHorizontal, "full card width"],
+          ["viewport", Ico.fullscreen, "fit viewport height"],
+          ["half", Ico.expandVertical, "half-viewport height"],
+        ] as [VideoFit, string, string][]
+      ).map(([mode, glyph, label]) => (
+        <button
+          key={mode}
+          type="button"
+          class={`ico-btn fit-button small${fitMode === mode ? " active" : ""}`}
+          aria-pressed={fitMode === mode}
+          title={label}
+          onClick={() => chooseFit(mode)}
+        >
+          {/* PUA glyph -> icon component; plain label text ("1:1") stays as-is */}
+          {(glyph.codePointAt(0) ?? 0) >= 0xf0000 ? <Icon glyph={glyph} /> : glyph}
+        </button>
+      ))}
+    </span>
+  );
+
+  const loadSeqRef = useRef(0);
+
+  const load = useCallback(
+    (episode: string) => {
+      const seq = ++loadSeqRef.current; // drops late responses when switching episodes fast
+      setRequestText("");
+      setResponseText("");
+      setError("");
+      setPlaying("");
+      if (!episode) return;
+      // provider wire captures load automatically so the section cards show
+      // their content right away (no toggle needed - sections collapse)
+      const wire = ((s.episodes.find((item) => item.id === episode)?.video ?? {}) as Record<
+        string,
+        unknown
+      >);
+      if (wire.wire_request) {
+        api
+          .requestJson(s.account, s.season, episode)
+          .then((text) => {
+            if (loadSeqRef.current === seq) setRequestText(text);
+          })
+          .catch(() => {
+            if (loadSeqRef.current === seq) setRequestText("(no captured request)");
+          });
+      }
+      if (wire.wire_response) {
+        api
+          .responseJson(s.account, s.season, episode)
+          .then((text) => {
+            if (loadSeqRef.current === seq) setResponseText(text);
+          })
+          .catch(() => {
+            if (loadSeqRef.current === seq) setResponseText("(no captured response)");
+          });
+      }
+    },
+    [s.account, s.season, s.episodes]
+  );
 
   /** A wire request exists when the manifest entry carries wire_request. */
   function hasRequest(episode: string): boolean {
@@ -2283,7 +2750,7 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
 
   return (
     <>
-      <Card title="videos">
+      <Card title="videos" icon={<Icon glyph={Ico.video} />}>
         {s.episodes.length === 0 && s.videos.length === 0 ? (
           <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
         ) : (
@@ -2374,8 +2841,8 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
         )}
       </Card>
           {selEp ? (
-            <Card title="provider details">
-              <table>
+            <Card title="provider details" icon={<Icon glyph={Ico.network} />}>
+              <table class="kv">
                 <tbody>
                   <tr>
                     <td>state</td>
@@ -2420,11 +2887,11 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
             </Card>
           ) : null}
           {detailName ? (
-            <Card title="video details">
+            <Card title="video details" icon={<Icon glyph={Ico.fileVideo} />}>
               {videoDetailError ? (
                 <ErrorText error={videoDetailError} />
               ) : videoDetail ? (
-                <table>
+                <table class="kv">
                   <tbody>
                     <tr>
                       <td>file</td>
@@ -2488,22 +2955,32 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
             </Card>
           ) : null}
           {selEp || selFile ? (
-            <Card title="video">
+            /* flush (title-free) card: the video itself is edge-to-edge, like
+               the audio tab's flush waveform panels; the file meta line and
+               controls float as overlays on top of the media */
+            <Card class="flush">
               {detailName ? (
                 <>
-                  {selFile ? (
-                    <p class="muted">
-                      {selFile.name} · {Math.round(selFile.size / 1024 / 1024)} MB ·{" "}
-                      <Badge state={selFile.state} />
-                    </p>
-                  ) : null}
-                  <div class="video-controls-row">
-                    <div class="row" style={{ marginLeft: "auto" }}>
+                  {/* one overlay row on top: file meta left, size/fit controls
+                      + hide button on the right */}
+                  <div class="video-overlay-top">
+                    {selFile ? (
+                      <>
+                        <span class="mono muted">
+                          {selFile.name} · {Math.round(selFile.size / 1024 / 1024)} MB
+                        </span>
+                        <Badge state={selFile.state} />
+                      </>
+                    ) : (
+                      <span />
+                    )}
+                    <span class="video-overlay-right">
                       {fitButtons}
-                      <button class="subtle small" onClick={() => setPlaying("")}>
+                      <button class="subtle small ico-btn" onClick={() => setPlaying("")}>
+                        <Icon glyph={Ico.eyeOff} />
                         hide video
                       </button>
-                    </div>
+                    </span>
                   </div>
                   {videoError ? (
                     <ErrorText error={videoError} />
@@ -2517,9 +2994,9 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
                 </>
               ) : (
                 <div class="video-controls-row">
-                  <div class="row" style={{ marginLeft: "auto" }}>
-                    {fitButtons}
-                    <button onClick={() => setPlaying(videoFile(selected))}>
+                  <div class="row">
+                    <button class="ico-btn" onClick={() => setPlaying(videoFile(selected))}>
+                      <Icon glyph={Ico.play} />
                       play {videoFile(selected)}
                     </button>
                   </div>
@@ -2527,74 +3004,8 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
               )}
             </Card>
           ) : null}
-          {selEp ? (
-            <Card title="prompt">
-              <div class="row" style={{ margin: "0 0 10px" }}>
-                <button disabled={Boolean(busy)} onClick={() => regenerate("prompts")}>
-                  {busy === "prompts" ? "regenerating…" : "regenerate prompt"}
-                </button>
-                {editing === "prompt" ? (
-                  <>
-                    {draft !== promptText ? <span class="muted">• unsaved changes</span> : null}
-                    <button class="accent" disabled={Boolean(busy)} onClick={saveEdit}>
-                      {busy === "save" ? "saving…" : "save"}
-                    </button>
-                    <button onClick={() => startEdit("prompt")} title="reset to saved text">
-                      reset
-                    </button>
-                    <button onClick={() => setEditing("")}>cancel</button>
-                  </>
-                ) : (
-                  <button onClick={() => startEdit("prompt")}>edit</button>
-                )}
-              </div>
-              {editing === "prompt" ? (
-                <textarea
-                  class="mono"
-                  rows={12}
-                  value={draft}
-                  onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)}
-                />
-              ) : (
-                <div class="textpanel mono">{promptText}</div>
-              )}
-            </Card>
-          ) : null}
-          {selEp ? (
-            <Card title="caption">
-              <div class="row" style={{ margin: "0 0 10px" }}>
-                <button disabled={Boolean(busy)} onClick={() => regenerate("caption")}>
-                  {busy === "caption" ? "regenerating…" : "regenerate caption"}
-                </button>
-                {editing === "caption" ? (
-                  <>
-                    {draft !== captionText ? <span class="muted">• unsaved changes</span> : null}
-                    <button class="accent" disabled={Boolean(busy)} onClick={saveEdit}>
-                      {busy === "save" ? "saving…" : "save"}
-                    </button>
-                    <button onClick={() => startEdit("caption")} title="reset to saved text">
-                      reset
-                    </button>
-                    <button onClick={() => setEditing("")}>cancel</button>
-                  </>
-                ) : (
-                  <button onClick={() => startEdit("caption")}>edit</button>
-                )}
-              </div>
-              {editing === "caption" ? (
-                <textarea
-                  class="mono"
-                  rows={6}
-                  value={draft}
-                  onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)}
-                />
-              ) : (
-                <div class="textpanel mono">{captionText}</div>
-              )}
-            </Card>
-          ) : null}
           {selEp && hasRequest(selected) ? (
-            <Card title="provider request">
+            <Card title="provider request" icon={<Icon glyph={Ico.upload} />}>
               {requestText ? (
                 <JsonPanel text={requestText} />
               ) : (
@@ -2603,7 +3014,7 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void }) {
             </Card>
           ) : null}
           {selEp && hasResponse(selected) ? (
-            <Card title="provider response">
+            <Card title="provider response" icon={<Icon glyph={Ico.download} />}>
               {responseText ? (
                 <JsonPanel text={responseText} />
               ) : (
@@ -2620,7 +3031,7 @@ function RunsTab(props: { status: SeasonStatus }) {
   const runs = props.status.runs;
   const [logFor, setLogFor] = useState<string>("");
   return (
-    <Card title="run history">
+    <Card title="run history" icon={<Icon glyph={Ico.history} />}>
       {runs.length === 0 ? (
         <p class="muted">no runs for this season yet.</p>
       ) : (
@@ -2649,7 +3060,12 @@ function RunsTab(props: { status: SeasonStatus }) {
                 <td>{r.error}</td>
                 <td>
                   {r.log_exists ? (
-                    <button style={{ padding: "3px 10px", fontSize: "12px" }} onClick={() => setLogFor(r.id)}>
+                    <button
+                      class="ico-btn"
+                      style={{ padding: "3px 10px", fontSize: "12px" }}
+                      onClick={() => setLogFor(r.id)}
+                    >
+                      <Icon glyph={Ico.clipboard} />
                       log
                     </button>
                   ) : null}
@@ -2686,7 +3102,12 @@ function RunLogModal(props: { runId: string; onClose: () => void }) {
     <div class="textpanel" style={{ marginTop: "12px" }}>
       <div class="row" style={{ justifyContent: "space-between", marginBottom: "8px" }}>
         <strong class="mono">{props.runId}</strong>
-        <button style={{ padding: "3px 10px", fontSize: "12px" }} onClick={props.onClose}>
+        <button
+          class="ico-btn"
+          style={{ padding: "3px 10px", fontSize: "12px" }}
+          onClick={props.onClose}
+        >
+          <Icon glyph={Ico.close} />
           close
         </button>
       </div>
@@ -2747,7 +3168,9 @@ function ArtifactsTab(props: { status: SeasonStatus }) {
                   title={f.path}
                 >
                   <ArtifactImage account={s.account} season={s.season} path={f.path} />
-                  <div class="muted">{f.path.split("/").pop()}</div>
+                  <div class="muted">
+                    <Icon glyph={iconForPath(f.path)} /> {f.path.split("/").pop()}
+                  </div>
                 </button>
               ))}
           </div>
@@ -2762,7 +3185,9 @@ function ArtifactsTab(props: { status: SeasonStatus }) {
                   onClick={() => setSelected(f.path)}
                   title={f.path}
                 >
-                  <span class="name">{f.path.split("/").pop()}</span>
+                  <span class="name">
+                    <Icon glyph={iconForPath(f.path)} /> {f.path.split("/").pop()}
+                  </span>
                   <span class="meta">{Math.round(f.size / 1024)} KB</span>
                 </button>
               </li>
@@ -2771,7 +3196,7 @@ function ArtifactsTab(props: { status: SeasonStatus }) {
         </Card>
       ))}
       {selected ? (
-        <Card title="viewer">
+        <Card title="viewer" icon={<Icon glyph={Ico.eye} />}>
           <ArtifactViewer account={s.account} season={s.season} path={selected} />
         </Card>
       ) : null}

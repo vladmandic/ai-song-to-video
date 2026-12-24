@@ -117,7 +117,7 @@ project/
   <account>/
     config.json                  # account config
     <season>/                    # s01..s99
-      config.json                # season config (model, episodes, theme hint)
+      config.json                # season config (model, episodes, prompt hints, instructions)
       audio/                     # source audio, analysis, episode segments
       prompt/                    # per-episode prompt files
       image/                     # character + style images

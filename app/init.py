@@ -53,7 +53,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--provider-model", default=DEFAULT_PROVIDER_MODEL)
     parser.add_argument("--resolution", default=DEFAULT_RESOLUTION)
     parser.add_argument("--aspect-ratio", default=DEFAULT_ASPECT_RATIO)
-    parser.add_argument("--theme", default="", help="optional season theme/plot hint")
+    parser.add_argument(
+        "--prompt-hints", default="", help="optional season plot/theme hints for prompts"
+    )
+    parser.add_argument(
+        "--system-instructions",
+        default="",
+        help="prompts workflow: appended to every system prompt",
+    )
+    parser.add_argument(
+        "--prompt-instructions",
+        default="",
+        help="prompts workflow: appended to every user prompt",
+    )
+    parser.add_argument(
+        "--character-name",
+        default="",
+        help="manual character name; when empty an LLM invents one from the image",
+    )
     parser.add_argument("--llm-base-url", default=DEFAULT_LLM_BASE_URL)
     parser.add_argument("--llm-model", default=DEFAULT_LLM_MODEL)
     parser.add_argument("--force", action="store_true", help="re-initialize even if season exists")
@@ -216,7 +233,10 @@ def initialize(args: argparse.Namespace) -> Path:
         episode_count=episodes,
         episode_duration=args.episode_duration,
         auto_episodes=episode_spec is None,
-        theme=args.theme,
+        prompt_hints=args.prompt_hints,
+        system_instructions=args.system_instructions,
+        prompt_instructions=args.prompt_instructions,
+        character_name=args.character_name,
         song=audio_src.stem,
         song_file=f"{song_stem}.mp3",
         video_file=video_file,
