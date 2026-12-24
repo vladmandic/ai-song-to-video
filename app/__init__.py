@@ -16,4 +16,6 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(msg)
 
 
+# 'main' is lazily exposed via __getattr__ above
+# pylint: disable-next=undefined-all-variable
 __all__ = ["main"]

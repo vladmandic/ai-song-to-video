@@ -131,9 +131,6 @@ class RunRegistry:
         return sorted(runs, key=lambda r: r.started_at, reverse=True)
 
 
-_registry: RunRegistry | None = None
-
-
 def _root(request: Request) -> Path:
     return Path(request.app.state.project_root)
 
@@ -171,7 +168,9 @@ def _run_workflow(
                 "succeeded" if code == 0 else "failed",
                 "" if code == 0 else f"exit code {code}",
             )
-        except Exception as exc:  # workflow errors surface through the run record
+        # workflow errors surface through the run record
+        # pylint: disable-next=broad-exception-caught
+        except Exception as exc:
             log.warning("run %s failed: %s", run.id, exc)
             registry.update(run.id, "failed", str(exc))
     finally:
@@ -235,9 +234,7 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
             root, account, season, body.force, caption.normalize_tags(body.tags)
         )
     if workflow == "video":
-        from app import video
-
-        return video.video(
+        return video_tools.video(
             root,
             account,
             season,
@@ -707,7 +704,7 @@ def create_app(project_root: Path) -> FastAPI:
             raise HTTPException(status_code=400, detail=f"unreadable season config: {exc}") from exc
         updates = body.model_dump()
         try:
-            config._validate_season_fields(path, updates)
+            config._validate_season_fields(path, updates)  # pylint: disable=protected-access
         except ConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         data.update(updates)
@@ -753,11 +750,9 @@ def create_app(project_root: Path) -> FastAPI:
         dirs = _season_dirs(request, account, season)
         episodes_path = dirs["analysis"] / "episodes.json"
         episodes: list[models.EpisodeStatus] = []
-        from app import video as video_module
-
         # episodes generated before wire capture never wrote response sidecars;
         # rebuild them from the manifest so the UI can show requests/responses
-        video_module.backfill_wire_responses(dirs, season)
+        video_tools.backfill_wire_responses(dirs, season)
         manifest_file = dirs["video"] / "manifest.json"
         manifest_entries: dict[str, Any] = {}
         if manifest_file.is_file():
@@ -799,8 +794,6 @@ def create_app(project_root: Path) -> FastAPI:
             for p in sorted(dirs["prompt"].glob(f"{season}-e*.txt"))
             if not p.name.endswith(".caption.txt")
         ]
-        from app import video as video_module
-
         manifest_by_file = {}
         for value in manifest_entries.values():
             name = str(value.get("file", "") or "")
@@ -814,7 +807,7 @@ def create_app(project_root: Path) -> FastAPI:
                 state = str(entry.get("compress", "") or "done")
                 if state == "pending":
                     state = "manual"
-                if state == "done" and not video_module.is_av1(p):
+                if state == "done" and not video_tools.is_av1(p):
                     state = "manual"  # marked done but not AV1: imported by hand
             elif p.stem.endswith("-full"):
                 state = "manual"  # concatenated season file, not per-episode output

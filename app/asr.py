@@ -19,12 +19,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from app import config, timing
-
-if TYPE_CHECKING:
-    import torch  # pyrefly: ignore[missing-import]
 from app import ffmpeg as ffmpeg_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
+
+if TYPE_CHECKING:
+    import torch  # pyrefly: ignore[missing-import]
 
 VOCALS_SR = 16000  # 16 kHz mono: small and lossless enough for ASR (PLAN-2 decision)
 STEM_FORMAT = "mp3"  # separated stems are written as mp3, not wav
@@ -292,7 +292,8 @@ def run_asr(args: argparse.Namespace) -> int:
     log.info("asr device: %s", device)
 
     try:
-        import src  # noqa: F401  (fail fast with a friendly message, not a traceback)
+        # fail fast with a friendly message, not a traceback
+        import src  # noqa: F401  # pylint: disable=unused-import
     except ImportError as exc:
         msg = f"asr deps missing ({exc}); install with: uv sync --extra asr"
         raise ConfigError(msg) from exc

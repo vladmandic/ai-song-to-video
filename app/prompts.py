@@ -323,7 +323,6 @@ def render_prompt(
     cfg: Any,
     sequences: list[dict[str, Any]],
     hints: list[tuple[float, float, str]],
-    ref_audio: bool = False,
     lyric_uses: list[str] | None = None,
 ) -> str:
     """Full prompt file: header, separator, body, sha256 self-check line."""
@@ -383,9 +382,7 @@ def validate_episode_summary(data: Any) -> dict[str, Any]:
     return data
 
 
-def format_arc(
-    season_summary: dict[str, Any], episode_id: str, episodes: list[dict[str, Any]]
-) -> dict[str, Any]:
+def format_arc(episode_id: str, episodes: list[dict[str, Any]]) -> dict[str, Any]:
     """Position *episode_id* within the season's episode list.
 
     Returns {"index": 1-based position, "total": episode count, "id": id};
@@ -758,7 +755,6 @@ def _prompt_for_episode(
         cfg,
         sequences,
         hints,
-        ref_audio=ref_audio,
         lyric_uses=lyric_uses,
     )
 
@@ -864,7 +860,7 @@ def prompts(
             if out.is_file() and not force and not dry_run:
                 log.info('skip existing file="%s" (--force to redo)', out.name)
                 continue
-            position = format_arc(season_summary, episode_id, episodes)
+            position = format_arc(episode_id, episodes)
             prior_lines = format_prior_arc(prior) or None
             start, end = float(episode["start"]), float(episode["end"])
             hints = extract_lyric_hints(aligned, start, end) if aligned else []

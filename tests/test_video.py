@@ -33,6 +33,8 @@ class FakeCfg:
     song_file: str = "testacc-s01-song.mp3"
     aspect_ratio: str = "9:16"
     episode_duration: float = 15.0
+    provider: str = "pixverse"
+    provider_model: str = "v7"
 
 
 class TestClampDuration:
@@ -72,7 +74,7 @@ class TestManifestRoundtrip:
         assert loaded.entries["e01"].prompt_sha256 == "abc"
 
     def test_load_missing_is_empty(self, tmp_path):
-        assert load_manifest({"video": tmp_path}).entries == {}
+        assert not load_manifest({"video": tmp_path}).entries
 
     def test_unknown_fields_ignored(self, tmp_path):
         path = tmp_path / "manifest.json"
@@ -123,7 +125,7 @@ class TestPlanJobs:
             ["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False
         )
         assert failures == 0
-        assert jobs == []
+        assert not jobs
 
     def test_failed_entry_queued(self, tmp_path):
         prompt_dir = self._setup(tmp_path)
@@ -231,10 +233,8 @@ class TestRequestKwargs:
 
 
 class TestCaptureWireRequest:
-    def test_writes_json_with_stubbed_image(self, tmp_path, monkeypatch):
+    def test_writes_json_with_stubbed_image(self, tmp_path):
         cfg = FakeCfg()
-        cfg.provider = "pixverse"  # type: ignore[attr-defined]
-        cfg.provider_model = "v7"  # type: ignore[attr-defined]
         image = tmp_path / "char.jpg"
         image.write_bytes(b"y" * 64)
         dirs = {"video": tmp_path}
@@ -399,12 +399,12 @@ class TestMaybeConcatFull:
         dirs, manifest, episodes = self._setup(tmp_path)
         calls: list[str] = []
 
-        def fake_concat(parts, out):
+        def fake_concat(_parts, out):
             calls.append("concat")
             out.write_bytes(b"full-video")
             return out
 
-        def fake_mux(video, audio, out):
+        def fake_mux(_video, _audio, out):
             calls.append("mux")
             out.write_bytes(b"full-with-song")
             return out
@@ -426,7 +426,7 @@ class TestMaybeConcatFull:
         (tmp_path / "song.mp3").unlink()
         calls: list[str] = []
 
-        def fake_concat(parts, out):
+        def fake_concat(_parts, out):
             calls.append("concat")
             out.write_bytes(b"full-video")
             return out
@@ -464,7 +464,7 @@ class TestRefAudio:
     def test_build_audio_references_cached_upload(self, tmp_path, monkeypatch) -> None:
         segment = tmp_path / "e01-seg.mp3"
         segment.write_bytes(b"ID3-fake")
-        video_module._AUDIO_MEDIA_ID_CACHE.clear()
+        video_module._AUDIO_MEDIA_ID_CACHE.clear()  # pylint: disable=protected-access
         uploads: list[str] = []
 
         class FakeUploader:
@@ -478,8 +478,8 @@ class TestRefAudio:
         assert first == [{"ref_name": "sound", "audio_media_id": 55}]
         assert second == first  # served from the per-file cache
         assert uploads == [str(segment)]  # uploaded exactly once
-        assert video_module.build_audio_references(None) == []
-        video_module._AUDIO_MEDIA_ID_CACHE.clear()
+        assert not video_module.build_audio_references(None)
+        video_module._AUDIO_MEDIA_ID_CACHE.clear()  # pylint: disable=protected-access
 
     def test_episode_vocals_clip_reuses_fresh_cut(self, tmp_path, monkeypatch) -> None:
         stem = tmp_path / "song-vocals.mp3"
@@ -490,6 +490,8 @@ class TestRefAudio:
 
         monkeypatch.setattr(video_module.ffmpeg_tools, "ensure_available", lambda: "ffmpeg")
 
+        # summary/quiet mirror ffmpeg.run's signature and are called by keyword
+        # pylint: disable-next=unused-argument
         def fake_run(args: list[str], summary: str | None = None, quiet: bool = False) -> str:
             cuts.append(args)
             Path(str(args[-1])).write_bytes(b"cut")  # emulate ffmpeg's output

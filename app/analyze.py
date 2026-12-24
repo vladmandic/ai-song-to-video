@@ -805,11 +805,7 @@ def _load_json_object(path: Path) -> dict[str, Any]:
 
 
 def _beat_snap(
-    cfg: Any,
-    dirs: dict[str, Path],
-    song: Path,
-    spans: list[tuple[float, float]],
-    grid: dict[str, Any],
+    cfg: Any, spans: list[tuple[float, float]], grid: dict[str, Any]
 ) -> list[tuple[float, float]]:
     """Snap episode starts onto the madmom beat/bar grid; no-op without it.
 
@@ -880,7 +876,7 @@ def _load_or_request_episodes(
                 # where they land closer (no-op without a fresh artifact)
                 grid = load_madmom_beats(dirs, song)
                 if grid:
-                    snapped = _beat_snap(cfg, dirs, song, snapped, grid)
+                    snapped = _beat_snap(cfg, snapped, grid)
                 if snapped:
                     _open_first_episode(cut_points, snapped, cfg.episode_duration)
             changed = any(sa != sb for sa, sb in itertools.zip_longest(spans, snapped))
@@ -909,7 +905,7 @@ def _load_or_request_episodes(
         # selection, boundaries snapped to cut points, full start-to-end coverage
         cut_points = _cut_points(cfg, dirs, song, video_only)
         tiles = tile_episodes(cut_points, cfg.episode_count, cfg.episode_duration, total)
-        return _entries_from_spans(cfg, dirs, tiles, episodes_path)
+        return _entries_from_spans(dirs, tiles, episodes_path)
     prompt = (
         f"Track duration: {total:.2f}s. Insights: {json.dumps(insights)}.\n"
         f"Pick {cfg.episode_count} episode segments of about {cfg.episode_duration:.0f}s each "
@@ -936,13 +932,13 @@ def _load_or_request_episodes(
     # then prefer the madmom beat/bar grid when available; falls back silently
     grid = load_madmom_beats(dirs, song)
     if grid:
-        spans = _beat_snap(cfg, dirs, song, spans, grid)
+        spans = _beat_snap(cfg, spans, grid)
     _open_first_episode(cut_points, spans, cfg.episode_duration)
-    return _entries_from_spans(cfg, dirs, spans, episodes_path)
+    return _entries_from_spans(dirs, spans, episodes_path)
 
 
 def _entries_from_spans(
-    cfg: Any, dirs: dict[str, Path], spans: list[tuple[float, float]], episodes_path: Path
+    dirs: dict[str, Path], spans: list[tuple[float, float]], episodes_path: Path
 ) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for index, (start, end) in enumerate(spans, start=1):

@@ -191,7 +191,7 @@ def test_parse_telemetry_section() -> None:
         "flux_avg": 12.5,
         "flux_max": 99.0,
     }
-    assert _parse_telemetry_section("spectral", "centroid: n/a\n") == {}
+    assert not _parse_telemetry_section("spectral", "centroid: n/a\n")
 
 
 def test_chromagram_and_key_estimation() -> None:
@@ -382,7 +382,6 @@ def test_open_first_episode_needs_confirmation() -> None:
 
 
 def test_parse_episodes() -> None:
-    from app.config import ConfigError
     from app.init import _parse_episodes
 
     assert _parse_episodes("8") == 8

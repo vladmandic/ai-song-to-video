@@ -138,7 +138,7 @@ class TestBeatSnap:
         bars = [15.2]
         grid["beats"] = beats
         grid["downbeats"] = bars
-        result = _beat_snap(_FakeCfg(), {}, None, spans, grid)  # type: ignore[arg-type]
+        result = _beat_snap(_FakeCfg(), spans, grid)
         # expected bar = 60/120*4 = 2.0; measured 9.0 -> not usable_bars
         assert result[0][0] == 15.1
 
@@ -148,7 +148,7 @@ class TestBeatSnap:
         grid["beats"] = [15.0 + 0.5 * i for i in range(12)]
         grid["downbeats"] = [15.0 + 2.0 * i for i in range(5)]
         snaps_span = [(14.98, 30.03)]  # nearest bar 15.0 is 0.02 away, within window
-        result = _beat_snap(_FakeCfg(), {}, None, snaps_span, grid)  # type: ignore[arg-type]
+        result = _beat_snap(_FakeCfg(), snaps_span, grid)
         assert result[0][0] == 15.0
 
 

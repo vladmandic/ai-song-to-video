@@ -19,7 +19,7 @@ import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -97,7 +97,7 @@ class Manifest:
             raise ConfigError(msg)
         manifest = Manifest(version=version)
         for key, value in (data.get("entries") or {}).items():
-            known = {f for f in EpisodeEntry.__dataclass_fields__}
+            known = {f.name for f in fields(EpisodeEntry)}
             manifest.entries[key] = EpisodeEntry(**{k: v for k, v in value.items() if k in known})
         return manifest
 
@@ -479,7 +479,7 @@ def _submit_with_refs(
                 image_references=references,
                 **base_kwargs,
             )
-        except Exception as exc:
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             if not _is_busy_error(exc) or attempt == SUBMIT_MAX_ATTEMPTS:
                 raise
             wait = min(delay, SUBMIT_RETRY_MAX_DELAY) + random.uniform(0.0, delay * 0.25)
@@ -522,7 +522,9 @@ def submit_episode(
             ref_audio,
             vocals,
         )
-    except Exception as exc:  # provider rejects data URI refs -> upload once
+    # provider rejects data URI refs -> upload once
+    # pylint: disable-next=broad-exception-caught
+    except Exception as exc:
         if _is_busy_error(exc):
             raise
         # provider errors can embed the whole request (the base64 data URI is
@@ -771,7 +773,9 @@ def run_episode(
             response = submit_episode(
                 adapter, cfg, body, char_image, duration, quality, ref_path, vocal_clip
             )
-        except Exception as exc:  # provider exceptions are per-episode failures
+        # provider exceptions are per-episode failures
+        # pylint: disable-next=broad-exception-caught
+        except Exception as exc:
             entry.status = "failed"
             entry.error = str(exc)
             log.error("%s: generation failed: %s", episode, exc)
@@ -780,9 +784,9 @@ def run_episode(
         entry.request_id = response.request_id
         urls = response.media_urls
         entry.url = urls[0] if urls else None
-        credits = _extract_credits(response)
-        if credits is not None:
-            entry.credits = credits
+        credits_used = _extract_credits(response)
+        if credits_used is not None:
+            entry.credits = credits_used
         entry.wire_response = capture_wire_response(dirs, episode, cfg.season, response)
         if response.status != "completed" or not response.bytes:
             entry.status = "failed"

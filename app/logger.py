@@ -134,13 +134,14 @@ def init(log_file: str = "socials.log"):
 
     logging.TRACE = 25  # ty: ignore[missing-attribute] # pyrefly: ignore[missing-attribute]
     logging.addLevelName(logging.TRACE, "TRACE")  # ty: ignore # pyrefly: ignore
-    logging.Logger.trace = partialmethod(logging.Logger.log, logging.TRACE)  # ty: ignore # pyrefly: ignore
+    logger_trace = partialmethod(logging.Logger.log, logging.TRACE)  # ty: ignore # pyrefly: ignore
+    logging.Logger.trace = logger_trace  # ty: ignore # pyrefly: ignore
     logging.trace = partial(logging.log, logging.TRACE)  # ty: ignore # pyrefly: ignore
 
     level = logging.DEBUG
     log.setLevel(logging.DEBUG)  # log to file is always at level debug
     log.print = rprint  # ty: ignore[missing-attribute] # pyrefly: ignore[missing-attribute]
-    log.install = install_traceback  # ty: ignore[missing-attribute] # pyrefly: ignore[missing-attribute]
+    log.install = install_traceback  # ty: ignore # pyrefly: ignore
     log.init = init  # ty: ignore[missing-attribute] # pyrefly: ignore[missing-attribute]
 
     Padding.__rich_console__ = override_padding

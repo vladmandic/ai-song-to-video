@@ -68,9 +68,10 @@ The `madmom` submodule needs its Cython extensions built once per machine
 
 ### Checks
 
-All checks are scoped to `app/` only; `client/` and `lyrics/` manage their own
-linting and are excluded via `extend-exclude`, `[tool.ty.src]`, and
-`project-includes`. Run all of them after every change:
+All checks are scoped to `app/` only (pylint also covers `tests/`); `client/`
+and `lyrics/` manage their own linting and are excluded via `extend-exclude`,
+`[tool.ty.src]`, `project-includes`, and pylint's `ignore-paths`. Run all of
+them after every change:
 
 ```bash
 uv run ruff check
@@ -78,7 +79,13 @@ uv run ruff format --check app tests
 uv run pytest -q
 uv run ty check
 uv run pyrefly check
+uv run pylint app tests
 ```
+
+Pylint config lives in `[tool.pylint.*]` in `pyproject.toml`; the `disable`
+list documents why each suppressed check stays off (conventions of this repo).
+Note: pylint 4.x has no `per-file-ignores` option - test files suppress their
+pytest-fixture noise with module-top `# pylint: disable=` pragmas.
 
 Web client checks (from `web/`): `npm run lint` (eslint, flat config),
 `npm test` (vitest), and `npm run build` (type-checks with tsc + bundles to

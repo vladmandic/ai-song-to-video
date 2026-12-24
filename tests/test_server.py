@@ -3,6 +3,10 @@
 No ffmpeg/LLM/network: workflow functions are monkeypatched.
 """
 
+# fixtures shadow module names, signature-mirroring fakes ignore params, and
+# ruff/pylint disagree on which section the app package lives in
+# pylint: disable=redefined-outer-name,unused-argument,wrong-import-order
+
 from __future__ import annotations
 
 import json
@@ -281,7 +285,8 @@ class TestPhase7Endpoints:
 
         response = client.get("/api/v1/projects/acc/seasons/s01/export")
         assert response.status_code == 200
-        names = zipfile.ZipFile(io.BytesIO(response.content)).namelist()
+        with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
+            names = bundle.namelist()
         assert "prompt/s01-e01.txt" in names
         empty = client.get(
             "/api/v1/projects/acc/seasons/s01/export?include_manifest=true&include_analysis=false"

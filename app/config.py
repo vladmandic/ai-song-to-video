@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -129,7 +129,7 @@ class LlmConfig:
 
     @staticmethod
     def from_dict(data: dict[str, Any]) -> LlmConfig:
-        known = {f for f in LlmConfig.__dataclass_fields__}
+        known = {f.name for f in fields(LlmConfig)}
         return LlmConfig(**{k: v for k, v in data.items() if k in known})
 
 
@@ -213,11 +213,8 @@ def load_season_config(root: Path, account: str, season: str) -> SeasonConfig:
     data = load_json(path)
     _check_version(data, path)
     reserved = {"account", "season", "version", "path"}
-    extra = {
-        k: v
-        for k, v in data.items()
-        if k in SeasonConfig.__dataclass_fields__ and k not in reserved
-    }
+    known = {f.name for f in fields(SeasonConfig)}
+    extra = {k: v for k, v in data.items() if k in known and k not in reserved}
     if "prompt_hints" not in extra and isinstance(data.get("theme"), str):
         extra["prompt_hints"] = data["theme"]  # pre-rename config.json compat
     _validate_season_fields(path, extra)

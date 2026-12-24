@@ -98,8 +98,8 @@ class TestLyricHints:
         assert extract_lyric_hints(aligned, 151.0, 166.0) == [(152.0, 154.0, "hey")]
 
     def test_empty_and_garbage(self):
-        assert extract_lyric_hints({}, 0.0, 10.0) == []
-        assert extract_lyric_hints({"timestamps": [42, None]}, 0.0, 10.0) == []
+        assert not extract_lyric_hints({}, 0.0, 10.0)
+        assert not extract_lyric_hints({"timestamps": [42, None]}, 0.0, 10.0)
 
 
 class TestRenderAndVerify:
@@ -190,7 +190,7 @@ class TestLyricPlanValidation:
             {"start": 10.0, "end": 15.0, "prompt": "c"},
         ]
         sequences, uses = validate_prompt_plan({"sequences": seqs}, 0.0, 19.5, 0)
-        assert uses == [] and len(sequences) == 3
+        assert not uses and len(sequences) == 3
 
     def test_requires_one_entry_per_cue(self):
         from app.prompts import validate_prompt_plan
@@ -401,9 +401,9 @@ class TestArcContinuity:
     def test_format_arc_positions(self):
         from app.prompts import format_arc
 
-        assert format_arc({}, "e02", self._episodes()) == {"index": 2, "total": 2, "id": "e02"}
+        assert format_arc("e02", self._episodes()) == {"index": 2, "total": 2, "id": "e02"}
         # unknown id degrades to the season middle, never crashes
-        pos = format_arc({}, "e99", self._episodes())
+        pos = format_arc("e99", self._episodes())
         assert pos["total"] == 2 and pos["index"] == 1
 
     def test_format_prior_arc_window_keeps_opening(self):
@@ -431,7 +431,7 @@ class TestArcContinuity:
             song: str = "test-song"
 
         episodes = self._episodes()
-        position = format_arc({}, "e02", episodes)
+        position = format_arc("e02", episodes)
         prompt = _build_user_prompt(
             Cfg(),
             {"genre": "pop"},
