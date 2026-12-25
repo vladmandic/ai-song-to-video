@@ -126,6 +126,9 @@ function stateClass(state: string): string {
     case "manual":
     case "skipped":
       return "warn";
+    case "raw":
+      // generated provider render, awaiting dlss/finalize: playable, not done
+      return "warn";
     default:
       return "dim";
   }

@@ -123,6 +123,31 @@ def _place_media(src: Path, dst: Path, convert: Callable[[Path, Path], Path]) ->
     return dst
 
 
+def _normalized_media_name(src: Path, prefix: str) -> str:
+    """Canonical media name `<prefix>-<stem>.jpg`.
+
+    Idempotent when the source already carries the prefix: web uploads are
+    stored as `char-<stem>.jpg` and init receives that path back, so blindly
+    re-prefixing would produce `char-char-<stem>.jpg` duplicates.
+    """
+    stem = src.stem
+    if stem.startswith(f"{prefix}-"):
+        return f"{stem}.jpg"
+    return f"{prefix}-{stem}.jpg"
+
+
+def _place_and_clean(src: Path, image_dir: Path, prefix: str, convert: Callable[[Path, Path], Path]) -> Path:
+    """Place src into image_dir under its canonical name, then drop the source
+    when it was already a managed upload inside image_dir (e.g. a raw
+    `char-x.png` converted to `char-x.jpg`) so it cannot linger as a second
+    image for the same character. Sources from elsewhere are left untouched."""
+    placed = _place_media(src, image_dir / _normalized_media_name(src, prefix), convert)
+    if placed != src and src.parent.resolve() == image_dir.resolve():
+        log.info('removing superseded upload file="%s"', src)
+        src.unlink()
+    return placed
+
+
 def _parse_episodes(raw: str) -> int | None:
     """Episode count: an int, or None for the 'auto' sentinel."""
     if raw.strip().lower() == "auto":
@@ -235,18 +260,10 @@ def initialize(args: argparse.Namespace) -> Path:
         audio_src = Path(args.audio)
         _place_media(audio_src, dirs["audio"] / f"{song_stem}.mp3", ffmpeg_tools.normalize_song)
     char_src = Path(args.image)
-    _place_media(
-        char_src,
-        dirs["image"] / f"char-{char_src.stem}.jpg",
-        ffmpeg_tools.normalize_image,
-    )
+    _place_and_clean(char_src, dirs["image"], "char", ffmpeg_tools.normalize_image)
     if args.style_image:
         style_src = Path(args.style_image)
-        _place_media(
-            style_src,
-            dirs["image"] / f"style-{style_src.stem}.jpg",
-            ffmpeg_tools.normalize_image,
-        )
+        _place_and_clean(style_src, dirs["image"], "style", ffmpeg_tools.normalize_image)
 
     episodes = episode_spec
     if episodes is None:

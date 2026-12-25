@@ -604,6 +604,56 @@ class TestPhase7Endpoints:
         response = client.delete("/api/v1/projects/acc/seasons/s01/videos/nope.mp4")
         assert response.status_code == 404
 
+    def test_raw_render_is_listed_served_and_stated(self, project: Path, client: TestClient):
+        """A generated-but-not-finalized render is playable as soon as it
+        lands: listed by /videos, served by the videos endpoint, and the
+        season status reports it with state "raw"."""
+        from app import video as video_tools
+
+        dirs = config.season_dirs(project, "acc", "s01")
+        raw = dirs[video_tools.RAW_DIR]
+        (raw / "s01-e01.mp4").write_bytes(b"render")
+        manifest = video_tools.Manifest()
+        entry = manifest.entry("e01")
+        entry.status = "completed"
+        entry.file = "s01-e01.mp4"
+        entry.compress = "pending"
+        video_tools.save_manifest(dirs, manifest)
+
+        listed = client.get("/api/v1/projects/acc/seasons/s01/videos")
+        assert listed.status_code == 200
+        assert listed.json() == [
+            {"name": "s01-e01.mp4", "size": 6, "where": "raw", "modified": listed.json()[0]["modified"]}
+        ]
+        served = client.get("/api/v1/projects/acc/seasons/s01/videos/s01-e01.mp4")
+        assert served.status_code == 200
+        assert served.content == b"render"
+        status = client.get("/api/v1/projects/acc/seasons/s01/status").json()
+        video = next(v for v in status["videos"] if v["name"] == "s01-e01.mp4")
+        assert video["state"] == "raw"
+        assert video["where"] == "raw"
+        # the episode row exposes the same file through the manifest entry
+        episode = next(ep for ep in status["episodes"] if ep["id"] == "e01")
+        assert episode["video"]["file"] == "s01-e01.mp4"
+
+    def test_delete_raw_only_video_removes_the_render(self, project: Path, client: TestClient):
+        from app import video as video_tools
+
+        dirs = config.season_dirs(project, "acc", "s01")
+        raw = dirs[video_tools.RAW_DIR]
+        (raw / "s01-e01.mp4").write_bytes(b"render")
+        manifest = video_tools.Manifest()
+        entry = manifest.entry("e01")
+        entry.status = "completed"
+        entry.file = "s01-e01.mp4"
+        video_tools.save_manifest(dirs, manifest)
+
+        response = client.delete("/api/v1/projects/acc/seasons/s01/videos/s01-e01.mp4")
+        assert response.status_code == 200, response.text
+        assert not (raw / "s01-e01.mp4").exists()
+        saved = video_tools.load_manifest(dirs)
+        assert saved.entries["e01"].status == "pending"
+
     def test_export_include_analysis_keeps_json(self, project: Path, client: TestClient):
         import io
         import zipfile

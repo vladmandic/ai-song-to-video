@@ -92,6 +92,8 @@ A CLI, REST API and Web client manage the whole pipeline.
   reference audio (`@sound`)
 - Tracks progress in the video manifest; the raw renders stay in
   `video/raw/` until the finalize step delivers them
+- The videos tab lists and plays the raw renders as soon as they land
+  (badge `raw`), without waiting for dlss/finalize to deliver the finals
 
 ### DLSS
 

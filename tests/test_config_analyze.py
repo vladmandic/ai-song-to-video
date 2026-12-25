@@ -445,6 +445,18 @@ def test_parse_episodes() -> None:
             _parse_episodes(bad)
 
 
+def test_normalized_media_name_idempotent() -> None:
+    from pathlib import Path
+
+    from app.init import _normalized_media_name
+
+    assert _normalized_media_name(Path("pink.jpg"), "char") == "char-pink.jpg"
+    # web uploads already land as char-<stem>.jpg and init receives that path
+    # back: re-prefixing would create the char-char-<stem>.jpg duplicate
+    assert _normalized_media_name(Path("char-pink.jpg"), "char") == "char-pink.jpg"
+    assert _normalized_media_name(Path("style-mood.png"), "style") == "style-mood.jpg"
+
+
 def test_init_request_episodes_auto() -> None:
     from app.api_models import InitRequest
 

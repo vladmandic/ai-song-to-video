@@ -230,7 +230,8 @@ export interface SeasonStatus {
   /** season bible + every episode guideline exist */
   guides_exist: boolean;
   prompts_exist: boolean;
-  videos: { name: string; size: number; state: string }[];
+  /** where: "final" = delivered into video/, "raw" = not-yet-finalized render */
+  videos: { name: string; size: number; state: string; where?: string }[];
   runs: RunStatus[];
   /** the season's dlss operation chain (n/f/s in run order; "" disables) */
   dlss_ops: string;

@@ -855,11 +855,11 @@ const STEP_STAGES: Record<Workflow, Array<{ kind: StageKind; label: string }>> =
     { kind: "local", label: "beats / bpm / drops" },
   ],
   audio: [
-    { kind: "local", label: "ffmpeg loudness" },
+    { kind: "local", label: "spectrograms" },
     { kind: "local", label: "ffmpeg cuts" },
     { kind: "vlm", label: "song insights" },
     { kind: "llm", label: "episode split" },
-    { kind: "local", label: "cut segments" },
+    { kind: "local", label: "segments cuts" },
   ],
   asr: [
     // demucs and qwen3-asr are local torch models; the device comes from the
@@ -867,6 +867,7 @@ const STEP_STAGES: Record<Workflow, Array<{ kind: StageKind; label: string }>> =
     { kind: "gpu", label: "demucs split" },
     { kind: "gpu", label: "lyrics extraction" },
     { kind: "gpu", label: "lyrics alignment" },
+    { kind: "local", label: "demucs cuts" },
   ],
   image: [
     { kind: "vlm", label: "character analysis" },
@@ -3634,13 +3635,14 @@ function VideosTab(props: {
     return bits.join(" · ");
   }
 
-  /** Playable video file name for an episode, or "" when it has no video yet. */
+  /** Playable video file name for an episode, or "" when it has no video yet.
+   *  The videos list is the source of truth for what is actually playable and
+   *  now includes raw renders: an episode is playable as soon as its provider
+   *  render lands, well before dlss/finalize deliver the final file. */
   function videoFile(episode: string): string {
     const ep = s.episodes.find((item) => item.id === episode);
     const v = (ep?.video ?? {}) as Record<string, unknown>;
     const file = typeof v.file === "string" ? v.file : "";
-    // the manifest entry exists but the file may be missing on disk; the
-    // videos list is the source of truth for what is actually playable
     return file && s.videos.some((candidate) => candidate.name === file) ? file : "";
   }
 
@@ -3839,7 +3841,7 @@ function VideosTab(props: {
                       {vf ? `${Math.round(vf.size / 1024 / 1024)} MB` : "—"}
                     </td>
                     <td class="mono" title={file || undefined}>
-                      {file || "no video yet"}
+                      {file || "no video"}
                     </td>
                     <td class="error-cell" title={err || undefined}>
                       {err}

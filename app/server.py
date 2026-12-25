@@ -66,6 +66,17 @@ def _root(request: Request) -> Path:
     return Path(request.app.state.project_root)
 
 
+def _video_path(dirs: dict[str, Path], name: str) -> Path:
+    """Resolve a video name: delivered files live in video/; a not-yet
+    finalized provider render sits in video/raw/ under the same name."""
+    path = _safe_child(dirs["video"], name)
+    if path.is_file():
+        return path
+    raw_dir = dirs.get("raw")
+    raw_path = _safe_child(raw_dir, name) if raw_dir is not None else path
+    return raw_path if raw_path.is_file() else path
+
+
 def _run_workflow(registry: RunRegistry, request: Request, run: models.RunStatus, body: models.RunRequest) -> None:
     """Execute one workflow run; its log output is captured per run (PLAN-UI 7).
 
@@ -917,21 +928,36 @@ def create_app(project_root: Path) -> FastAPI:
             name = str(value.get("file", "") or "")
             if name:
                 manifest_by_file[name] = value
-        videos: list[dict[str, Any]] = []
-        for p in sorted(dirs["video"].glob("*.mp4")):
-            entry = manifest_by_file.get(p.name)
-            if entry is not None:
-                # the file exists, so it is never "pending": downgrade that to manual
-                state = str(entry.get("compress", "") or "done")
-                if state == "pending":
-                    state = "manual"
-                if state == "done" and not video_tools.is_final(p):
-                    state = "manual"  # marked done but a different codec: imported by hand
-            elif p.stem.endswith("-full"):
-                state = "manual"  # concatenated season file, not per-episode output
-            else:
-                state = "manual"  # artifact exists but no manifest entry claims it
-            videos.append({"name": p.name, "size": p.stat().st_size, "state": state})
+
+        delivered = {p.name for p in dirs["video"].glob("*.mp4")}
+        videos: list[dict[str, Any]] = [
+            {"name": p.name, "size": p.stat().st_size, "state": "manual", "where": "final"}
+            for p in sorted(dirs["video"].glob("*.mp4"))
+        ]
+        raw_dir = dirs.get("raw")
+        if raw_dir is not None and raw_dir.is_dir():
+            # generated-but-not-finalized renders are playable as soon as they
+            # land: surface them with their real state (raw = awaiting dlss /
+            # finalize), so the videos tab shows them before the finals exist
+            for p in sorted(raw_dir.glob("*.mp4")):
+                entry = manifest_by_file.get(p.name)
+                if entry is None:
+                    state = "manual"  # render without a claiming manifest entry
+                    where = "raw"
+                elif entry.get("status") != "completed":
+                    continue  # failed/pending entry without a render: skip
+                elif p.name in delivered:
+                    # delivered already: the manifest states this episode
+                    state = str(entry.get("compress", "") or "done")
+                    if state in ("", "pending"):
+                        state = "manual"
+                    where = "raw"
+                else:
+                    # completed with the render still in raw/: playable, but
+                    # only a raw render until dlss/finalize delivers it
+                    state = "raw"
+                    where = "raw"
+                videos.append({"name": p.name, "size": p.stat().st_size, "state": state, "where": where})
         image_analysis = {
             "character": (dirs["image_analysis"] / "character.json").is_file(),
             "style": (dirs["image_analysis"] / "style.json").is_file(),
@@ -1229,15 +1255,26 @@ def create_app(project_root: Path) -> FastAPI:
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/videos")
     async def list_videos(account: str, season: str, request: Request) -> list[dict[str, Any]]:
         dirs = _season_dirs(request, account, season)
-        return [
-            {"name": p.name, "size": p.stat().st_size, "modified": p.stat().st_mtime}
+        rows = [
+            {"name": p.name, "size": p.stat().st_size, "modified": p.stat().st_mtime, "where": "final"}
             for p in sorted(dirs["video"].glob("*.mp4"))
         ]
+        listed = {row["name"] for row in rows}
+        raw_dir = dirs.get("raw")
+        if raw_dir is not None and raw_dir.is_dir():
+            # not-yet-finalized renders are listable too (same names as the
+            # delivered files they will become)
+            rows += [
+                {"name": p.name, "size": p.stat().st_size, "modified": p.stat().st_mtime, "where": "raw"}
+                for p in sorted(raw_dir.glob("*.mp4"))
+                if p.name not in listed
+            ]
+        return rows
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/videos/{{name}}")
     async def get_video(account: str, season: str, name: str, request: Request) -> FileResponse:
         dirs = _season_dirs(request, account, season)
-        path = _safe_child(dirs["video"], name)
+        path = _video_path(dirs, name)
         if not path.is_file():
             raise HTTPException(status_code=404, detail="video not found")
         return FileResponse(path, media_type="video/mp4")
@@ -1247,11 +1284,12 @@ def create_app(project_root: Path) -> FastAPI:
         """Remove a video file (plus its raw render); the claiming manifest
         entry resets to ungenerated so a later video run re-renders it."""
         dirs = _season_dirs(request, account, season)
-        path = _safe_child(dirs["video"], name)
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="video not found")
-        path.unlink()
         raw_dir = dirs["video"] / video_tools.RAW_DIR
+        path = _safe_child(dirs["video"], name)
+        if not path.is_file() and not (raw_dir / name).is_file():
+            raise HTTPException(status_code=404, detail="video not found")
+        if path.is_file():
+            path.unlink()
         (raw_dir / name).unlink(missing_ok=True)
         # the provider backup + dlss/watermark sidecars and the premark backup
         # belong to the same render: drop them too so a later re-render starts
@@ -1277,7 +1315,7 @@ def create_app(project_root: Path) -> FastAPI:
     async def get_video_info(account: str, season: str, name: str, request: Request) -> dict[str, Any]:
         """Technical facts about a video file: resolution, codecs, duration, bitrate."""
         dirs = _season_dirs(request, account, season)
-        path = _safe_child(dirs["video"], name)
+        path = _video_path(dirs, name)
         if not path.is_file():
             raise HTTPException(status_code=404, detail="video not found")
         try:

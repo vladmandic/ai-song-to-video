@@ -214,7 +214,8 @@ html.dark body::before {
   border-radius: var(--radius-sm);
   color: var(--text-dim);
   font: inherit;
-  font-size: 13.5px;
+  font-size: 14px;
+  letter-spacing: 0.5px;
 }
 
 .crumbs:hover {
@@ -486,6 +487,7 @@ html.dark body::before {
 
 .card.pipeline .stepper {
   margin: 0;
+  margin-bottom: 20px;
 }
 
 /* inside its own card the stage list ends the card; the card margin provides
@@ -988,6 +990,13 @@ label {
   align-items: center;
   gap: 0.4em;
   white-space: nowrap;
+  font-weight: normal;
+}
+
+.topbar .ico {
+  background: var(--bg-sunken);
+  padding: 4px;
+  border-radius: 8px;
 }
 
 .field {
