@@ -15,7 +15,8 @@ export interface Settings {
   /** stored llm key fallback; the api_key_env var wins at read time */
   api_key: string;
   api_key_env: string;
-  asr_device: string;
+  /** shared torch device for the local-GPU workflows (asr, dlss); "" = auto */
+  device: string;
   /** manual ffmpeg/ffprobe path override; empty = resolve from PATH */
   ffmpeg_path: string;
   /** 7c codec family: av1, x265 or x264 */
@@ -45,6 +46,26 @@ export interface SeasonConfig {
   cuts_max: number;
   character_min: number;
   character_max: number;
+  /** dlss step: operation chain (subset of n/f/s); "" disables the step */
+  dlss_ops: string;
+  /** dlss step: SuperRes upscale factor (1.0-4.0) */
+  dlss_vsr_scale: number;
+  /** dlss step: FrameGen interpolation multiplier */
+  dlss_fg_factor: number;
+  /** dlss NeuralRender knobs: 0..2, 1 = the pipeline default */
+  dlss_nr_intensity: number;
+  dlss_nr_colour: number;
+  dlss_nr_local_tone: number;
+  dlss_nr_skin_structure: number;
+  /** watermark burned into the raw renders by the finalize step */
+  watermark_enabled: boolean;
+  watermark_image: string;
+  watermark_position: string;
+  /** fraction of the render width the watermark occupies */
+  watermark_scale: number;
+  watermark_opacity: number;
+  /** edge inset around the anchored frame edge(s) */
+  watermark_padding: number;
   song: string;
   song_file: string;
 }
@@ -80,7 +101,7 @@ export interface VideoInfo {
   audio_channels?: number;
 }
 
-export type UploadField = "audio" | "image" | "style_image";
+export type UploadField = "audio" | "image" | "style_image" | "watermark";
 
 export interface MessageResponse {
   message: string;
@@ -127,6 +148,7 @@ export type Workflow =
   | "prompts"
   | "caption"
   | "video"
+  | "dlss"
   | "finalize";
 
 export interface RunRequest {
@@ -189,6 +211,8 @@ export interface EpisodeStatus {
   end: number;
   prompt_exists: boolean;
   caption_exists: boolean;
+  /** the enhanced raw render exists and its dlss sidecar is fresh */
+  dlss_exists: boolean;
   video: Record<string, unknown> | null;
 }
 
@@ -208,6 +232,8 @@ export interface SeasonStatus {
   prompts_exist: boolean;
   videos: { name: string; size: number; state: string }[];
   runs: RunStatus[];
+  /** the season's dlss operation chain (n/f/s in run order; "" disables) */
+  dlss_ops: string;
 }
 
 export class ApiError extends Error {
@@ -415,7 +441,7 @@ export const api = {
     model: string;
     base_url: string;
     api_key?: string;
-    asr_device?: string;
+    device?: string;
     ffmpeg_path?: string;
     codec?: string;
     codec_hw?: boolean;

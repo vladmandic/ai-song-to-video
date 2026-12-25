@@ -26,6 +26,8 @@ commands:
   prompts        generate per-episode video prompts
   caption        generate per-episode post captions
   video          generate episode videos with the provider
+  dlss           enhance the raw renders (denoise/interpolate/upscale) before finalize
+  watermark      burn the watermark image into the raw renders
   finalize       re-mux, compress + concatenate the finished videos
   rename         rename a season and remap its artifact pointers
   serve          run the REST API server
@@ -40,6 +42,7 @@ def _dispatch() -> dict[str, Callable[[list[str] | None], int]]:
         analyze_image,
         asr,
         caption,
+        dlss,
         finalize,
         guides,
         init,
@@ -48,6 +51,7 @@ def _dispatch() -> dict[str, Callable[[list[str] | None], int]]:
         rename,
         server,
         video,
+        watermark,
     )
 
     return {
@@ -60,6 +64,8 @@ def _dispatch() -> dict[str, Callable[[list[str] | None], int]]:
         "prompts": prompts.main,
         "caption": caption.main,
         "video": video.main,
+        "dlss": dlss.main,
+        "watermark": watermark.main,
         "finalize": finalize.main,
         "rename": rename.main,
         "serve": server.main,

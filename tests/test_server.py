@@ -25,17 +25,13 @@ from fastapi.testclient import TestClient
 def project(tmp_path: Path) -> Path:
     (tmp_path / "config.json").write_text(json.dumps({"version": 1, "llm": {}}), encoding="utf-8")
     (tmp_path / "acc").mkdir()
-    (tmp_path / "acc" / "config.json").write_text(
-        json.dumps({"version": 1, "account": "acc"}), encoding="utf-8"
-    )
+    (tmp_path / "acc" / "config.json").write_text(json.dumps({"version": 1, "account": "acc"}), encoding="utf-8")
     dirs = config.season_dirs(tmp_path, "acc", "s01")
     for path in dirs.values():
         path.mkdir(parents=True, exist_ok=True)
     (dirs["base"] / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
     (dirs["analysis"] / "episodes.json").write_text(
-        json.dumps(
-            {"version": 1, "episodes": [{"id": "e01", "start": 0, "end": 15, "file": "e01-x.mp3"}]}
-        ),
+        json.dumps({"version": 1, "episodes": [{"id": "e01", "start": 0, "end": 15, "file": "e01-x.mp3"}]}),
         encoding="utf-8",
     )
     (dirs["prompt"] / "s01-e01.txt").write_text("prompt body", encoding="utf-8")
@@ -65,9 +61,7 @@ class TestRunRegistry:
         registry = RunRegistry(tmp_path)
         run = registry.create("prompts", "acc", "s01")
         registry.update(run.id, "running")
-        thread = threading.Thread(
-            target=progress.report, args=(3, 7, "e02 summary"), name=f"run-{run.id}"
-        )
+        thread = threading.Thread(target=progress.report, args=(3, 7, "e02 summary"), name=f"run-{run.id}")
         thread.start()
         thread.join()
         snapshot = next(r for r in registry.snapshot() if r.id == run.id)
@@ -87,9 +81,7 @@ class TestRunRegistry:
         registry = RunRegistry(tmp_path)
         run = registry.create("video", "acc", "s01")
         registry.update(run.id, "running")
-        thread = threading.Thread(
-            target=progress.report, args=(1, 4, "e01 done"), name=f"run-{run.id}"
-        )
+        thread = threading.Thread(target=progress.report, args=(1, 4, "e01 done"), name=f"run-{run.id}")
         thread.start()
         thread.join()
         copy = registry.with_progress(run)
@@ -176,7 +168,7 @@ class TestEndpoints:
                 "model": "m1",
                 "base_url": "http://localhost:9999",
                 "api_key": "stored-key",
-                "asr_device": "cpu",
+                "device": "cpu",
                 "ffmpeg_path": "/usr/bin/ffmpeg",
                 "codec": "x265",
                 "codec_hw": False,
@@ -187,12 +179,24 @@ class TestEndpoints:
         body = client.get("/api/v1/settings").json()
         assert body["model"] == "m1"
         assert body["api_key"] == "stored-key"
+        assert body["device"] == "cpu"
         assert body["codec"] == "x265"
         assert body["codec_hw"] is False
         assert body["codec_quality"] == 8
         saved = json.loads((project / "config.json").read_text(encoding="utf-8"))
         assert saved["llm"]["api_key_fallback"] == "stored-key"
+        assert saved["device"] == "cpu"
+        assert "asr_device" not in saved  # legacy key migrated on save
         assert saved["codecs"] == {"codec": "x265", "hw": False, "quality": 8}
+
+    def test_settings_legacy_asr_device_key(self, project: Path, client: TestClient):
+        # pre-rename configs store the device under asr_device; the settings
+        # endpoint keeps resolving it until the next save migrates the key
+        (project / "config.json").write_text(
+            json.dumps({"version": 1, "llm": {}, "asr_device": "cuda"}),
+            encoding="utf-8",
+        )
+        assert client.get("/api/v1/settings").json()["device"] == "cuda"
 
     def test_settings_rejects_bad_codec_values(self, client: TestClient):
         base = {"model": "m", "base_url": "http://localhost:8080"}
@@ -238,10 +242,7 @@ class TestEndpoints:
         client = TestClient(create_app(project))
         assert client.get("/api/v1/health").status_code == 200  # exempt
         assert client.get("/api/v1/projects").status_code == 401  # guarded
-        assert (
-            client.get("/api/v1/projects", headers={"authorization": "Bearer secret"}).status_code
-            == 200
-        )
+        assert client.get("/api/v1/projects", headers={"authorization": "Bearer secret"}).status_code == 200
         assert client.get("/").status_code != 401  # SPA is never blocked
 
     def test_list_seasons(self, project: Path, client: TestClient):
@@ -275,9 +276,7 @@ class TestEndpoints:
 
 
 class TestRunTrigger:
-    def test_run_completes(
-        self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_run_completes(self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch):
         from app import caption
 
         seen: list[str] = []
@@ -299,21 +298,15 @@ class TestRunTrigger:
         assert final["status"] == "succeeded"
         assert seen == ["acc/s01:True"]
 
-    def test_run_failure_surfaces(
-        self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_run_failure_surfaces(self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch):
         from app import caption
 
-        def boom(
-            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
-        ) -> int:
+        def boom(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
             msg = "deliberate failure"
             raise RuntimeError(msg)
 
         monkeypatch.setattr(caption, "captions", boom)
-        response = client.post(
-            "/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"}
-        )
+        response = client.post("/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"})
         final = _wait_run(client, response.json()["id"])
         assert final["status"] == "failed"
         assert "deliberate failure" in final["error"]
@@ -345,9 +338,7 @@ class TestRunTrigger:
         release = threading.Event()
         seen_cancelled: list[bool] = []
 
-        def blocking(
-            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
-        ) -> int:
+        def blocking(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
             # like the real workflows: poll the cancellation token at
             # checkpoints instead of blocking on one long wait
             started = time.monotonic()
@@ -361,9 +352,7 @@ class TestRunTrigger:
 
         monkeypatch.setattr(caption, "captions", blocking)
         with TestClient(create_app(project)) as client:
-            response = client.post(
-                "/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"}
-            )
+            response = client.post("/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"})
             run_id = response.json()["id"]
             # wait until the run thread is inside the workflow
             for _ in range(50):
@@ -413,9 +402,7 @@ class TestRunTrigger:
 
         monkeypatch.setattr(caption, "captions", fake_captions)
         with TestClient(create_app(project)) as client:
-            response = client.post(
-                "/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"}
-            )
+            response = client.post("/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"})
             run_id = response.json()["id"]
             # wait until the worker is inside the gated workflow (queued/running)
             for _ in range(50):
@@ -445,23 +432,17 @@ class TestRunTrigger:
 
 
 class TestPhase7Endpoints:
-    def test_run_log_endpoints(
-        self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_run_log_endpoints(self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch):
         from app import caption
         from app.logger import log
 
-        def noisy(
-            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
-        ) -> int:
+        def noisy(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
             log.warning("hello from run %s", season)
             time.sleep(0.05)
             return 0
 
         monkeypatch.setattr(caption, "captions", noisy)
-        response = client.post(
-            "/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"}
-        )
+        response = client.post("/api/v1/projects/acc/seasons/s01/runs", json={"workflow": "caption"})
         final = _wait_run(client, response.json()["id"])
         assert final["status"] == "succeeded"
         assert final["log_exists"] is True
@@ -566,9 +547,7 @@ class TestPhase7Endpoints:
         with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
             names = bundle.namelist()
         assert "prompt/s01-e01.txt" in names
-        empty = client.get(
-            "/api/v1/projects/acc/seasons/s01/export?include_manifest=true&include_analysis=false"
-        )
+        empty = client.get("/api/v1/projects/acc/seasons/s01/export?include_manifest=true&include_analysis=false")
         # non-empty bundle because the base dir always has files
         assert empty.status_code == 200
 
@@ -584,9 +563,7 @@ class TestPhase7Endpoints:
         dirs = config.season_dirs(project, "acc", "s01")
         (dirs["video"]).mkdir(exist_ok=True)
         (dirs["video"] / "s01-e01.mp4").write_bytes(b"x" * 2048)
-        (dirs["video"] / "manifest.json").write_text(
-            json.dumps({"version": 1, "entries": {}}), encoding="utf-8"
-        )
+        (dirs["video"] / "manifest.json").write_text(json.dumps({"version": 1, "entries": {}}), encoding="utf-8")
         (dirs["audio"] / "song.mp3").write_bytes(b"x" * 2048)
 
         response = client.get("/api/v1/projects/acc/seasons/s01/export")

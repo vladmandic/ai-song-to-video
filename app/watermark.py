@@ -1,0 +1,248 @@
+"""Watermark burn-in - first step of the finalize workflow.
+
+When the season config carries `watermark_enabled`, the finalize workflow
+burns the watermark image into each raw provider render before the 7b re-mux
+(this module owns that step). The overlay is one ffmpeg pass (scale + overlay
+filters); the provider original is preserved as `<name>.provider.mp4` - the
+same backup the dlss step uses - and every run (re-)burns from that backup,
+so changing the options or re-running never double-burns. A
+`<name>.watermark.json` sidecar records the options + provider/output sha256
+so unchanged episodes are skipped; a provider/dlss re-render that replaced the
+raw file is detected (raw no longer matches the sidecar) and re-burns.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import random
+import shutil
+from pathlib import Path
+from typing import Any
+
+from app import config
+from app import ffmpeg as ffmpeg_tools
+from app import video as video_tools
+from app.config import ConfigError, load_season_config, season_dirs
+from app.logger import log
+
+PROVIDER_SUFFIX = ".provider.mp4"  # shared with the dlss backup in video/raw/
+SIDECAR_SUFFIX = ".watermark.json"
+TMP_SUFFIX = ".watermark-tmp.mp4"
+# the burn-in is an intermediate render: fixed near-lossless rate on the
+# software encoder of the configured codec family (dlss_encode's rationale)
+BURN_CRF = 16
+
+
+def file_sha256(path: Path) -> str:
+    """sha256 of a file's bytes (sidecar staleness key)."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def watermark_options(cfg: Any) -> dict[str, Any]:
+    """The watermark knobs as the burn-in expects them (sidecar record)."""
+    return {
+        "image": cfg.watermark_image,
+        "position": cfg.watermark_position,
+        "scale": float(cfg.watermark_scale),
+        "opacity": float(cfg.watermark_opacity),
+        "padding": float(cfg.watermark_padding),
+    }
+
+
+def _read_sidecar(sidecar: Path) -> dict[str, Any]:
+    """The sidecar record, or {} when missing/corrupt."""
+    if not sidecar.is_file():
+        return {}
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def episode_watermarked(
+    dirs: dict[str, Path],
+    options: dict[str, Any],
+    file: str,
+) -> bool:
+    """True when the raw render already carries exactly this watermark."""
+    raw = dirs[video_tools.RAW_DIR] / file
+    if not raw.is_file():
+        return False
+    data = _read_sidecar(dirs[video_tools.RAW_DIR] / (file + SIDECAR_SUFFIX))
+    if data.get("options") != options:
+        return False
+    provider = dirs[video_tools.RAW_DIR] / (file + PROVIDER_SUFFIX)
+    try:
+        return file_sha256(raw) == data.get("output_sha256") and (
+            not provider.is_file() or file_sha256(provider) == data.get("provider_sha256")
+        )
+    except OSError:
+        return False
+
+
+def _random_position(seed: str) -> tuple[int, int]:
+    """Stable pseudo-random x/y keeping the overlay inside the frame.
+
+    The reference's 'random' position picks a fresh spot per run; here the
+    sidecar would mark the episode up-to-date while a re-run moved the
+    watermark, so the placement is seeded from the file name instead.
+    """
+    rng = random.Random(seed)
+    return (
+        rng.randint(0, 90) * 10,  # percent of the frame width
+        rng.randint(0, 85) * 2,  # percent of the frame height
+    )
+
+
+def burn_watermark(
+    src: Path,
+    dst: Path,
+    image: Path,
+    options: dict[str, Any],
+    seed: str,
+) -> None:
+    """One ffmpeg pass: scale the watermark to the render and overlay it."""
+    scale = float(options["scale"])
+    pad = float(options.get("padding", 0.0))
+    pos = options["position"]
+    if pos == "random":
+        # the mark keeps its aspect and fits the frame width share; the spot
+        # is a stable pseudo-random placement inside the frame
+        x_pct, y_pct = _random_position(seed)
+        width = f"min(iw, main_w*{scale})"
+        x, y = f"(W-w)*{x_pct}/100", f"(H-h)*{y_pct}/100"
+    else:
+        # padding insets the mark from its anchored frame edge(s)
+        width = f"iw*{scale}"
+        side = pos.split("/")[1] if "/" in pos else "center"
+        if side == "left":
+            x = f"main_w*{pad}" if pad > 0 else "0"
+        elif side == "right":
+            x = f"W-w-main_w*{pad}" if pad > 0 else "W-w"
+        else:
+            x = "(W-w)/2"
+        if pos == "center":
+            y = "(H-h)/2"
+        elif pos.startswith("top"):
+            y = f"main_h*{pad}" if pad > 0 else "0"
+        else:
+            y = f"H-h-main_h*{pad}" if pad > 0 else "H-h"
+    vf = f"[1:v]scale={width}:-2:flags=lanczos[wm];[0:v][wm]overlay={x}:{y}"
+    encoder, _ = ffmpeg_tools.dlss_encode()
+    ffmpeg_tools.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+            "-i",
+            str(src),
+            "-i",
+            str(image),
+            "-filter_complex",
+            vf,
+            "-c:v",
+            encoder,
+            "-crf",
+            str(BURN_CRF),
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+            str(dst),
+        ],
+        summary=f"watermark: burn-in {src.name}",
+    )
+
+
+def watermark_episode(
+    cfg: Any,
+    dirs: dict[str, Path],
+    episode: str,
+    force: bool,
+) -> bool:
+    """Burn the watermark into one episode's raw render.
+
+    Returns True when the raw now carries the configured watermark (already
+    up-to-date or freshly burned); False when the step is disabled, the image
+    is missing, or the burn failed.
+    """
+    if not cfg.watermark_enabled or not cfg.watermark_image:
+        return False
+    name = video_tools.video_name(cfg, episode)
+    raw = dirs[video_tools.RAW_DIR] / name
+    if not raw.is_file():
+        return False
+    image = dirs["base"] / cfg.watermark_image
+    if not image.is_file():
+        log.warning("%s: watermark image missing: %s", episode, cfg.watermark_image)
+        return False
+    options = watermark_options(cfg)
+    if not force and episode_watermarked(dirs, options, name):
+        return True
+    provider = dirs[video_tools.RAW_DIR] / (name + PROVIDER_SUFFIX)
+    if not provider.is_file():
+        # the untouched provider original becomes the burn source; a dlss run
+        # may have already created this backup from the same original
+        shutil.copyfile(raw, provider)
+    try:
+        tmp = dirs[video_tools.RAW_DIR] / (name + TMP_SUFFIX)
+        burn_watermark(provider, tmp, image, options, seed=name)
+        tmp.replace(raw)
+        (dirs[video_tools.RAW_DIR] / (name + SIDECAR_SUFFIX)).write_text(
+            json.dumps(
+                {
+                    "options": options,
+                    "provider_sha256": file_sha256(provider),
+                    "output_sha256": file_sha256(raw),
+                },
+                indent=1,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        log.info("%s: watermark burned from the provider original", episode)
+        return True
+    except ffmpeg_tools.FfmpegError as exc:
+        log.error("%s: watermark burn failed: %s", episode, exc)
+        return False
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="socials watermark",
+        description="Burn the watermark into the season's raw renders "
+        "(normally run as the first step of the finalize workflow)",
+    )
+    parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
+    parser.add_argument("--account", required=True)
+    parser.add_argument("--season", required=True)
+    parser.add_argument("--episodes", default="", help="comma-separated episode filter (e01,e03)")
+    parser.add_argument("--force", action="store_true", help="redo watermarked entries")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        cfg = load_season_config(Path(args.project_root), args.account, args.season)
+    except ConfigError as exc:
+        log.error("%s", exc)
+        return 1
+    if not cfg.watermark_enabled:
+        log.info("watermark disabled for %s/%s; nothing to do", args.account, args.season)
+        return 0
+    dirs = season_dirs(Path(args.project_root), args.account, args.season)
+    selected = video_tools.parse_episodes_filter(args.episodes)
+    done = 0
+    for episode in selected:
+        if watermark_episode(cfg, dirs, episode, args.force):
+            done += 1
+    log.info("watermarked %d episode(s)", done)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

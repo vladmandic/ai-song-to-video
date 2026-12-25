@@ -110,9 +110,7 @@ def _ffmpeg() -> str:
         exe = shutil.which("ffmpeg")
         found = exe or ""
         if exe is None:
-            raise FfmpegError(
-                "ffmpeg not found on PATH; install ffmpeg or set settings ffmpeg path"
-            )
+            raise FfmpegError("ffmpeg not found on PATH; install ffmpeg or set settings ffmpeg path")
     if not Path(found).is_file():
         raise FfmpegError(f"ffmpeg binary not found: {found}")
     _FFMPEG_PATH = found
@@ -133,9 +131,7 @@ def _ffprobe() -> str:
     else:
         exe = shutil.which("ffprobe")
         if exe is None:
-            raise FfmpegError(
-                "ffprobe not found on PATH; install ffmpeg or set settings ffmpeg path"
-            )
+            raise FfmpegError("ffprobe not found on PATH; install ffmpeg or set settings ffmpeg path")
     _FFPROBE_PATH = exe
     return _FFPROBE_PATH
 
@@ -173,9 +169,7 @@ def run_full(
         # errors="replace": ffmpeg stderr can carry non-UTF-8 bytes (embedded
         # metadata / filenames); without it, decoding crashes with
         # UnicodeDecodeError instead of surfacing a clean FfmpegError path
-        proc = subprocess.run(
-            _resolve_args(args), capture_output=True, text=True, errors="replace", check=False
-        )
+        proc = subprocess.run(_resolve_args(args), capture_output=True, text=True, errors="replace", check=False)
     finally:
         timing.mark("ffmpeg", time.monotonic() - started)
     _ = drop_stderr_filter, keep_stderr_filter  # kept for parse-side callers
@@ -225,8 +219,7 @@ def detect_crop(src: Path, filterchain: str, fallback: str, limit: int = 24) -> 
         "-i",
         str(src),
         "-lavfi",
-        f"{filterchain},loop=loop=2:size=1:start=0,"
-        f"cropdetect=limit={limit}:round=2:reset=0,format=rgb24",
+        f"{filterchain},loop=loop=2:size=1:start=0,cropdetect=limit={limit}:round=2:reset=0,format=rgb24",
         "-f",
         "null",
         "-",
@@ -431,9 +424,7 @@ def probe_video_info(path: Path) -> dict[str, Any]:
     video = next((s for s in streams if s.get("codec_type") == "video"), {})
     audio = next((s for s in streams if s.get("codec_type") == "audio"), {})
     info: dict[str, Any] = {
-        key: fmt[key]
-        for key in ("format_name", "duration", "size", "bit_rate")
-        if fmt.get(key) is not None
+        key: fmt[key] for key in ("format_name", "duration", "size", "bit_rate") if fmt.get(key) is not None
     }
     for key in ("codec_name", "width", "height", "r_frame_rate"):
         if video.get(key) is not None:
@@ -511,9 +502,7 @@ def _has_cover_stream(path: Path) -> bool | None:
     if out is None:
         return None
     streams = out.get("streams")
-    return isinstance(streams, list) and any(
-        isinstance(s, dict) and s.get("codec_type") == "video" for s in streams
-    )
+    return isinstance(streams, list) and any(isinstance(s, dict) and s.get("codec_type") == "video" for s in streams)
 
 
 def _probe_json(extra_args: list[str], path: Path) -> dict[str, Any] | None:
@@ -614,9 +603,7 @@ def _mostly_printable(text: str) -> bool:
     """True when the text holds no U+FFFD and few control characters."""
     if not text or "\ufffd" in text:
         return False
-    control = sum(
-        1 for ch in text if unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\t\n\r"
-    )
+    control = sum(1 for ch in text if unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\t\n\r")
     return control / len(text) <= 0.02
 
 
@@ -708,9 +695,7 @@ def spectrogram(
     ensure_available()
     plot_w = max(size[0] - _SPEC_LEGEND_W, 64)
     plot_h = max(size[1] - _SPEC_LEGEND_H, 64)
-    lavfi = (
-        f"{pre}showspectrumpic=s={plot_w}x{plot_h}:mode=combined:color={color}:scale=log:legend=1"
-    )
+    lavfi = f"{pre}showspectrumpic=s={plot_w}x{plot_h}:mode=combined:color={color}:scale=log:legend=1"
     args = ["ffmpeg", *BASE_FLAGS, "-y", "-i", str(src)]
     if pre:
         args += ["-filter_complex", lavfi]
@@ -844,8 +829,7 @@ def spectral_stats(src: Path) -> str:
             "-i",
             str(src),
             "-af",
-            "aspectralstats=win_size=2048:measure=centroid+spread+crest+flux,"
-            "ametadata=print:file=-",
+            "aspectralstats=win_size=2048:measure=centroid+spread+crest+flux,ametadata=print:file=-",
             "-f",
             "null",
             "-",
@@ -931,9 +915,7 @@ def loudnorm(src: Path) -> dict[str, Any]:
 # the meter prints "M:" right-padded ("M: -36.9") for non-silent values and
 # glued ("M:-120.7") while silent, so allow any amount of whitespace
 _EBUR128_M_RE = re.compile(r"M:\s*(-?\d+(?:\.\d+)?)")
-_EBUR128_SUMMARY_NUM_RE = re.compile(
-    r"(I|LRA|LRA low|LRA high|Threshold):\s*(-?[\d.]+) LU(?:FS|S)?"
-)
+_EBUR128_SUMMARY_NUM_RE = re.compile(r"(I|LRA|LRA low|LRA high|Threshold):\s*(-?[\d.]+) LU(?:FS|S)?")
 
 
 def ebur128(src: Path) -> dict[str, Any]:
@@ -1225,6 +1207,19 @@ def compress_args(src: Path, out: Path, encoder: str, quality: int | None = None
     else:  # libx264
         flags = ["-c:v", encoder, "-preset", "medium", "-crf", rate, "-pix_fmt", pix_fmt]
     return ["ffmpeg", *BASE_FLAGS, "-y", "-i", str(src), *flags, "-c:a", "copy", str(out)]
+
+
+def dlss_encode() -> tuple[str, int]:
+    """(encoder name, crf rate) for the dlss intermediate render.
+
+    The dlss pipeline encodes through PyAV, whose generic `crf` stream option
+    only the software encoders honour (nvenc warns UnusedOption and defaults),
+    so the intermediate render always uses the configured codec family's
+    software encoder at the quality slider's rate for it. The hw preference
+    still governs the 7c compress, which re-encodes the delivered file.
+    """
+    sw = _CODECS[_CODEC_NAME][1]
+    return sw, _QUALITY[sw][_CODEC_QUALITY]
 
 
 def compress(src: Path, out: Path, codec: str = "") -> Path:

@@ -38,9 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--account", required=True, help="account name [a-z0-9_-]+")
     parser.add_argument("--season", required=True, help="season id, e.g. s01")
     parser.add_argument("--audio", default="", help="source song audio file")
-    parser.add_argument(
-        "--video", default="", help="source video file; its audio track is extracted to mp3"
-    )
+    parser.add_argument("--video", default="", help="source video file; its audio track is extracted to mp3")
     parser.add_argument("--image", required=True, help="character image file")
     parser.add_argument("--style-image", default="", help="optional style image file")
     parser.add_argument(
@@ -53,9 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--provider-model", default=DEFAULT_PROVIDER_MODEL)
     parser.add_argument("--resolution", default=DEFAULT_RESOLUTION)
     parser.add_argument("--aspect-ratio", default=DEFAULT_ASPECT_RATIO)
-    parser.add_argument(
-        "--prompt-hints", default="", help="optional season plot/theme hints for prompts"
-    )
+    parser.add_argument("--prompt-hints", default="", help="optional season plot/theme hints for prompts")
     parser.add_argument(
         "--system-instructions",
         default="",
@@ -203,9 +199,7 @@ def initialize(args: argparse.Namespace) -> Path:
             raw["llm"] = llm_data
             config.save_config(project_config_path, raw)
     else:
-        project = ProjectConfig(
-            llm=config.LlmConfig(model=args.llm_model, base_url=args.llm_base_url)
-        )
+        project = ProjectConfig(llm=config.LlmConfig(model=args.llm_model, base_url=args.llm_base_url))
         config.save_config(project_config_path, project.to_dict())
     project = config.load_project_config(root)
     log.info('project config: config="%s"', project_config_path)
@@ -213,9 +207,7 @@ def initialize(args: argparse.Namespace) -> Path:
     # account config
     account_dir = root / account
     account_dir.mkdir(parents=True, exist_ok=True)
-    config.save_config(
-        account_dir / "config.json", {"version": config.CONFIG_VERSION, "account": account}
-    )
+    config.save_config(account_dir / "config.json", {"version": config.CONFIG_VERSION, "account": account})
 
     # season folder tree
     for key in ("audio", "analysis", "asr", "prompt", "image", "image_analysis", "video"):

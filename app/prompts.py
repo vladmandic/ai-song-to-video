@@ -222,10 +222,7 @@ def validate_prompt_plan(
     on_screen_cap = on_screen_text_cap(n_cues, text_share)
     on_screen = sum(1 for use in uses if use == "on-screen text")
     if on_screen > on_screen_cap:
-        msg = (
-            f"{on_screen} on-screen text cues chosen but at most "
-            f"{on_screen_cap} allowed; re-decide with more variety"
-        )
+        msg = f"{on_screen} on-screen text cues chosen but at most {on_screen_cap} allowed; re-decide with more variety"
         raise ValueError(msg)
     return sequences, uses
 
@@ -376,11 +373,7 @@ def render_prompt(
 def _string_list(data: dict[str, Any], key: str) -> list[str]:
     """Validate a non-empty list of non-empty strings under *key*."""
     values = data.get(key)
-    if (
-        not isinstance(values, list)
-        or not values
-        or not all(isinstance(v, str) and v.strip() for v in values)
-    ):
+    if not isinstance(values, list) or not values or not all(isinstance(v, str) and v.strip() for v in values):
         msg = f"'{key}' must be a non-empty list of strings"
         raise ValueError(msg)
     return [str(v).strip() for v in values]
@@ -462,10 +455,7 @@ def generate_season_summary(
     ]
     if style:
         parts.append(f"Visual style: {json.dumps(style)}")
-    parts.append(
-        "Write the season synopsis, the consistent visual direction, and the"
-        " recurring motifs. JSON only."
-    )
+    parts.append("Write the season synopsis, the consistent visual direction, and the recurring motifs. JSON only.")
     extra = prompt_text_field(cfg, "prompt_instructions")
     if extra:
         parts.append(extra)
@@ -533,8 +523,7 @@ def generate_episode_summary(
             " beats so these settings make sense."
         )
     parts.append(
-        "Summarize what this episode shows within the season arc, with the"
-        " key visual beats in song order. JSON only."
+        "Summarize what this episode shows within the season arc, with the key visual beats in song order. JSON only."
     )
     extra = prompt_text_field(cfg, "prompt_instructions")
     if extra:
@@ -592,10 +581,7 @@ def verify_prompt(text: str) -> dict[str, str]:
         raise ValueError(msg)
     actual = hashlib.sha256(body.encode("utf-8")).hexdigest()
     if recorded != actual:
-        msg = (
-            f"prompt sha256 mismatch: header says {recorded[:12]}...,"
-            f" body hashes to {actual[:12]}..."
-        )
+        msg = f"prompt sha256 mismatch: header says {recorded[:12]}..., body hashes to {actual[:12]}..."
         raise ValueError(msg)
     return header
 
@@ -725,9 +711,7 @@ def _build_user_prompt(
     if style:
         parts.append(f"Visual style to keep consistent: {json.dumps(style)}")
     if hints:
-        cue_lines = [
-            f"  {index}. ({timecode(item[0])}) {item[2]}" for index, item in enumerate(hints, 1)
-        ]
+        cue_lines = [f"  {index}. ({timecode(item[0])}) {item[2]}" for index, item in enumerate(hints, 1)]
         parts.append(
             "Lyrics overlapping this episode, numbered, with clip-relative"
             " timecodes (0 = clip start).\n"
@@ -838,9 +822,7 @@ def resolve_tweak_ranges(
     """
     text = text_range if text_range is not None else (cfg.text_share_min, cfg.text_share_max)
     cuts = cuts_range if cuts_range is not None else (cfg.cuts_min, cfg.cuts_max)
-    character = (
-        character_range if character_range is not None else (cfg.character_min, cfg.character_max)
-    )
+    character = character_range if character_range is not None else (cfg.character_min, cfg.character_max)
     if not 0 <= text[0] <= text[1] <= 100:
         msg = f"text share range must be 0-100 with min <= max (got {text})"
         raise ConfigError(msg)
@@ -868,9 +850,7 @@ class SeasonContext:
     vocals_path: Path | None
 
 
-def load_season_context(
-    root: Path, account: str, season: str, use_lyrics: bool = True
-) -> SeasonContext:
+def load_season_context(root: Path, account: str, season: str, use_lyrics: bool = True) -> SeasonContext:
     """Load the analysis/bibles/lyrics inputs both prompt-stage workflows share."""
     cfg = load_season_config(root, account, config.validate_season(season))
     dirs = season_dirs(root, account, cfg.season)
@@ -1129,10 +1109,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--ref-audio",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help=(
-            "write prompts that reference the attached song segment as @sound"
-            " (default: season config)"
-        ),
+        help=("write prompts that reference the attached song segment as @sound (default: season config)"),
     )
     parser.add_argument(
         "--use-lyrics",
@@ -1152,9 +1129,7 @@ def build_parser() -> argparse.ArgumentParser:
             " lip-sync (no effect when no vocals stem exists)"
         ),
     )
-    parser.add_argument(
-        "--dry-run", action="store_true", help="log rendered prompts to stdout, write nothing"
-    )
+    parser.add_argument("--dry-run", action="store_true", help="log rendered prompts to stdout, write nothing")
     return parser
 
 

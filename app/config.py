@@ -2,8 +2,9 @@
 
 Three config.json files are managed here:
 
-- `project/config.json` - main config (llm endpoint, model, api key, asr
-  device, ffmpeg path, 7c codec settings; also a stored llm api-key fallback)
+- `project/config.json` - main config (llm endpoint, model, api key, shared
+  torch device, ffmpeg path, 7c codec settings; also a stored llm api-key
+  fallback)
 - `project/<account>/config.json` - account config
 - `project/<account>/<season>/config.json` - season config
 
@@ -31,13 +32,38 @@ DEFAULT_LLM_BASE_URL = "http://localhost:8080"
 DEFAULT_LLM_API_KEY = "test"
 DEFAULT_LLM_API_KEY_ENV = "SOCIALS_LLM_API_KEY"
 DEFAULT_LLM_MODEL = "local-model"
-DEFAULT_ASR_DEVICE = ""  # empty = auto-detect (cuda when available, else cpu)
+# shared torch device for the local-GPU workflows (asr, dlss);
+# empty = auto-detect (cuda when available, else cpu)
+DEFAULT_DEVICE = ""
 DEFAULT_FFMPEG_PATH = ""  # empty = resolve ffmpeg/ffprobe from PATH
 # 7c compression: codec family, hardware preference, and one quality slider the
 # ffmpeg layer maps onto encoder-specific rates
 DEFAULT_CODEC_NAME = "av1"  # av1 | x265 | x264
 DEFAULT_CODEC_HW = True  # hardware encoder first, software as fallback
 DEFAULT_CODEC_QUALITY = 5  # 0-10; 5 keeps the pre-slider AV1 default
+# dlss step (docs/PLAN-7.md): operation chain + the knobs the UI exposes;
+# every other dlss flag keeps its module default and stays CLI-only
+DEFAULT_DLSS_OPS = "nsf"  # n=NeuralRender, f=FrameGen, s=SuperRes; "" disables
+DEFAULT_DLSS_VSR_SCALE = 2.0  # SuperRes upscale factor
+DEFAULT_DLSS_FG_FACTOR = 2  # FrameGen interpolation multiplier
+DEFAULT_DLSS_NR_KNOB = 1.0  # NeuralRender intensity/colour/tone/structure
+# watermark (burned into the raw renders by the finalize step): position is
+# one of the 9 resolve_xy positions of the sdnext reference, scale is the
+# fraction of the render width the watermark may occupy, opacity 0..1
+WATERMARK_POSITIONS = (
+    "top/left",
+    "top/center",
+    "top/right",
+    "center",
+    "bottom/left",
+    "bottom/center",
+    "bottom/right",
+    "random",
+)
+DEFAULT_WATERMARK_ENABLED = False
+DEFAULT_WATERMARK_SCALE = 0.1
+DEFAULT_WATERMARK_OPACITY = 0.5
+DEFAULT_WATERMARK_PADDING = 0.0
 
 DEFAULT_PROVIDER = "pixverse"
 DEFAULT_PROVIDER_MODEL = "v7"
@@ -211,7 +237,7 @@ class ProjectConfig:
 
     version: int = CONFIG_VERSION
     llm: LlmConfig = field(default_factory=LlmConfig)
-    asr_device: str = DEFAULT_ASR_DEVICE  # torch device for the asr workflow
+    device: str = DEFAULT_DEVICE  # shared torch device (asr + dlss workflows)
     ffmpeg_path: str = DEFAULT_FFMPEG_PATH  # manual ffmpeg/ffprobe binary override
     codecs: CodecConfig = field(default_factory=CodecConfig)
     path: Path | None = None
@@ -224,7 +250,7 @@ class ProjectConfig:
         return {
             "version": self.version,
             "llm": self.llm.to_dict(),
-            "asr_device": self.asr_device,
+            "device": self.device,
             "ffmpeg_path": self.ffmpeg_path,
             "codecs": self.codecs.to_dict(),
         }
@@ -269,6 +295,24 @@ class SeasonConfig:
     cuts_max: int = DEFAULT_CUTS_RANGE[1]
     character_min: int = DEFAULT_CHARACTER_RANGE[0]
     character_max: int = DEFAULT_CHARACTER_RANGE[1]
+    # dlss step (docs/PLAN-7.md): which operations run + the knobs the UI
+    # exposes; the device comes from the project config `device` field
+    dlss_ops: str = DEFAULT_DLSS_OPS  # subset of "nfs"; "" disables the step
+    dlss_vsr_scale: float = DEFAULT_DLSS_VSR_SCALE  # SuperRes upscale factor
+    dlss_fg_factor: int = DEFAULT_DLSS_FG_FACTOR  # FrameGen multiplier
+    # dlss NeuralRender knobs: 0..2 with 1 = the pipeline default (the UI
+    # exposes range sliders; hand-edited configs get the same validation)
+    dlss_nr_intensity: float = DEFAULT_DLSS_NR_KNOB
+    dlss_nr_colour: float = DEFAULT_DLSS_NR_KNOB
+    dlss_nr_local_tone: float = DEFAULT_DLSS_NR_KNOB
+    dlss_nr_skin_structure: float = DEFAULT_DLSS_NR_KNOB
+    # watermark burned into the raw renders by the finalize step
+    watermark_enabled: bool = DEFAULT_WATERMARK_ENABLED
+    watermark_image: str = ""  # path relative to the season dir
+    watermark_position: str = "bottom/right"  # resolve_xy position name
+    watermark_scale: float = DEFAULT_WATERMARK_SCALE  # fraction of width
+    watermark_opacity: float = DEFAULT_WATERMARK_OPACITY
+    watermark_padding: float = DEFAULT_WATERMARK_PADDING  # edge inset fraction
     song: str = ""
     song_file: str = ""
     video_file: str = ""  # source video in audio/ when the season started from --video
@@ -285,13 +329,19 @@ def load_project_config(root: Path) -> ProjectConfig:
     data = load_json(path)
     _check_version(data, path)
     llm = LlmConfig.from_dict(data.get("llm", {})).apply_env_overrides()
-    asr_device = os.environ.get("SOCIALS_ASR_DEVICE") or str(data.get("asr_device", ""))
+    # renamed from asr_device (docs/PLAN-7.md): the legacy key and the
+    # SOCIALS_ASR_DEVICE env var still resolve so old configs keep working
+    device = (
+        os.environ.get("SOCIALS_DEVICE")
+        or os.environ.get("SOCIALS_ASR_DEVICE")
+        or str(data.get("device") or data.get("asr_device", ""))
+    )
     ffmpeg_path = os.environ.get("SOCIALS_FFMPEG_PATH") or str(data.get("ffmpeg_path", ""))
     codecs = CodecConfig.from_dict(data.get("codecs", {}), path)
     return ProjectConfig(
         version=CONFIG_VERSION,
         llm=llm,
-        asr_device=asr_device,
+        device=device,
         ffmpeg_path=ffmpeg_path,
         codecs=codecs,
         path=path,
@@ -412,6 +462,84 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
         if name in extra and not isinstance(extra[name], str):
             msg = f"{path}: '{name}' must be a string, got {type(extra[name]).__name__}"
             raise ConfigError(msg)
+    # dlss step fields (docs/PLAN-7.md): hand-edited configs get the same
+    # early validation as every other season field
+    ops = extra.get("dlss_ops")
+    if ops is not None:
+        if not isinstance(ops, str):
+            msg = f"{path}: 'dlss_ops' must be a string, got {type(ops).__name__}"
+            raise ConfigError(msg)
+        if len(set(ops)) != len(ops) or any(c not in "nfs" for c in ops):
+            msg = f"{path}: 'dlss_ops' {ops!r}: any combination of n/f/s without repeats"
+            raise ConfigError(msg)
+    scale = extra.get("dlss_vsr_scale")
+    if scale is not None:
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)):
+            msg = f"{path}: 'dlss_vsr_scale' must be a number, got {scale!r}"
+            raise ConfigError(msg)
+        if not 1.0 <= float(scale) <= 4.0:
+            msg = f"{path}: 'dlss_vsr_scale' {scale!r} outside 1.0..4.0"
+            raise ConfigError(msg)
+        extra["dlss_vsr_scale"] = float(scale)
+    factor = extra.get("dlss_fg_factor")
+    if factor is not None:
+        if isinstance(factor, bool) or not isinstance(factor, int):
+            msg = f"{path}: 'dlss_fg_factor' must be a whole number, got {factor!r}"
+            raise ConfigError(msg)
+        if not 1 <= factor <= 8:
+            msg = f"{path}: 'dlss_fg_factor' {factor!r} outside 1..8"
+            raise ConfigError(msg)
+    for name in (
+        "dlss_nr_intensity",
+        "dlss_nr_colour",
+        "dlss_nr_local_tone",
+        "dlss_nr_skin_structure",
+    ):
+        value = extra.get(name)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            msg = f"{path}: '{name}' must be a number, got {value!r}"
+            raise ConfigError(msg)
+        if not 0.0 <= float(value) <= 2.0:
+            msg = f"{path}: '{name}' {value!r} outside 0.0..2.0"
+            raise ConfigError(msg)
+        extra[name] = float(value)
+    enabled = extra.get("watermark_enabled")
+    if enabled is not None:
+        if isinstance(enabled, bool):
+            pass
+        elif not isinstance(enabled, int):
+            msg = f"{path}: 'watermark_enabled' must be a bool, got {enabled!r}"
+            raise ConfigError(msg)
+        extra["watermark_enabled"] = bool(enabled)
+    for name in ("watermark_image", "watermark_position"):
+        value = extra.get(name)
+        if value is not None and not isinstance(value, str):
+            msg = f"{path}: '{name}' must be a string, got {type(value).__name__}"
+            raise ConfigError(msg)
+    position = extra.get("watermark_position")
+    if isinstance(position, str) and position and position not in WATERMARK_POSITIONS:
+        msg = f"{path}: 'watermark_position' {position!r}: expected one of {WATERMARK_POSITIONS}"
+        raise ConfigError(msg)
+    for name, low, high in (
+        ("watermark_scale", 0.02, 1.0),
+        ("watermark_opacity", 0.0, 1.0),
+        ("watermark_padding", 0.0, 0.2),
+    ):
+        value = extra.get(name)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            msg = f"{path}: '{name}' must be a number, got {value!r}"
+            raise ConfigError(msg)
+        if not low <= float(value) <= high:
+            msg = f"{path}: '{name}' {value!r} outside {low}..{high}"
+            raise ConfigError(msg)
+        extra[name] = float(value)
+    # (the dlss encoder + rate come from the project codecs settings, not
+    # from the season config; a stored dlss_crf is an unknown field now and
+    # simply drops out of the loaded config)
 
 
 def save_config(path: Path, data: dict[str, Any]) -> None:

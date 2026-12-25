@@ -56,16 +56,12 @@ class TestValidateSequences:
 
     def test_clamped_into_span(self):
         # tolerance of 0.25s allows small overshoot; values clamp into span
-        seqs = validate_sequences(
-            {"sequences": [_seq(-0.1, 5), _seq(5, 10), _seq(10, 15)]}, 0.0, 15.0
-        )
+        seqs = validate_sequences({"sequences": [_seq(-0.1, 5), _seq(5, 10), _seq(10, 15)]}, 0.0, 15.0)
         assert seqs[0]["start"] == 0.0
 
     def test_missing_prompt(self):
         with pytest.raises(ValueError, match="prompt"):
-            validate_sequences(
-                {"sequences": [{"start": 0, "end": 5}, _seq(5, 10), _seq(10, 15)]}, 0.0, 15.0
-            )
+            validate_sequences({"sequences": [{"start": 0, "end": 5}, _seq(5, 10), _seq(10, 15)]}, 0.0, 15.0)
 
     def test_not_object(self):
         with pytest.raises(ValueError, match="object"):
@@ -206,17 +202,11 @@ class TestLyricPlanValidation:
         ]
         # short answer -> padded with 'skip'; long answer -> truncated;
         # bare strings accepted alongside {"use": ...} objects
-        _, uses = validate_prompt_plan(
-            {"sequences": seqs, "lyrics": [{"use": "skip"}]}, 0.0, 19.5, 2
-        )
+        _, uses = validate_prompt_plan({"sequences": seqs, "lyrics": [{"use": "skip"}]}, 0.0, 19.5, 2)
         assert uses == ["skip", "skip"]
-        _, uses = validate_prompt_plan(
-            {"sequences": seqs, "lyrics": ["imagery", "skip", "lip-sync"]}, 0.0, 19.5, 2
-        )
+        _, uses = validate_prompt_plan({"sequences": seqs, "lyrics": ["imagery", "skip", "lip-sync"]}, 0.0, 19.5, 2)
         assert uses == ["imagery", "skip"]
-        _, uses = validate_prompt_plan(
-            {"sequences": seqs, "lyrics": ["skip", {"use": "imagery"}]}, 0.0, 19.5, 2
-        )
+        _, uses = validate_prompt_plan({"sequences": seqs, "lyrics": ["skip", {"use": "imagery"}]}, 0.0, 19.5, 2)
         assert uses == ["skip", "imagery"]
         # missing or empty list is still rejected (chat_json retries)
         with pytest.raises(ValueError, match=r"exactly 2 entries"):

@@ -130,9 +130,7 @@ def init(log_file: str = "socials.log"):
         self.left = 0
         render_options = options.update_width(width - self.left - self.right)
         if render_options.height is not None:
-            render_options = render_options.update_height(
-                height=render_options.height - self.top - self.bottom
-            )
+            render_options = render_options.update_height(height=render_options.height - self.top - self.bottom)
         lines = console.render_lines(self.renderable, render_options, style=style, pad=False)
         _Segment = Segment
         right = [_Segment.line()]

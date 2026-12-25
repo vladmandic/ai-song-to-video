@@ -163,9 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return analyze_image(
-            Path(args.project_root), args.account, config.validate_season(args.season), args.force
-        )
+        return analyze_image(Path(args.project_root), args.account, config.validate_season(args.season), args.force)
     except (ConfigError, llm_tools.LlmError) as exc:
         log.error("%s", exc)
         return 1

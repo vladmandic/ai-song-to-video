@@ -19,6 +19,7 @@ RUN_WORKFLOWS = (
     "prompts",
     "caption",
     "video",
+    "dlss",
     "finalize",
 )
 RUN_STATUSES = ("queued", "running", "succeeded", "failed", "lost")
@@ -55,20 +56,28 @@ class RunRequest(BaseModel):
     """Trigger a workflow run for one season."""
 
     workflow: Literal[
-        "madmom", "audio", "image", "asr", "guides", "prompts", "caption", "video", "finalize"
+        "madmom",
+        "audio",
+        "image",
+        "asr",
+        "guides",
+        "prompts",
+        "caption",
+        "video",
+        "dlss",
+        "finalize",
     ]
     force: bool = False
-    episodes: str = ""  # comma filter (prompts/caption/video/finalize)
+    episodes: str = ""  # comma filter (prompts/caption/video/dlss/finalize)
     preview: bool = False
     device: str = ""  # asr device override
     align: bool = False  # asr alignment pass
     no_compress: bool = False  # finalize: re-mux only, skip 7c compression
-    ref_audio: bool | None = (
-        None  # prompts/video: song segments as reference audio (None = season config)
-    )
+    ref_audio: bool | None = None  # prompts/video: song segments as reference audio (None = season config)
     use_lyrics: bool = True  # prompts: feed extracted lyrics as cues; False = ignore them
     ref_vocals: bool = True  # prompts/video: vocals stem as reference audio for lip-sync
     tags: str = ""  # caption: verbatim hashtags instead of auto-generated
+    # (dlss options live in the season config, not the run request)
 
 
 class RunProgress(BaseModel):
@@ -98,6 +107,8 @@ class EpisodeStatus(BaseModel):
     end: float
     prompt_exists: bool = False
     caption_exists: bool = False
+    # the enhanced raw render exists and its dlss sidecar is fresh
+    dlss_exists: bool = False
     video: dict[str, Any] | None = None
 
 
@@ -118,6 +129,9 @@ class SeasonStatus(BaseModel):
     prompts_exist: bool = False
     videos: list[dict[str, Any]] = Field(default_factory=list)
     runs: list[RunStatus] = Field(default_factory=list)
+    # the season's dlss operation chain (n/f/s in run order; "" disables):
+    # the pipeline renders the dlss stage lines from it, not a fixed guess
+    dlss_ops: str = "nsf"
 
 
 class HealthResponse(BaseModel):
@@ -150,6 +164,26 @@ class SeasonConfigRequest(BaseModel):
     cuts_max: Annotated[int, Field(ge=0, le=10)] = 6
     character_min: Annotated[int, Field(ge=0, le=100)] = 50
     character_max: Annotated[int, Field(ge=0, le=100)] = 80
+    # dlss step (docs/PLAN-7.md); the device comes from the project settings
+    dlss_ops: str = Field(default="nsf", pattern=r"^[nfs]{0,3}$")
+    dlss_vsr_scale: Annotated[float, Field(ge=1.0, le=4.0)] = 2.0
+    dlss_fg_factor: Annotated[int, Field(ge=1, le=8)] = 2
+    # NeuralRender knobs (0..2, 1 = the pipeline default)
+    dlss_nr_intensity: Annotated[float, Field(ge=0.0, le=2.0)] = 1.0
+    dlss_nr_colour: Annotated[float, Field(ge=0.0, le=2.0)] = 1.0
+    dlss_nr_local_tone: Annotated[float, Field(ge=0.0, le=2.0)] = 1.0
+    dlss_nr_skin_structure: Annotated[float, Field(ge=0.0, le=2.0)] = 1.0
+    # watermark (burned into the raw renders by the finalize step)
+    watermark_enabled: bool | None = None
+    watermark_image: str | None = Field(default=None, max_length=200)
+    watermark_position: str | None = Field(
+        default=None,
+        pattern=r"^(top/left|top/center|top/right|center"
+        r"|bottom/left|bottom/center|bottom/right|random)$",
+    )
+    watermark_scale: Annotated[float, Field(ge=0.02, le=1.0)] | None = None
+    watermark_opacity: Annotated[float, Field(ge=0.0, le=1.0)] | None = None
+    watermark_padding: Annotated[float, Field(ge=0.0, le=0.2)] | None = None
 
 
 class SettingsRequest(BaseModel):
@@ -158,7 +192,7 @@ class SettingsRequest(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     base_url: str = Field(min_length=1, max_length=500, pattern=r"^https?://")
     api_key: str = Field(default="", max_length=500)  # stored fallback; env still wins
-    asr_device: str = Field(default="", max_length=20)  # torch device: "" auto, cuda, cpu
+    device: str = Field(default="", max_length=20)  # shared torch device: "" auto, cuda, cpu
     ffmpeg_path: str = Field(default="", max_length=500)  # "" = resolve from PATH
     codec: str = Field(default="av1", pattern=r"^(av1|x265|x264)$")
     codec_hw: bool = True

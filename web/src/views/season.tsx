@@ -1,4 +1,4 @@
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, CSSProperties } from "preact";
 import { signal, useSignal } from "@preact/signals";
 import { defaultStyles, JsonView } from "react-json-view-lite";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
@@ -14,6 +14,7 @@ import {
   type RunStatus,
   type SeasonConfig,
   type SeasonStatus,
+  type Settings,
   type SongInfo,
   type VideoInfo,
   type Workflow,
@@ -184,12 +185,16 @@ export function SeasonView(props: SeasonViewProps) {
 
   const tabs: { id: Tab; label: string; icon: string }[] = [
     { id: "workspace", label: "workspace", icon: Ico.home },
-    { id: "audio", label: "audio", icon: Ico.wave },
+    { id: "audio", label: "audio", icon: Ico.music },
     { id: "asr", label: "asr", icon: Ico.microphone },
     { id: "image", label: "image", icon: Ico.image },
     { id: "guides", label: "guides", icon: Ico.book },
     { id: "prompts", label: "prompts", icon: Ico.text },
     { id: "videos", label: "videos", icon: Ico.film },
+    { id: "dlss", label: "dlss", icon: Ico.sparkles },
+    { id: "watermark", label: "watermark", icon: Ico.water },
+  ];
+  const sideTabs: { id: Tab; label: string; icon: string }[] = [
     { id: "runs", label: "history", icon: Ico.history },
     { id: "artifacts", label: "artifacts", icon: Ico.folder },
   ];
@@ -204,6 +209,20 @@ export function SeasonView(props: SeasonViewProps) {
         <span class="muted">
           {doneSteps}/{PIPELINE_STEPS.length} pipeline steps · {videosDone(s)}/{s.episodes.length} videos
           ready
+        </span>
+        <span class="head-side">
+          {sideTabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              aria-selected={t.id === tab}
+              class={`ico-btn head-btn ${t.id === tab ? "active" : ""}`}
+              onClick={() => openSeasonTab(t.id)}
+            >
+              <Icon glyph={t.icon} />
+              {t.label}
+            </button>
+          ))}
         </span>
       </div>
       {statusError.value ? <ErrorText error={statusError.value} /> : null}
@@ -239,6 +258,22 @@ export function SeasonView(props: SeasonViewProps) {
       {tab === "prompts" ? <PromptsTab status={s} reload={reload} /> : null}
       {tab === "videos" ? (
         <VideosTab
+          status={s}
+          reload={reload}
+          liveRun={liveRun.value}
+          setLiveRun={setLiveRun}
+        />
+      ) : null}
+      {tab === "dlss" ? (
+        <DlssTab
+          status={s}
+          reload={reload}
+          liveRun={liveRun.value}
+          setLiveRun={setLiveRun}
+        />
+      ) : null}
+      {tab === "watermark" ? (
+        <WatermarkTab
           status={s}
           reload={reload}
           liveRun={liveRun.value}
@@ -349,43 +384,59 @@ function WorkspaceTab(props: {
   return (
     <>
       <Card title="pipeline" class="pipeline">
-        <ol
-          class="stepper"
-          aria-label="pipeline steps — click a step to include it in the next run"
-        >
-          {PIPELINE_STEPS.map((step) => {
-            const done = stepDone(s, step);
-            const sel = Boolean(include[step]);
-            return (
-              <li key={step} class={`step${done ? " done" : ""}${sel ? " included" : ""}`}>
-                {/* the step itself is the include toggle: the node + name
-                    button flips this workflow in/out of the next run */}
-                <button
-                  type="button"
-                  class="step-toggle"
-                  aria-pressed={sel}
-                  title={`${sel ? "remove from" : "add to"} the next run${
-                    done ? "\nalready done" : ""
-                  }\n${INCLUDE_TITLES[step]}`}
-                  onClick={() => setInclude({ ...include, [step]: !sel })}
-                >
-                  <span class="step-node" aria-hidden="true">
-                    <Icon glyph={WORKFLOW_ICONS[step]} />
-                  </span>
-                  <span class="step-name">{step}</span>
-                </button>
-                <span class="step-stages">
-                  {STEP_STAGES[step].map((stage, i) => (
-                    <span class={`step-stage stage-${stage.kind}`} key={i}>
-                      <span class="stage-kind" aria-hidden="true">{stage.kind}</span>
-                      {stage.label}
+        {/* the 10 steps are too many for one line: two rows of 5, connector
+            lines kept inside rows only (see the .step-wrap-odd rule) */}
+        {[PIPELINE_STEPS.slice(0, 5), PIPELINE_STEPS.slice(5)].map(
+          (row, rowIndex) => (
+            <ol
+              class="stepper"
+              aria-label={
+                rowIndex === 0
+                  ? "pipeline steps 1-5 — click a step to include it in the next run"
+                  : "pipeline steps 6-10 — click a step to include it in the next run"
+              }
+              key={rowIndex}
+            >
+              {row.map((step) => {
+                const done = stepDone(s, step);
+                const sel = Boolean(include[step]);
+                return (
+                  <li
+                    key={step}
+                    class={`step${done ? " done" : ""}${sel ? " included" : ""}${
+                      rowIndex === 1 ? " step-wrap-odd" : ""
+                    }`}
+                  >
+                    {/* the step itself is the include toggle: the node + name
+                        button flips this workflow in/out of the next run */}
+                    <button
+                      type="button"
+                      class="step-toggle"
+                      aria-pressed={sel}
+                      title={`${sel ? "remove from" : "add to"} the next run${
+                        done ? "\nalready done" : ""
+                      }\n${INCLUDE_TITLES[step]}`}
+                      onClick={() => setInclude({ ...include, [step]: !sel })}
+                    >
+                      <span class="step-node" aria-hidden="true">
+                        <Icon glyph={WORKFLOW_ICONS[step]} />
+                      </span>
+                      <span class="step-name">{step}</span>
+                    </button>
+                    <span class="step-stages">
+                      {stagesFor(s, step).map((stage, i) => (
+                        <span class={`step-stage stage-${stage.kind}`} key={i}>
+                          <span class="stage-kind" aria-hidden="true">{stage.kind}</span>
+                          {stage.label}
+                        </span>
+                      ))}
                     </span>
-                  ))}
-                </span>
-              </li>
-            );
-          })}
-        </ol>
+                  </li>
+                );
+              })}
+            </ol>
+          ),
+        )}
       </Card>
       <Card title="run" icon={<Icon glyph={Ico.play} />}>
         <div class="field-row" style={{ marginTop: "8px" }}>
@@ -504,9 +555,9 @@ function WorkspaceTab(props: {
         </div>
         <p class="muted">
           Runs the selected workflows in chain order (madmom → audio → asr → image →
-          guides → prompts → caption → video → finalize); a failed step stops the chain
-          (fix, then run again to resume). Steps already completed are skipped fast by
-          the workflows.
+          guides → prompts → caption → video → dlss → finalize); a failed step stops
+          the chain (fix, then run again to resume). Steps already completed are
+          skipped fast by the workflows.
         </p>
         <ErrorText error={failed} />
         {activeRun ? (
@@ -730,6 +781,7 @@ const PIPELINE_STEPS: Workflow[] = [
   "prompts",
   "caption",
   "video",
+  "dlss",
   "finalize",
 ];
 
@@ -743,6 +795,7 @@ export const WORKFLOW_ICONS: Record<Workflow, IcoGlyph> = {
   prompts: Ico.text,
   caption: Ico.pencil,
   video: Ico.film,
+  dlss: Ico.sparkles,
   finalize: Ico.fileVideo,
 };
 
@@ -762,8 +815,10 @@ const INCLUDE_TITLES: Record<Workflow, string> = {
     "Write the per-episode social media caption/post files from the generated prompts; needs the prompt files to exist",
   video:
     "Generate the episode videos with the provider; honors the episodes filter and preview",
+  dlss:
+    "Enhance the raw renders with the dlss pipeline: the operation chain (neural render denoise/sharpen, frame generation, super-resolution upscaling) comes from the dlss tab; enhanced renders replace the raw files in place before finalize",
   finalize:
-    "Post-process the generated renders: re-mux the original song audio onto each episode, compress with the configured codec, and concatenate the full-season video; honors the episodes filter",
+    "Post-process the generated renders: burn the season watermark when enabled, re-mux the original song audio onto each episode, compress with the configured codec, and concatenate the full-season video; honors the episodes filter",
 };
 
 /** Where each stage runs: local machine (CPU), local GPU model, an LLM/VLM
@@ -781,14 +836,16 @@ const STEP_STAGES: Record<Workflow, Array<{ kind: StageKind; label: string }>> =
   audio: [
     { kind: "local", label: "ffmpeg loudness" },
     { kind: "local", label: "ffmpeg cuts" },
-    { kind: "llm", label: "song insights" },
+    { kind: "vlm", label: "song insights" },
     { kind: "llm", label: "episode split" },
+    { kind: "local", label: "cut segments" },
   ],
   asr: [
-    // qwen3-asr needs a local GPU; demucs runs on CPU
-    { kind: "local", label: "demucs split" },
-    { kind: "gpu", label: "qwen3-asr lyrics" },
-    { kind: "gpu", label: "qwen3 forced-align" },
+    // demucs and qwen3-asr are local torch models; the device comes from the
+    // shared compute setting (cuda when available, else CPU)
+    { kind: "gpu", label: "demucs split" },
+    { kind: "gpu", label: "lyrics extraction" },
+    { kind: "gpu", label: "lyrics alignment" },
   ],
   image: [
     { kind: "vlm", label: "character analysis" },
@@ -801,12 +858,36 @@ const STEP_STAGES: Record<Workflow, Array<{ kind: StageKind; label: string }>> =
   prompts: [{ kind: "llm", label: "episode prompts" }],
   caption: [{ kind: "llm", label: "social captions" }],
   video: [{ kind: "provider", label: "render episodes" }],
+  dlss: [
+    // replaced at render time by stagesFor: the chain really runs in the
+    // season config's dlss_ops order, not this fixed guess
+    { kind: "gpu", label: "neural render" },
+    { kind: "gpu", label: "frame gen" },
+    { kind: "gpu", label: "superres" },
+  ],
   finalize: [
+    { kind: "local", label: "watermark" },
     { kind: "local", label: "re-mux audio" },
     { kind: "local", label: "compress" },
     { kind: "local", label: "concatenate" },
   ],
 };
+
+/** The stage lines for one pipeline step. The dlss chain runs in the order
+ *  of the season config's ops string (n/f/s, no repeats), so its lines are
+ *  built from the live status; every other step is the static list. */
+function stagesFor(s: SeasonStatus, step: Workflow) {
+  if (step !== "dlss") return STEP_STAGES[step];
+  const names: Record<string, string> = {
+    n: "neural render",
+    f: "frame gen",
+    s: "superres",
+  };
+  // a server older than the field simply reports the default chain
+  return [...(s.dlss_ops ?? "nsf")]
+    .filter((op) => names[op])
+    .map((op) => ({ kind: "gpu" as StageKind, label: names[op] }));
+}
 
 /** mm:ss with one decimal, e.g. 0:07.3 / 2:03.4 */
 function stamp(seconds: unknown): string {
@@ -871,6 +952,11 @@ function stepDone(s: SeasonStatus, step: Workflow): boolean {
       return s.captions_exist;
     case "video":
       return s.episodes.length > 0 && s.episodes.every((ep) => videoGenerated(ep));
+    case "dlss":
+      return (
+        s.episodes.length > 0 &&
+        s.episodes.every((ep) => videoGenerated(ep) && ep.dlss_exists)
+      );
     case "finalize":
       return s.episodes.length > 0 && s.episodes.every((ep) => videoFinalized(s, ep));
   }
@@ -2770,14 +2856,6 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
         {!s.guides_exist ? (
           <p class="muted">no guides yet — run “guides” in the workspace tab.</p>
         ) : null}
-        <table class="kv">
-          <tbody>
-            <tr>
-              <td>song</td>
-              <td class="mono">{cfg?.song ?? "…"}</td>
-            </tr>
-          </tbody>
-        </table>
         {cfg ? (
           <>
             <div class="field-row">
@@ -3969,6 +4047,537 @@ function VideosTab(props: {
           ) : null}
       <ErrorText error={error} />
     </>
+  );
+}
+
+type DlssNrKey =
+  | "dlss_nr_intensity"
+  | "dlss_nr_colour"
+  | "dlss_nr_local_tone"
+  | "dlss_nr_skin_structure";
+
+/** dlss NeuralRender knobs exposed in the dlss tab: [config key, label,
+ *  tooltip]; each runs on a 0..2 slider with the pipeline default at 1. */
+const DLSS_NR_KNOBS: Array<[DlssNrKey, string, string]> = [
+  ["dlss_nr_intensity", "intensity", "Enhancement intensity"],
+  ["dlss_nr_colour", "colour", "Colour strength"],
+  ["dlss_nr_local_tone", "local tone", "Local contrast tone"],
+  ["dlss_nr_skin_structure", "skin structure", "Skin detail strength"],
+];
+
+/** Overlay placements the watermark tab can pick (mirrors the backend
+ *  config.WATERMARK_POSITIONS list, including the seeded-random choice). */
+const WATERMARK_POSITIONS: readonly string[] = [
+  "top/left",
+  "top/center",
+  "top/right",
+  "center",
+  "bottom/left",
+  "bottom/center",
+  "bottom/right",
+  "random",
+];
+
+/** Radio-button option group in the shared field layout (the dlss tab uses
+ *  it for its discrete knob values instead of a dropdown). */
+function OptionRadios(props: {
+  label: string;
+  value: string;
+  options: string[];
+  onInput: (v: string) => void;
+}) {
+  // a stored value outside the preset list stays selectable (config may
+  // carry hand-edited values); it is pinned as the first option
+  const opts = props.options.includes(props.value)
+    ? props.options
+    : [props.value, ...props.options];
+  return (
+    <div class="field">
+      <label>{props.label}</label>
+      <div class="radio-group" role="radiogroup" aria-label={props.label}>
+        {opts.map((opt) => (
+          <label class="radio-pill">
+            <input
+              type="radio"
+              name={props.label}
+              value={opt}
+              checked={props.value === opt}
+              onChange={() => props.onInput(opt)}
+            />
+            {opt}
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Local-GPU enhancement settings for the dlss step (docs/PLAN-7.md). */
+function DlssTab(props: {
+  status: SeasonStatus;
+  reload: () => void;
+  liveRun: RunStatus | null;
+  setLiveRun: (r: RunStatus | null) => void;
+}) {
+  const s = props.status;
+  const [cfg, setCfg] = useState<SeasonConfig | null>(null);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [saveNote, setSaveNote] = useState("");
+  const runBusy = Boolean(props.liveRun && !isTerminal(props.liveRun));
+
+  useEffect(() => {
+    api
+      .getSeasonConfig(s.account, s.season)
+      .then(setCfg)
+      .catch((err: Error) => setError(err.message));
+    api
+      .getSettings()
+      .then(setSettings)
+      .catch(() => setSettings(null));
+  }, [s.account, s.season]);
+
+  function set<K extends keyof SeasonConfig>(key: K, value: SeasonConfig[K]) {
+    setCfg((prev) => (prev ? { ...prev, [key]: value } : prev));
+  }
+
+  const opsSlots = [0, 1, 2].map((i) => (cfg ? (cfg.dlss_ops[i] ?? "") : ""));
+  const opNames: Record<string, string> = {
+    n: "neural render",
+    f: "frame gen",
+    s: "superres",
+  };
+
+  /** The ops string is the chain and its characters are the slots: slot i
+   *  picks which op runs at stage i (left first). Picking an op that is
+   *  already scheduled elsewhere removes the later duplicate, so the chain
+   *  never repeats a stage. */
+  function setSlot(index: number, op: string) {
+    if (!cfg) return;
+    const slots = [0, 1, 2].map((i) => cfg.dlss_ops[i] ?? "");
+    slots[index] = op;
+    const seen = new Set<string>();
+    set(
+      "dlss_ops",
+      slots
+        .filter((c) => {
+          if (!c || seen.has(c)) return false;
+          seen.add(c);
+          return true;
+        })
+        .join(""),
+    );
+  }
+
+  async function save() {
+    if (!cfg) return;
+    setBusy("save");
+    setError("");
+    setSaveNote("");
+    try {
+      const res = await api.putSeasonConfig(s.account, s.season, cfg);
+      setSaveNote(res.message);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** Save the edited options, then run the dlss step for the season; the
+   *  workflow skips episodes whose sidecar already matches. */
+  async function runDlss() {
+    setBusy("run");
+    setError("");
+    try {
+      if (cfg) await api.putSeasonConfig(s.account, s.season, cfg);
+      const run0 = await api.startRun(s.account, s.season, { workflow: "dlss" });
+      props.setLiveRun(run0);
+      const final = await pollRun(run0.id, undefined, 1500);
+      props.reload();
+      if (final.status !== "succeeded") {
+        setError(final.error || final.status);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  if (!cfg) {
+    return error ? <ErrorText error={error} /> : <p class="muted">loading…</p>;
+  }
+
+  return (
+    <Card title="dlss" icon={<Icon glyph={Ico.sparkles} />}>
+      <div class="field-row">
+        {["1", "2", "3"].map((idx, i) => (
+          <div class="field" key={idx} title="Slots define the execution order; stage 1 runs first">
+            <label>stage {idx}</label>
+            <select
+              value={opsSlots[i]}
+              onChange={(e) => setSlot(i, (e.target as HTMLSelectElement).value)}
+            >
+              <option value="">off</option>
+              <option value="n">n · neural render</option>
+              <option value="f">f · frame gen</option>
+              <option value="s">s · superres</option>
+            </select>
+          </div>
+        ))}
+      </div>
+      <p class="muted">
+        chain:{" "}
+        {opsSlots.filter(Boolean).map((o) => opNames[o]).join(" → ") || "off"}
+      </p>
+      {opsSlots.includes("n") ? (
+        <section class="dlss-section">
+          <h3>neural render</h3>
+          {DLSS_NR_KNOBS.map(([key, label, title]) => (
+            <RangeField
+              key={key}
+              label={`${label} ${(cfg[key] ?? 1).toFixed(2)}`}
+              title={title}
+              value={String(cfg[key] ?? 1)}
+              min={0}
+              max={2}
+              step={0.05}
+              onInput={(v) => set(key, Number(v))}
+            />
+          ))}
+        </section>
+      ) : null}
+      {opsSlots.includes("s") ? (
+        <section class="dlss-section">
+          <h3>superres</h3>
+          <OptionRadios
+            label="scale"
+            value={String(cfg.dlss_vsr_scale)}
+            options={["1.5", "2", "4"]}
+            onInput={(v) => set("dlss_vsr_scale", Number(v))}
+          />
+        </section>
+      ) : null}
+      {opsSlots.includes("f") ? (
+        <section class="dlss-section">
+          <h3>frame gen</h3>
+          <OptionRadios
+            label="factor"
+            value={String(cfg.dlss_fg_factor)}
+            options={["2", "4"]}
+            onInput={(v) => set("dlss_fg_factor", Number(v))}
+          />
+        </section>
+      ) : null}
+      <p class="muted">
+        device: {settings?.device || "auto"} · encoder: {settings?.codec ?? "av1"} @
+        quality {settings?.codec_quality ?? 5} (settings) · enhances the raw
+        renders in video/raw/ before finalize re-muxes and compresses them
+      </p>
+      <div class="row" style={{ marginTop: "12px" }}>
+        <button
+          class="accent ico-btn"
+          type="button"
+          disabled={busy !== "" || runBusy}
+          onClick={save}
+        >
+          <Icon glyph={Ico.check} />
+          {busy === "save" ? "saving…" : "save options"}
+        </button>
+        <button
+          class="ico-btn"
+          type="button"
+          disabled={busy !== "" || runBusy}
+          onClick={runDlss}
+        >
+          <Icon glyph={Ico.play} />
+          {busy === "run" ? "running dlss…" : "run dlss"}
+        </button>
+      </div>
+      <ErrorText error={error} />
+      {saveNote ? <p class="muted">{saveNote}</p> : null}
+    </Card>
+  );
+}
+
+/** Watermark burn-in settings (burned by the finalize step, before the re-mux). */
+function WatermarkTab(props: {
+  status: SeasonStatus;
+  reload: () => void;
+  liveRun: RunStatus | null;
+  setLiveRun: (r: RunStatus | null) => void;
+}) {
+  const s = props.status;
+  const [cfg, setCfg] = useState<SeasonConfig | null>(null);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [saveNote, setSaveNote] = useState("");
+  const [imgInfo, setImgInfo] = useState<{ ok: boolean; text: string } | null>(null);
+  const runBusy = Boolean(props.liveRun && !isTerminal(props.liveRun));
+
+  useEffect(() => {
+    api
+      .getSeasonConfig(s.account, s.season)
+      .then(setCfg)
+      .catch((err: Error) => setError(err.message));
+  }, [s.account, s.season]);
+
+  function set<K extends keyof SeasonConfig>(key: K, value: SeasonConfig[K]) {
+    setCfg((prev) => (prev ? { ...prev, [key]: value } : prev));
+  }
+
+  /** Decode the picked file and report its pixel size + file size, flagging
+   *  images with no transparent pixels — the burn overlays the render, so an
+   *  opaque rectangle looks wrong. Samples evenly across the image for the
+   *  alpha check (an entirely-opaque image has no transparent pixel anyway). */
+  async function inspectImage(file: File) {
+    const size =
+      file.size < 1024
+        ? `${file.size} B`
+        : file.size < 1024 * 1024
+          ? `${(file.size / 1024).toFixed(1)} kB`
+          : `${(file.size / (1024 * 1024)).toFixed(2)} MB`;
+    try {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("could not decode image"));
+        img.src = url;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      let hasAlpha = false;
+      if (ctx) {
+        ctx.drawImage(img, 0, 0);
+        const { data: px } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        // step through pixels (~64k samples max) looking for any transparency
+        const step = Math.max(4, Math.floor(px.length / 4 / 65536)) * 4;
+        for (let i = 3; i < px.length; i += step) {
+          if (px[i] < 250) {
+            hasAlpha = true;
+            break;
+          }
+        }
+      }
+      URL.revokeObjectURL(url);
+      setImgInfo({
+        ok: hasAlpha,
+        text: hasAlpha
+          ? `${img.naturalWidth}×${img.naturalHeight} · ${size} · alpha channel present`
+          : `${img.naturalWidth}×${img.naturalHeight} · ${size} · no alpha channel — the mark will be burned as an opaque rectangle; use a transparent PNG/WebP for a clean overlay`,
+      });
+    } catch {
+      setImgInfo(null);
+    }
+  }
+
+  /** Upload the image (field "watermark"); the server stores it under a fixed
+   *  name and returns a root-relative path, which we trim to the season-relative
+   *  artifact path (relative to the season base dir) that the config stores. */
+  async function uploadImage(file: File) {
+    setBusy("upload");
+    setError("");
+    setImgInfo(null);
+    try {
+      const rel = await api.uploadFile(s.account, s.season, "watermark", file);
+      // "<account>/<season>/image/watermark.<ext>" -> "image/watermark.<ext>"
+      const idx = rel.indexOf("/image/");
+      set("watermark_image", idx >= 0 ? rel.slice(idx + 1) : rel);
+      void inspectImage(file);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function save() {
+    if (!cfg) return;
+    setBusy("save");
+    setError("");
+    setSaveNote("");
+    try {
+      const res = await api.putSeasonConfig(s.account, s.season, cfg);
+      setSaveNote(res.message);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  if (!cfg) {
+    return error ? <ErrorText error={error} /> : <p class="muted">loading…</p>;
+  }
+
+  const previewPath = cfg.watermark_image;
+
+  return (
+    <Card title="watermark" icon={<Icon glyph={Ico.water} />}>
+      <CheckField
+        label="burn a watermark into the renders"
+        checked={cfg.watermark_enabled}
+        onChange={(v) => set("watermark_enabled", v)}
+        title="when on, the finalize step overlays the image onto each raw render before the re-mux"
+      />
+      <div class="field">
+        <label>image</label>
+        <input
+          type="file"
+          accept=".jpg,.jpeg,.png,.webp"
+          disabled={busy !== ""}
+          onChange={(e) => {
+            const f = (e.target as HTMLInputElement).files?.[0];
+            if (f) void uploadImage(f);
+          }}
+        />
+        {imgInfo ? (
+          <p class={imgInfo.ok ? "muted" : "warn-text"}>{imgInfo.text}</p>
+        ) : null}
+        {cfg.watermark_image ? (
+          <p class="muted">current: {cfg.watermark_image}</p>
+        ) : null}
+      </div>
+      {previewPath ? <WatermarkPreview status={s} config={cfg} /> : null}
+      <section class="dlss-section">
+        <h3>placement</h3>
+        <div class="field">
+          <label>position</label>
+          <select
+            value={cfg.watermark_position || "bottom/right"}
+            onChange={(e) => set("watermark_position", (e.target as HTMLSelectElement).value)}
+          >
+            {WATERMARK_POSITIONS.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        </div>
+        <RangeField
+          label={`scale ${(cfg.watermark_scale ?? 0.1).toFixed(2)}`}
+          title="fraction of the render width the watermark occupies"
+          value={String(cfg.watermark_scale ?? 0.1)}
+          min={0.02}
+          max={1}
+          step={0.01}
+          onInput={(v) => set("watermark_scale", Number(v))}
+        />
+        <RangeField
+          label={`opacity ${(cfg.watermark_opacity ?? 0.5).toFixed(2)}`}
+          title="0 = invisible, 1 = fully opaque"
+          value={String(cfg.watermark_opacity ?? 0.5)}
+          min={0}
+          max={1}
+          step={0.05}
+          onInput={(v) => set("watermark_opacity", Number(v))}
+        />
+        <RangeField
+          label={`padding ${(cfg.watermark_padding ?? 0).toFixed(2)}`}
+          title="inset from the anchored frame edge(s)"
+          value={String(cfg.watermark_padding ?? 0)}
+          min={0}
+          max={0.2}
+          step={0.01}
+          onInput={(v) => set("watermark_padding", Number(v))}
+        />
+      </section>
+      <p class="muted">
+        burned by the finalize step before the re-mux; the provider original is
+        preserved as <code>&lt;name&gt;.provider.mp4</code> and every run re-burns
+        from it, so changing these options and re-running never double-burns.
+      </p>
+      <div class="row" style={{ marginTop: "12px" }}>
+        <button
+          class="accent ico-btn"
+          type="button"
+          disabled={busy !== "" || runBusy}
+          onClick={save}
+        >
+          <Icon glyph={Ico.check} />
+          {busy === "save" ? "saving…" : "save options"}
+        </button>
+      </div>
+      <ErrorText error={error} />
+      {saveNote ? <p class="muted">{saveNote}</p> : null}
+    </Card>
+  );
+}
+
+/** 1:1 scale preview: a frame at the season's aspect ratio with the image
+ *  placed exactly where the finalize burn will put it (width = scale ×
+ *  frame width, anchored position, padding insetting from the frame edges),
+ *  so the sliders show the real on-frame proportions. */
+function WatermarkPreview(props: { status: SeasonStatus; config: SeasonConfig }) {
+  const s = props.status;
+  const cfg = props.config;
+  const [src, setSrc] = useState("");
+
+  useEffect(() => {
+    let objectUrl = "";
+    let cancelled = false;
+    api
+      .fetchArtifactBlobUrl(s.account, s.season, cfg.watermark_image)
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setSrc(url);
+      })
+      .catch(() => setSrc(""));
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [s.account, s.season, cfg.watermark_image]);
+
+  const [aw, ah] = (cfg.aspect_ratio || "9:16").split(":").map(Number);
+  const frameW = Number.isFinite(aw) && aw > 0 ? aw : 9;
+  const frameH = Number.isFinite(ah) && ah > 0 ? ah : 16;
+
+  const pos = cfg.watermark_position || "bottom/right";
+  const scale = cfg.watermark_scale ?? 0.1;
+  const pad = cfg.watermark_padding ?? 0;
+  const opacity = cfg.watermark_opacity ?? 0.5;
+  // mirror the burn placement: the mark keeps its natural aspect; a centered
+  // axis anchors at 50% and translate(-50%) pulls it back over the middle
+  const centeredX = pos === "center" || pos.split("/")[1] === "center";
+  const centeredY = pos === "center";
+  const anchored = pos !== "random";
+  const style: CSSProperties = { width: `${scale * 100}%`, position: "absolute" };
+  if (anchored) {
+    const side = pos.split("/")[1];
+    if (side === "left") style.left = `${pad * 100}%`;
+    else if (side === "right") style.right = `${pad * 100}%`;
+    else style.left = "50%";
+    if (centeredY) style.top = "50%";
+    else if (pos.startsWith("top")) style.top = `${pad * 100}%`;
+    else style.bottom = `${pad * 100}%`;
+    if (centeredX || centeredY)
+      style.transform = `translate(${centeredX ? "-50%" : "0"}, ${centeredY ? "-50%" : "0"})`;
+  } else {
+    style.left = "25%";
+    style.top = "25%";
+  }
+
+  if (!src) return null;
+  return (
+    <section class="dlss-section">
+      <h3>preview</h3>
+      <div
+        class="wm-frame"
+        style={{ aspectRatio: `${frameW} / ${frameH}`, opacity: String(opacity) }}
+      >
+        <img src={src} alt={cfg.watermark_image} style={style} />
+      </div>
+    </section>
   );
 }
 

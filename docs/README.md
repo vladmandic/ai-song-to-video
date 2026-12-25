@@ -11,6 +11,8 @@ project documentation. kept up to date with every change.
 - [PLAN-5.md](PLAN-5.md) - implementation plan for workflows 8 (create api server) and 9 (create client interface)
 - [PLAN-UI.md](PLAN-UI.md) - implementation plan for workflows 10-12 (eslint, theme switch, full ui pipeline management)
 - [PLAN-6.md](PLAN-6.md) - implementation plan for the madmom beat/downbeat analysis step
+- [PLAN-7.md](PLAN-7.md) - implementation plan for the dlss render-enhancement step
+- [PLAN-8.md](PLAN-8.md) - implementation plan for the watermark burn-in step
 
 conventions:
 

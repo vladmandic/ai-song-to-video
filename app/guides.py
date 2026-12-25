@@ -46,9 +46,7 @@ def guides(
     """Generate (or reuse) the season bible and every episode guideline."""
     ctx = load_season_context(root, account, season)
     cfg = ctx.cfg
-    tweak_text, tweak_cuts, tweak_character = resolve_tweak_ranges(
-        text_range, cuts_range, character_range, cfg
-    )
+    tweak_text, tweak_cuts, tweak_character = resolve_tweak_ranges(text_range, cuts_range, character_range, cfg)
     prompt_dir = ctx.dirs["prompt"]
     # every LLM action is one progress step: the season bible plus one
     # guideline per episode; skips/reuse/failures still advance the bar
@@ -222,11 +220,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.text_share_min is not None and args.text_share_max is not None
         else None
     )
-    cuts_range = (
-        (args.cuts_min, args.cuts_max)
-        if args.cuts_min is not None and args.cuts_max is not None
-        else None
-    )
+    cuts_range = (args.cuts_min, args.cuts_max) if args.cuts_min is not None and args.cuts_max is not None else None
     character_range = (
         (args.character_min, args.character_max)
         if args.character_min is not None and args.character_max is not None

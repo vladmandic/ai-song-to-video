@@ -20,6 +20,7 @@ from typing import Any
 from app import config, progress
 from app import ffmpeg as ffmpeg_tools
 from app import video as video_tools
+from app import watermark as watermark_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
 
@@ -63,9 +64,7 @@ def finalize_episode(
             entry.file = name
             entry.compress = "pending"  # retry when the segment appears later
             entry.compress_error = f"no audio segment for {episode}"
-            log.warning(
-                "episode=%s: %s (retry once the segment exists)", episode, entry.compress_error
-            )
+            log.warning("episode=%s: %s (retry once the segment exists)", episode, entry.compress_error)
         else:
             entry.compress = "failed"
             entry.compress_error = f"no audio segment and no raw file for {episode}"
@@ -160,17 +159,29 @@ def finalize(
         raise ConfigError(msg)
 
     manifest = video_tools.load_manifest(dirs)
+    # 7a watermark pass: burns the configured watermark into every raw render
+    # BEFORE the mux/compress plan, so a re-burn re-runs finalize and a
+    # disabled watermark leaves untouched raws alone
+    if cfg.watermark_enabled:
+        for episode, entry in manifest.entries.items():
+            if episode not in targets or entry.status != "completed" or not entry.file:
+                continue
+            raw_path = dirs[video_tools.RAW_DIR] / entry.file
+            if not raw_path.is_file():
+                continue
+            was_final = entry.compress == "done"
+            if watermark_tools.watermark_episode(cfg, dirs, episode, force) and was_final and not force:
+                # the raw just changed under delivered entries: re-mux and
+                # re-compress them on this run
+                entry.compress = "pending"
+                entry.compress_error = ""
     todo: list[tuple[str, video_tools.EpisodeEntry]] = []
     for episode in targets:
         entry = manifest.entries.get(episode)
         if entry is None or entry.status != "completed":
             log.warning("%s: not generated yet (run video first); skipping", episode)
             continue
-        finished = (
-            dirs["video"] / entry.file
-            if entry.file
-            else dirs["video"] / video_tools.video_name(cfg, episode)
-        )
+        finished = dirs["video"] / entry.file if entry.file else dirs["video"] / video_tools.video_name(cfg, episode)
         if not needs_finalize(entry, finished, force):
             log.info("%s: already finalized (skip; --force to redo)", episode)
             continue

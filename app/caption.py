@@ -65,9 +65,7 @@ def build_prompt(cfg: Any, character: dict[str, Any], body: str, tags: str = "")
     return "\n".join(parts)
 
 
-def captions(
-    root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
-) -> int:
+def captions(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
     # an episode filter scopes the LLM calls; other episodes are skipped
     selected: list[str] | None = parse_episodes_filter(episodes) if episodes else None
     cfg = load_season_config(root, account, config.validate_season(season))
@@ -110,9 +108,7 @@ def captions(
             log.info("prompt changed; regenerating stale caption %s", out.name)
         if not prompt_file.is_file():
             failures += 1
-            log.error(
-                "episode %s: no prompt file %s (run prompts first)", episode_id, prompt_file.name
-            )
+            log.error("episode %s: no prompt file %s (run prompts first)", episode_id, prompt_file.name)
             done += 1
             progress.report(done, steps, f"{episode_id} failed")
             continue
@@ -162,9 +158,7 @@ def _load_episodes(episodes_file: Path) -> list[str]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="socials caption", description="Generate episode captions"
-    )
+    parser = argparse.ArgumentParser(prog="socials caption", description="Generate episode captions")
     parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
     parser.add_argument("--account", required=True)
     parser.add_argument("--season", required=True)

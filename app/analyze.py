@@ -55,9 +55,7 @@ INSIGHTS_SYSTEM = (
     " Only claim what the attached spectrograms, waveform and loudness data"
     " support; answer 'unknown', empty arrays or false rather than guessing."
 )
-EPISODES_SYSTEM = (
-    "You are a music video editor choosing episode segments. Reply with strict JSON only."
-)
+EPISODES_SYSTEM = "You are a music video editor choosing episode segments. Reply with strict JSON only."
 
 
 def validate_insights(data: Any) -> dict[str, Any]:
@@ -102,9 +100,7 @@ def validate_insights(data: Any) -> dict[str, Any]:
     return data
 
 
-def validate_episodes(
-    data: Any, duration: float, count: int, target: float
-) -> list[tuple[float, float]]:
+def validate_episodes(data: Any, duration: float, count: int, target: float) -> list[tuple[float, float]]:
     """Validate LLM episode timecodes against track duration and episode targets."""
     if not isinstance(data, dict) or not isinstance(data.get("episodes"), list):
         msg = 'expected {"episodes": [...]} object'
@@ -124,10 +120,7 @@ def validate_episodes(
             msg = f"episode span [{start}, {end}] outside track [0, {duration}]"
             raise ValueError(msg)
         if not lo <= end - start <= hi:
-            msg = (
-                f"episode span [{start}, {end}] not near target {target:.1f}s"
-                f" (+/-{DURATION_TOLERANCE:.0%})"
-            )
+            msg = f"episode span [{start}, {end}] not near target {target:.1f}s (+/-{DURATION_TOLERANCE:.0%})"
             raise ValueError(msg)
         spans.append((float(start), float(end)))
     if any(a[1] > b[0] + 0.001 for a, b in itertools.pairwise(spans)):
@@ -174,9 +167,7 @@ def _parse_telemetry_section(name: str, text: str) -> dict[str, Any]:
     return result
 
 
-def _measured_section(
-    analysis_dir: Path, song: Path, total: float, tags: dict[str, str]
-) -> dict[str, Any]:
+def _measured_section(analysis_dir: Path, song: Path, total: float, tags: dict[str, str]) -> dict[str, Any]:
     """Deterministic measurement facts merged into insights.json.
 
     Reads the loudness/telemetry artifacts already on disk and runs the
@@ -291,9 +282,7 @@ def _log_insights(insights: dict[str, Any]) -> None:
                 )
             bass = music_data.get("bass")
             if isinstance(bass, list) and bass:
-                pcs = sorted(
-                    {str(item.get("pitch_class")) for item in bass if isinstance(item, dict)}
-                )
+                pcs = sorted({str(item.get("pitch_class")) for item in bass if isinstance(item, dict)})
                 log.info("measured: bass pitch classes: %s", ", ".join(pcs))
     sections = insights.get("sections")
     if isinstance(sections, list):
@@ -334,11 +323,7 @@ def _audio_cuts_from_samples(samples: np.ndarray) -> list[float]:
     min_gap = 0.25  # don't stack near-duplicate onsets
     times: list[float] = []
     for index in range(1, flux.size - 1):
-        if (
-            flux[index] >= threshold
-            and flux[index] >= flux[index - 1]
-            and flux[index] > flux[index + 1]
-        ):
+        if flux[index] >= threshold and flux[index] >= flux[index - 1] and flux[index] > flux[index + 1]:
             t = index * hop / _CUT_SAMPLE_RATE
             if not times or t - times[-1] >= min_gap:
                 times.append(round(t, 3))
@@ -390,11 +375,7 @@ def video_cuts_from_samples(samples: np.ndarray, frame_rate: float) -> list[floa
     threshold = max(float(np.median(diff)) + 2.0 * float(np.std(diff)), 1.0)
     times: list[float] = []
     for index in range(1, diff.size - 1):
-        if (
-            diff[index] >= threshold
-            and diff[index] >= diff[index - 1]
-            and diff[index] > diff[index + 1]
-        ):
+        if diff[index] >= threshold and diff[index] >= diff[index - 1] and diff[index] > diff[index + 1]:
             t = (index + 1) / frame_rate
             if not times or t - times[-1] >= 0.25:
                 times.append(round(t, 3))
@@ -421,9 +402,7 @@ def detect_scene_cuts(video: Path) -> list[float]:
     return sorted(float(m) for m in _PTS_TIME_RE.findall(proc.stdout))
 
 
-def _cut_points(
-    cfg: Any, dirs: dict[str, Path], song: Path, video_only: bool = False
-) -> list[float]:
+def _cut_points(cfg: Any, dirs: dict[str, Path], song: Path, video_only: bool = False) -> list[float]:
     """Candidate cut points for episode boundaries.
 
     Video sources (seasons that started from a video) are decoded frame-wise
@@ -495,9 +474,7 @@ def _cut_points(
     return cuts
 
 
-def _open_first_episode(
-    cut_points: list[float], spans: list[tuple[float, float]], target_duration: float
-) -> None:
+def _open_first_episode(cut_points: list[float], spans: list[tuple[float, float]], target_duration: float) -> None:
     """Pull a near-0 first-episode start back to 0 so the song opens the season.
 
     Only when a detected cut at/below the current start confirms a real
@@ -767,9 +744,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
         done += 1
         progress.report(done, steps, "measurements")
         telemetry_lines = "\n".join(f"  {name}: {text.strip()}" for name, text in telemetry.items())
-        tag_line = (
-            ", ".join(f"{k}={v}" for k, v in tags.items()) if tags else "none (untagged file)"
-        )
+        tag_line = ", ".join(f"{k}={v}" for k, v in tags.items()) if tags else "none (untagged file)"
         prompt = (
             f"Song name: {cfg.song}. Duration: {total:.1f}s.\n"
             f"Embedded file metadata (may be wrong or misleading; trust your "
@@ -805,9 +780,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     done += 1
     progress.report(done, steps, "insights")
 
-    episodes_data = _load_or_request_episodes(
-        cfg, dirs, song, insights, total, llm, fresh, force, video_only
-    )
+    episodes_data = _load_or_request_episodes(cfg, dirs, song, insights, total, llm, fresh, force, video_only)
     if episodes_data is None:
         progress.report(steps, steps, "episodes cached")
         return 0
@@ -829,9 +802,7 @@ def _load_json_object(path: Path) -> dict[str, Any]:
     return data
 
 
-def _beat_snap(
-    cfg: Any, spans: list[tuple[float, float]], grid: dict[str, Any]
-) -> list[tuple[float, float]]:
+def _beat_snap(cfg: Any, spans: list[tuple[float, float]], grid: dict[str, Any]) -> list[tuple[float, float]]:
     """Snap episode starts onto the madmom beat/bar grid; no-op without it.
 
     Bar boundaries are preferred over raw beats only when the grid looks
@@ -929,9 +900,7 @@ def _load_or_request_episodes(
                     entry["start"], entry["end"] = start, end
                     out, tc = new_episode_file(dirs["audio"], entry["id"], start, end)
                     entry["file"], entry["timecode"] = out.name, tc
-                config.save_json(
-                    episodes_path, {"version": config.CONFIG_VERSION, "episodes": existing}
-                )
+                config.save_json(episodes_path, {"version": config.CONFIG_VERSION, "episodes": existing})
                 existing = _resnap_cleanup(cfg, dirs, song, existing)
             for entry in existing:
                 if isinstance(entry, dict):
@@ -963,9 +932,7 @@ def _load_or_request_episodes(
         llm,
         EPISODES_SYSTEM,
         prompt,
-        validate=lambda data: validate_episodes(
-            data, total, cfg.episode_count, cfg.episode_duration
-        ),
+        validate=lambda data: validate_episodes(data, total, cfg.episode_count, cfg.episode_duration),
         capture=dirs["analysis"],
     )
     # nudge boundaries onto detected energy/scene changes within +/-30% so
@@ -1020,9 +987,7 @@ def _prune_stale_segments(dirs: dict[str, Path], entries: list[dict[str, Any]]) 
                 log.info('pruned stale segment file="%s"', stale.name)
 
 
-def _resnap_cleanup(
-    cfg: Any, dirs: dict[str, Path], song: Path, entries: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
+def _resnap_cleanup(cfg: Any, dirs: dict[str, Path], song: Path, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """After a reuse re-snap: extract newly named segments and prune the old
     ones. Segment extraction failures are non-fatal (the run retries later)."""
     for entry in entries:
@@ -1051,9 +1016,7 @@ def _resnap_cleanup(
     return entries
 
 
-def _extract_episodes(
-    cfg: Any, dirs: dict[str, Path], song: Path, entries: list[dict[str, Any]]
-) -> None:
+def _extract_episodes(cfg: Any, dirs: dict[str, Path], song: Path, entries: list[dict[str, Any]]) -> None:
     # when the season started from a video, episode segments are cut from it
     # alongside the audio segments (same spans, same eNN-... name, .mp4)
     video_src = dirs["audio"] / cfg.video_file if getattr(cfg, "video_file", "") else None
@@ -1098,9 +1061,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return analyze(
-            Path(args.project_root), args.account, config.validate_season(args.season), args.force
-        )
+        return analyze(Path(args.project_root), args.account, config.validate_season(args.season), args.force)
     except (ConfigError, ffmpeg_tools.FfmpegError, llm_tools.LlmError) as exc:
         log.error("%s", exc)
         return 1

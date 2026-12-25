@@ -36,6 +36,7 @@ from starlette.datastructures import UploadFile
 from app import __version__ as app_version
 from app import api_models as models
 from app import config, progress, timing
+from app import dlss as dlss_tools
 from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
 from app import video as video_tools
@@ -64,9 +65,7 @@ def _root(request: Request) -> Path:
     return Path(request.app.state.project_root)
 
 
-def _run_workflow(
-    registry: RunRegistry, request: Request, run: models.RunStatus, body: models.RunRequest
-) -> None:
+def _run_workflow(registry: RunRegistry, request: Request, run: models.RunStatus, body: models.RunRequest) -> None:
     """Execute one workflow run; its log output is captured per run (PLAN-UI 7).
 
     Runs inside asyncio.to_thread, so tagging by thread name is safe: the
@@ -136,10 +135,10 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
     if workflow == "asr":
         from app import asr
 
-        # device comes from the main project settings (config.json / env); a
-        # per-run value can still pin it when explicitly set
+        # device comes from the main project settings (config.json / env);
+        # a per-run value can still pin it when explicitly set
         try:
-            main_device = config.load_project_config(root).asr_device
+            main_device = config.load_project_config(root).device
         except (ConfigError, OSError, ValueError):
             main_device = ""
 
@@ -198,12 +197,12 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
             ref_audio=body.ref_audio,
             ref_vocals=body.ref_vocals,
         )
+    if workflow == "dlss":
+        return dlss_tools.dlss_workflow(root, account, season, body.force, body.episodes)
     if workflow == "finalize":
         from app import finalize as finalize_mod
 
-        return finalize_mod.finalize(
-            root, account, season, body.force, body.episodes, body.no_compress
-        )
+        return finalize_mod.finalize(root, account, season, body.force, body.episodes, body.no_compress)
     msg = f"unknown workflow {workflow!r}"
     raise ConfigError(msg)
 
@@ -222,10 +221,7 @@ async def _store_upload(upload: UploadFile, dst: Path) -> int:
             while chunk := await upload.read(UPLOAD_CHUNK):
                 size += len(chunk)
                 if size > MAX_UPLOAD_BYTES:
-                    msg = (
-                        f"upload exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB limit: "
-                        f"{upload.filename}"
-                    )
+                    msg = f"upload exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)}MB limit: {upload.filename}"
                     raise HTTPException(status_code=413, detail=msg)
                 handle.write(chunk)
         os.replace(tmp, dst)
@@ -280,8 +276,11 @@ def create_app(project_root: Path) -> FastAPI:
     try:
         project = config.load_project_config(project_root)
         ffmpeg_tools.set_tool_path(os.environ.get("SOCIALS_FFMPEG_PATH") or project.ffmpeg_path)
+        # the codec settings must match the stored config at startup: the
+        # dlss step derives its encoder/rate from them every run + status page
+        ffmpeg_tools.set_codecs(project.codecs)
     except (ConfigError, OSError, ValueError):
-        pass  # no/invalid config yet: PATH lookup stands until settings save
+        pass  # no/invalid config yet: defaults stand until settings save
     registry = RunRegistry(project_root)
     app.state.registry = registry
     app.state.run_locks = {}
@@ -339,9 +338,7 @@ def create_app(project_root: Path) -> FastAPI:
                 return 0.0
 
         # season dirs are any named subdirectory carrying a config.json
-        for season_dir in sorted(
-            (d for d in base.iterdir() if (d / "config.json").is_file()), reverse=True
-        ):
+        for season_dir in sorted((d for d in base.iterdir() if (d / "config.json").is_file()), reverse=True):
             image_dir = season_dirs(root, account, season_dir.name)["image"]
             # images only: ARTIFACT_SUFFIXES also covers .json/.txt, and a
             # stray char-notes.txt must not be served as the character image
@@ -369,9 +366,7 @@ def create_app(project_root: Path) -> FastAPI:
         return [run for run in registry.snapshot() if run.status in ("queued", "running")]
 
     @app.delete(f"{API_PREFIX}/projects/{{account}}", response_model=models.MessageResponse)
-    async def delete_project(
-        account: str, confirm: str, request: Request
-    ) -> models.MessageResponse:
+    async def delete_project(account: str, confirm: str, request: Request) -> models.MessageResponse:
         """Remove an account dir; typed confirm param, 409 while any run is in flight."""
         try:
             account_name = config.validate_name(account, "account")
@@ -384,9 +379,7 @@ def create_app(project_root: Path) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"account not found: {account_name}")
         in_flight: set[tuple[str, str]] = request.app.state.in_flight
         if any(acc == account_name for acc, _ in in_flight):
-            raise HTTPException(
-                status_code=409, detail=f"account {account_name} has a run in flight"
-            )
+            raise HTTPException(status_code=409, detail=f"account {account_name} has a run in flight")
         await asyncio.to_thread(shutil.rmtree, base)
         return models.MessageResponse(message=f"deleted account {account_name}")
 
@@ -394,9 +387,7 @@ def create_app(project_root: Path) -> FastAPI:
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}",
         response_model=models.MessageResponse,
     )
-    async def delete_season(
-        account: str, season: str, confirm: str, request: Request
-    ) -> models.MessageResponse:
+    async def delete_season(account: str, season: str, confirm: str, request: Request) -> models.MessageResponse:
         """Remove a season dir; typed confirm param, 409 while its run is in flight."""
         try:
             season_id = config.validate_season(season)
@@ -407,9 +398,7 @@ def create_app(project_root: Path) -> FastAPI:
         dirs = _season_dirs(request, account, season_id)
         in_flight: set[tuple[str, str]] = request.app.state.in_flight
         if (account, season_id) in in_flight:
-            raise HTTPException(
-                status_code=409, detail=f"season {account}/{season_id} is busy; wait for the run"
-            )
+            raise HTTPException(status_code=409, detail=f"season {account}/{season_id} is busy; wait for the run")
         await asyncio.to_thread(shutil.rmtree, dirs["base"])
         return models.MessageResponse(message=f"deleted season {account}/{season_id}")
 
@@ -557,9 +546,7 @@ def create_app(project_root: Path) -> FastAPI:
                 episodes_path = season_base.parent / "audio" / "analysis" / "episodes.json"
                 if episodes_path.is_file():
                     data = _optional_json(episodes_path)
-                    summary.episodes_total += len(
-                        [e for e in data.get("episodes", []) if isinstance(e, dict)]
-                    )
+                    summary.episodes_total += len([e for e in data.get("episodes", []) if isinstance(e, dict)])
                 # seasons without a video dir yet have no manifest; that is a
                 # normal state, so only warn on real read/parse failures
                 manifest_path = season_base.parent / "video" / "manifest.json"
@@ -568,11 +555,7 @@ def create_app(project_root: Path) -> FastAPI:
                     if isinstance(value, dict) and value.get("status") == "completed":
                         summary.videos_done += 1
             summary.failed_runs = len(
-                [
-                    run
-                    for run in registry.snapshot()
-                    if run.account == account_name and run.status == "failed"
-                ]
+                [run for run in registry.snapshot() if run.account == account_name and run.status == "failed"]
             )
             rows.append(summary)
         return rows
@@ -658,9 +641,7 @@ def create_app(project_root: Path) -> FastAPI:
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/upload",
         response_model=models.UploadListResponse,
     )
-    async def upload_files(
-        account: str, season: str, request: Request
-    ) -> models.UploadListResponse:
+    async def upload_files(account: str, season: str, request: Request) -> models.UploadListResponse:
         """Multipart upload of audio/image/style_image files (PLAN-UI phase 2).
 
         Writes into the season dirs following the init.py naming convention so
@@ -673,11 +654,7 @@ def create_app(project_root: Path) -> FastAPI:
         except ConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         form = await request.form()
-        items = [
-            (key, value)
-            for key, value in form.multi_items()
-            if isinstance(value, UploadFile) and value.filename
-        ]
+        items = [(key, value) for key, value in form.multi_items() if isinstance(value, UploadFile) and value.filename]
         if not items:
             raise HTTPException(status_code=400, detail="no files uploaded")
         root = Path(app.state.project_root)
@@ -686,16 +663,13 @@ def create_app(project_root: Path) -> FastAPI:
         dirs["image"].mkdir(parents=True, exist_ok=True)
         results: list[models.UploadResponse] = []
         for field, upload in items:
-            if field not in ("audio", "image", "style_image"):
-                msg = f"unknown upload field {field!r}: expected audio, image or style_image"
+            if field not in ("audio", "image", "style_image", "watermark"):
+                msg = f"unknown upload field {field!r}: expected audio, image, style_image or watermark"
                 raise HTTPException(status_code=400, detail=msg)
             suffix = Path(upload.filename or "").suffix.lower()
             allowed = AUDIO_SUFFIXES if field == "audio" else IMAGE_SUFFIXES
             if suffix not in allowed:
-                msg = (
-                    f"unsupported extension {suffix!r} for {field}: "
-                    f"expected one of {sorted(allowed)}"
-                )
+                msg = f"unsupported extension {suffix!r} for {field}: expected one of {sorted(allowed)}"
                 raise HTTPException(status_code=400, detail=msg)
             if field == "audio":
                 dst = dirs["audio"] / f"{account_name}-{season_id}-song{suffix}"
@@ -705,13 +679,14 @@ def create_app(project_root: Path) -> FastAPI:
                 # character image, so carry the uploaded stem through
                 stem = Path(upload.filename or "").stem.strip() or "upload"
                 dst = dirs["image"] / f"char-{stem}{suffix}"
+            elif field == "watermark":
+                # one fixed name: re-uploads replace the season's watermark
+                dst = dirs["image"] / f"watermark{suffix}"
             else:
                 stem_style = Path(upload.filename or "").stem.strip() or "upload"
                 dst = dirs["image"] / f"style-{stem_style}{suffix}"
             size = await _store_upload(upload, dst)
-            results.append(
-                models.UploadResponse(field=field, path=str(dst.relative_to(root)), size=size)
-            )
+            results.append(models.UploadResponse(field=field, path=str(dst.relative_to(root)), size=size))
         return models.UploadListResponse(uploads=results)
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/config")
@@ -739,6 +714,21 @@ def create_app(project_root: Path) -> FastAPI:
             "cuts_max": cfg.cuts_max,
             "character_min": cfg.character_min,
             "character_max": cfg.character_max,
+            # pre-dlss seasons have no dlss keys on disk; the loaded config
+            # already carries the defaults, so the UI never sees undefined
+            "dlss_ops": cfg.dlss_ops,
+            "dlss_vsr_scale": cfg.dlss_vsr_scale,
+            "dlss_fg_factor": cfg.dlss_fg_factor,
+            "dlss_nr_intensity": cfg.dlss_nr_intensity,
+            "dlss_nr_colour": cfg.dlss_nr_colour,
+            "dlss_nr_local_tone": cfg.dlss_nr_local_tone,
+            "dlss_nr_skin_structure": cfg.dlss_nr_skin_structure,
+            "watermark_enabled": cfg.watermark_enabled,
+            "watermark_image": cfg.watermark_image,
+            "watermark_position": cfg.watermark_position,
+            "watermark_scale": cfg.watermark_scale,
+            "watermark_opacity": cfg.watermark_opacity,
+            "watermark_padding": cfg.watermark_padding,
             "song": cfg.song,
             "song_file": cfg.song_file,
         }
@@ -758,8 +748,9 @@ def create_app(project_root: Path) -> FastAPI:
             raise HTTPException(status_code=400, detail=f"unreadable season config: {exc}") from exc
         # absent optional keys (episode plan) stay untouched on disk
         updates = {k: v for k, v in body.model_dump().items() if v is not None}
+        # pylint: disable=protected-access
         try:
-            config._validate_season_fields(path, updates)  # pylint: disable=protected-access
+            config._validate_season_fields(path, updates)
         except ConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         data.update(updates)
@@ -779,7 +770,7 @@ def create_app(project_root: Path) -> FastAPI:
             "base_url": str(llm.get("base_url", config.DEFAULT_LLM_BASE_URL)),
             "api_key": str(llm.get("api_key_fallback", "")),
             "api_key_env": str(llm.get("api_key_env", config.DEFAULT_LLM_API_KEY_ENV)),
-            "asr_device": str(data.get("asr_device", config.DEFAULT_ASR_DEVICE)),
+            "device": str(data.get("device") or data.get("asr_device", config.DEFAULT_DEVICE)),
             "ffmpeg_path": str(data.get("ffmpeg_path", config.DEFAULT_FFMPEG_PATH)),
             "codec": str(codecs.get("codec", config.DEFAULT_CODEC_NAME)),
             "codec_hw": bool(codecs.get("hw", config.DEFAULT_CODEC_HW)),
@@ -801,7 +792,9 @@ def create_app(project_root: Path) -> FastAPI:
             "base_url": body.base_url,
             "api_key_fallback": body.api_key,
         }
-        data["asr_device"] = body.asr_device
+        # device: rename of asr_device; the legacy key is migrated on save
+        data.pop("asr_device", None)
+        data["device"] = body.device
         data["ffmpeg_path"] = body.ffmpeg_path
         data["codecs"] = {
             "codec": body.codec,
@@ -811,13 +804,9 @@ def create_app(project_root: Path) -> FastAPI:
         # apply immediately (and drop the cached encoder probe) so the new
         # tool path / codec settings affect workflows without a server restart
         ffmpeg_tools.set_tool_path(body.ffmpeg_path)
-        ffmpeg_tools.set_codecs(
-            config.CodecConfig(codec=body.codec, hw=body.codec_hw, quality=body.codec_quality)
-        )
+        ffmpeg_tools.set_codecs(config.CodecConfig(codec=body.codec, hw=body.codec_hw, quality=body.codec_quality))
         await asyncio.to_thread(config.save_config, path, data)
-        return models.MessageResponse(
-            message="saved settings (env overrides still win): llm + compute + codecs"
-        )
+        return models.MessageResponse(message="saved settings (env overrides still win): llm + compute + codecs")
 
     @app.get(
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/status",
@@ -835,11 +824,19 @@ def create_app(project_root: Path) -> FastAPI:
         if manifest_file.is_file():
             data = _optional_json(manifest_file)
             manifest_entries = {
-                key: value
-                for key, value in (data.get("entries") or {}).items()
-                if isinstance(value, dict)
+                key: value for key, value in (data.get("entries") or {}).items() if isinstance(value, dict)
             }
         config_exists = (dirs["base"] / "config.json").is_file()
+        # dlss freshness needs the season options; a missing/invalid config
+        # simply reports every episode as not enhanced
+        dlss_options: dict[str, Any] | None = None
+        dlss_ops = config.DEFAULT_DLSS_OPS
+        try:
+            season_cfg = config.load_season_config(Path(app.state.project_root), account, season)
+            dlss_options = dlss_tools.dlss_options(season_cfg)
+            dlss_ops = season_cfg.dlss_ops
+        except (ConfigError, OSError, ValueError):
+            dlss_options = None
         if episodes_path.is_file():
             data = _optional_json(episodes_path)
             for entry in data.get("episodes", []):
@@ -853,23 +850,22 @@ def create_app(project_root: Path) -> FastAPI:
                     start, end = float(entry.get("start", 0)), float(entry.get("end", 0))
                 except (TypeError, ValueError):
                     start = end = 0.0
+                mentry = manifest_entries.get(episode) or {}
+                file = str(mentry.get("file", "") or "")
                 episodes.append(
                     models.EpisodeStatus(
                         id=episode,
                         start=start,
                         end=end,
                         prompt_exists=(dirs["prompt"] / f"{season}-{episode}.txt").is_file(),
-                        caption_exists=(
-                            dirs["prompt"] / f"{season}-{episode}.caption.txt"
-                        ).is_file(),
+                        caption_exists=(dirs["prompt"] / f"{season}-{episode}.caption.txt").is_file(),
+                        dlss_exists=bool(dlss_options) and dlss_tools.episode_enhanced(dirs, dlss_options, file),
                         video=manifest_entries.get(episode),
                     )
                 )
         caption_files = sorted(dirs["prompt"].glob(f"{season}-e*.caption.txt"))
         prompt_files = [
-            p
-            for p in sorted(dirs["prompt"].glob(f"{season}-e*.txt"))
-            if not p.name.endswith(".caption.txt")
+            p for p in sorted(dirs["prompt"].glob(f"{season}-e*.txt")) if not p.name.endswith(".caption.txt")
         ]
         manifest_by_file = {}
         for value in manifest_entries.values():
@@ -932,15 +928,14 @@ def create_app(project_root: Path) -> FastAPI:
             prompts_exist=bool(prompt_files),
             videos=videos,
             runs=registry.list_for(account, season),
+            dlss_ops=dlss_ops,
         )
 
     @app.post(
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/runs",
         response_model=models.RunStatus,
     )
-    async def start_run(
-        account: str, season: str, body: models.RunRequest, request: Request
-    ) -> models.RunStatus:
+    async def start_run(account: str, season: str, body: models.RunRequest, request: Request) -> models.RunStatus:
         _season_dirs(request, account, season)
         locks: dict[tuple[str, str], asyncio.Lock] = request.app.state.run_locks
         in_flight: set[tuple[str, str]] = request.app.state.in_flight
@@ -1055,9 +1050,7 @@ def create_app(project_root: Path) -> FastAPI:
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/prompts/{{episode}}",
         response_model=models.MessageResponse,
     )
-    async def put_prompt(
-        account: str, season: str, episode: str, request: Request
-    ) -> models.MessageResponse:
+    async def put_prompt(account: str, season: str, episode: str, request: Request) -> models.MessageResponse:
         dirs = _season_dirs(request, account, season)
         try:
             episode_id = config.validate_episode(episode)
@@ -1077,9 +1070,7 @@ def create_app(project_root: Path) -> FastAPI:
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/prompts/{{episode}}",
         response_model=models.MessageResponse,
     )
-    async def delete_prompt(
-        account: str, season: str, episode: str, request: Request
-    ) -> models.MessageResponse:
+    async def delete_prompt(account: str, season: str, episode: str, request: Request) -> models.MessageResponse:
         """Remove an episode's prompt (plus its caption and sha sidecar); a
         later prompts run re-creates the prompt from the guide."""
         dirs = _season_dirs(request, account, season)
@@ -1100,9 +1091,7 @@ def create_app(project_root: Path) -> FastAPI:
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/guides",
         response_model=models.MessageResponse,
     )
-    async def put_season_guide(
-        account: str, season: str, request: Request
-    ) -> models.MessageResponse:
+    async def put_season_guide(account: str, season: str, request: Request) -> models.MessageResponse:
         """Save a hand-edited season bible (validated; guides --force overwrites)."""
         from app import prompts as prompts_module
 
@@ -1123,9 +1112,7 @@ def create_app(project_root: Path) -> FastAPI:
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/guides/{{episode}}",
         response_model=models.MessageResponse,
     )
-    async def put_episode_guide(
-        account: str, season: str, episode: str, request: Request
-    ) -> models.MessageResponse:
+    async def put_episode_guide(account: str, season: str, episode: str, request: Request) -> models.MessageResponse:
         """Save a hand-edited episode guideline (validated; guides --force overwrites)."""
         from app import prompts as prompts_module
 
@@ -1150,9 +1137,7 @@ def create_app(project_root: Path) -> FastAPI:
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/captions/{{episode}}",
         response_model=models.MessageResponse,
     )
-    async def put_caption(
-        account: str, season: str, episode: str, request: Request
-    ) -> models.MessageResponse:
+    async def put_caption(account: str, season: str, episode: str, request: Request) -> models.MessageResponse:
         dirs = _season_dirs(request, account, season)
         try:
             episode_id = config.validate_episode(episode)
@@ -1169,9 +1154,7 @@ def create_app(project_root: Path) -> FastAPI:
         return models.MessageResponse(message=f"saved caption {account}/{season}/{episode_id}")
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/requests/{{episode}}")
-    async def get_request(
-        account: str, season: str, episode: str, request: Request
-    ) -> FileResponse:
+    async def get_request(account: str, season: str, episode: str, request: Request) -> FileResponse:
         dirs = _season_dirs(request, account, season)
         path = _safe_child(dirs["video"], f"{season}-{episode}.request.json")
         if not path.is_file():
@@ -1179,9 +1162,7 @@ def create_app(project_root: Path) -> FastAPI:
         return FileResponse(path, media_type="application/json")
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/responses/{{episode}}")
-    async def get_response(
-        account: str, season: str, episode: str, request: Request
-    ) -> FileResponse:
+    async def get_response(account: str, season: str, episode: str, request: Request) -> FileResponse:
         """Captured provider response (request id, status, raw payload) for an episode."""
         dirs = _season_dirs(request, account, season)
         path = _safe_child(dirs["video"], f"{season}-{episode}.response.json")
@@ -1193,9 +1174,7 @@ def create_app(project_root: Path) -> FastAPI:
         return FileResponse(path, media_type="application/json")
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/captions/{{episode}}")
-    async def get_caption(
-        account: str, season: str, episode: str, request: Request
-    ) -> FileResponse:
+    async def get_caption(account: str, season: str, episode: str, request: Request) -> FileResponse:
         dirs = _season_dirs(request, account, season)
         path = _safe_child(dirs["prompt"], f"{season}-{episode}.caption.txt")
         if not path.is_file():
@@ -1219,9 +1198,7 @@ def create_app(project_root: Path) -> FastAPI:
         return FileResponse(path, media_type="video/mp4")
 
     @app.delete(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/videos/{{name}}")
-    async def delete_video(
-        account: str, season: str, name: str, request: Request
-    ) -> models.MessageResponse:
+    async def delete_video(account: str, season: str, name: str, request: Request) -> models.MessageResponse:
         """Remove a video file (plus its raw render); the claiming manifest
         entry resets to ungenerated so a later video run re-renders it."""
         dirs = _season_dirs(request, account, season)
@@ -1229,7 +1206,12 @@ def create_app(project_root: Path) -> FastAPI:
         if not path.is_file():
             raise HTTPException(status_code=404, detail="video not found")
         path.unlink()
-        (dirs["video"] / video_tools.RAW_DIR / name).unlink(missing_ok=True)
+        raw_dir = dirs["video"] / video_tools.RAW_DIR
+        (raw_dir / name).unlink(missing_ok=True)
+        # the provider backup + dlss sidecar belong to the same render: drop
+        # them too so a later re-render starts from a clean slate
+        (raw_dir / (name + dlss_tools.PROVIDER_SUFFIX)).unlink(missing_ok=True)
+        (raw_dir / (name + dlss_tools.SIDECAR_SUFFIX)).unlink(missing_ok=True)
         manifest = await asyncio.to_thread(video_tools.load_manifest, dirs)
         changed = False
         for entry in manifest.entries.values():
@@ -1244,9 +1226,7 @@ def create_app(project_root: Path) -> FastAPI:
         return models.MessageResponse(message=f"deleted {name}")
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/videos/{{name}}/info")
-    async def get_video_info(
-        account: str, season: str, name: str, request: Request
-    ) -> dict[str, Any]:
+    async def get_video_info(account: str, season: str, name: str, request: Request) -> dict[str, Any]:
         """Technical facts about a video file: resolution, codecs, duration, bitrate."""
         dirs = _season_dirs(request, account, season)
         path = _safe_child(dirs["video"], name)
@@ -1258,9 +1238,7 @@ def create_app(project_root: Path) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/image/{{kind}}/{{name}}")
-    async def get_image(
-        account: str, season: str, kind: str, name: str, request: Request
-    ) -> FileResponse:
+    async def get_image(account: str, season: str, kind: str, name: str, request: Request) -> FileResponse:
         dirs = _season_dirs(request, account, season)
         base = dirs["image_analysis"] if kind == "analysis" else dirs["image"]
         path = _safe_child(base, name)
@@ -1354,9 +1332,7 @@ def create_app(project_root: Path) -> FastAPI:
 
     dist = Path(__file__).resolve().parent.parent / "web" / "dist"
     if dist.is_dir():
-        app.mount(
-            "/", StaticFiles(directory=str(dist), html=True), name="web"
-        )  # production single-process
+        app.mount("/", StaticFiles(directory=str(dist), html=True), name="web")  # production single-process
     return app
 
 

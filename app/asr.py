@@ -122,9 +122,7 @@ def separate_stems(
         _compile=compile_model,
     )
     result = splitter(str(song))  # library expects a path string, not Path
-    saved: dict[str, Path] = {
-        stem: stem_path(out_dir, stem_name, stem) for stem in STEM_TYPES if stem not in todo
-    }
+    saved: dict[str, Path] = {stem: stem_path(out_dir, stem_name, stem) for stem in STEM_TYPES if stem not in todo}
     for stem in result:
         name = str(stem["type"])
         if name not in STEM_TYPES or name not in todo:
@@ -156,9 +154,7 @@ def write_png_text(path: Path, key: str, value: str) -> None:
         return
 
     def chunk(kind: bytes, body: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
-        )
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
     text = chunk(b"tEXt", key.encode("latin-1") + b"\x00" + value.encode("latin-1"))
     iend = data.rfind(b"IEND")

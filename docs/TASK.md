@@ -116,6 +116,40 @@ use video model to generate video for each episode (single model call per episod
 - a --preview option generates one episode at low resolution to validate the pipeline cheaply
 - one season = one song; the song audio is never uploaded to the provider
 
+### 7a. enhance with dlss
+
+optional local step between video generation and finalize, using the
+`dlss` submodule (neural render denoise/sharpen, frame generation,
+super-resolution upscaling):
+- input: the raw provider render in video/raw/<season>-<episode>.mp4; the
+  provider original is preserved as <season>-<episode>.provider.mp4 and every
+  run enhances from that backup
+- the operation chain, the nr knobs (intensity, colour, local tone, skin
+  structure) and the vsr scale / fg factor come from the season config
+  `dlss_*` fields (edited in the ui dlss tab); the output encoder and rate
+  follow the project codec settings and the compute device is
+  the shared project settings device
+- output replaces the raw render in place (dlss output has no audio track, so
+  this runs before 7b); a <season>-<episode>.dlss.json sidecar records the
+  options + provider/output sha256 so unchanged episodes are skipped
+
+### 7a-bis. watermark
+
+optional mark burned into the raw provider renders, run as the FIRST step of
+the finalize workflow (before the re-mux), on a per-season config:
+- input: the raw provider render in video/raw/<season>-<episode>.mp4; the
+  provider original is preserved as <season>-<episode>.provider.mp4 (shared
+  with the dlss backup) and every run re-burns from that backup
+- the image, position (eight anchored placements or a seeded-random spot),
+  scale (fraction of the render width), opacity (0..1) and padding (edge
+  inset fraction for the anchored position) come from the season config
+  `watermark_*` fields (edited in the ui watermark tab); the
+  burn is one ffmpeg overlay pass with no audio, the encoder and rate follow
+  the project codec settings
+- a <season>-<episode>.watermark.json sidecar records the options +
+  provider/output sha256 so episodes already carrying exactly this mark are
+  skipped; re-finalizing after a burn re-muxes/re-compresses the changed raw
+
 ### 7b. reattach music
 
 the provider returns silent video; reattach the episode's original mp3 segment

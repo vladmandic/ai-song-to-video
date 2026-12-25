@@ -64,9 +64,7 @@ class RunRegistry:
 
     def _save(self) -> None:
         """Persist the registry; the caller must hold self._lock."""
-        config.save_json(
-            self.root / RUNS_FILE, {"runs": [r.model_dump() for r in self.runs.values()]}
-        )
+        config.save_json(self.root / RUNS_FILE, {"runs": [r.model_dump() for r in self.runs.values()]})
 
     def with_progress(self, run: models.RunStatus) -> models.RunStatus:
         """A copy of *run* carrying its latest reported progress (app/progress.py).
@@ -82,9 +80,7 @@ class RunRegistry:
         copy = run.model_copy()
         state = progress_tools.get(run.id)
         if state:
-            copy.progress = models.RunProgress(
-                done=state.done, total=state.total, label=state.label
-            )
+            copy.progress = models.RunProgress(done=state.done, total=state.total, label=state.label)
         return copy
 
     def snapshot(self) -> list[models.RunStatus]:
@@ -161,15 +157,12 @@ class RunRegistry:
             run.log_exists = (self.root / RUN_LOG_DIR / f"{run_id}.log").is_file()
             self._save()
 
-    def list_for(
-        self, account: str | None = None, season: str | None = None
-    ) -> list[models.RunStatus]:
+    def list_for(self, account: str | None = None, season: str | None = None) -> list[models.RunStatus]:
         with self._lock:
             runs = [
                 run
                 for run in self.runs.values()
-                if (account is None or run.account == account)
-                and (season is None or run.season == season)
+                if (account is None or run.account == account) and (season is None or run.season == season)
             ]
             runs = [self.with_progress(run) for run in runs]
         return sorted(runs, key=lambda r: r.started_at, reverse=True)

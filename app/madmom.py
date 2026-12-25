@@ -119,8 +119,7 @@ def validate_madmom_result(data: Any) -> dict[str, Any]:
     # every element must be numeric: a hand-edited or foreign artifact with
     # stringified values passed this check but crashed float() downstream
     if not isinstance(data["downbeats"], list) or not all(
-        isinstance(value, (int, float)) and not isinstance(value, bool)
-        for value in data["downbeats"]
+        isinstance(value, (int, float)) and not isinstance(value, bool) for value in data["downbeats"]
     ):
         msg = "madmom downbeats must be a numeric array"
         raise ValueError(msg)
@@ -162,9 +161,7 @@ def run_analysis(song: Path) -> dict[str, Any]:
         "bpm": round(float(meta["bpm"]), 1),
         "time_signature": str(meta.get("time_signature") or "unknown"),
         "beats_per_bar": int(beat_grid.get("beats_per_bar") or 4),
-        "bar_length_sec": round(
-            float(beat_grid.get("bar_length_sec") or 60.0 / float(meta["bpm"])), 3
-        ),
+        "bar_length_sec": round(float(beat_grid.get("bar_length_sec") or 60.0 / float(meta["bpm"])), 3),
         "beats": _as_float_list(beat_grid.get("all_beats")),
         "beat_positions": [int(p) for p in (beat_grid.get("all_beat_positions") or [])],
         "downbeats": _as_float_list(beat_grid.get("downbeats")),
@@ -253,9 +250,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return madmom(
-            Path(args.project_root), args.account, config.validate_season(args.season), args.force
-        )
+        return madmom(Path(args.project_root), args.account, config.validate_season(args.season), args.force)
     except (ConfigError, MadmomError) as exc:
         log.error("%s", exc)
         return 1

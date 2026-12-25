@@ -121,9 +121,7 @@ def stub_data_uri(uri: str) -> str:
     return f"{head},<{len(base64.b64decode(data))} bytes - b64 omitted>"
 
 
-def write_request_capture(
-    directory: Path, llm: LlmConfig, messages: list[dict[str, Any]]
-) -> Path | None:
+def write_request_capture(directory: Path, llm: LlmConfig, messages: list[dict[str, Any]]) -> Path | None:
     """Save one request payload as JSON; returns the path (best effort, never raises)."""
     try:
         directory.mkdir(parents=True, exist_ok=True)
@@ -136,9 +134,7 @@ def write_request_capture(
             "messages": [
                 {
                     "role": message["role"],
-                    "content": [
-                        _stub_part(cast(Any, part)) for part in _as_parts(message["content"])
-                    ],
+                    "content": [_stub_part(cast(Any, part)) for part in _as_parts(message["content"])],
                 }
                 for message in messages
             ],
@@ -228,10 +224,7 @@ def chat_json(
                 last_error,
             )
             if not transport:
-                full_prompt = (
-                    f"{prompt}\n\nPrevious answer was invalid: {last_error}."
-                    " Reply again, JSON only."
-                )
+                full_prompt = f"{prompt}\n\nPrevious answer was invalid: {last_error}. Reply again, JSON only."
             continue
         return result
     kind = "reached the LLM endpoint" if transport_failures else "produced valid JSON"

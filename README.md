@@ -93,6 +93,39 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Tracks progress in the video manifest; the raw renders stay in
   `video/raw/` until the finalize step delivers them
 
+### DLSS
+
+- Optional local enhancement of the raw provider renders via the
+  `dlss/` submodule (NeuralRender denoise/sharpen, FrameGen frame
+  interpolation, SuperRes neural upscaling; GPU or CPU, no provider credits)
+- The operation chain (stage ordering), the NeuralRender knobs and the
+  SuperRes / FrameGen knobs are per-season settings edited in the web UI
+  dlss tab; the output encoder and rate follow the project codec settings,
+  and the compute device is the shared project setting
+- The provider original is preserved as `<episode>.provider.mp4` and every
+  run enhances from it, so changing the options re-processes the provider
+  render instead of double-enhancing; a sha-indexed sidecar skips episodes
+  that are already enhanced (`--force` to redo)
+- Runs before finalize, because the enhanced renders carry no audio track
+
+### Watermark
+
+- Optional mark burned into the raw provider renders, run as the FIRST step
+  of the finalize workflow (before the re-mux), configured per-season in the
+  web UI watermark tab (enable toggle, image upload, position, scale,
+  opacity, padding)
+- Single ffmpeg pass overlays the image (scale = fraction of the render
+  width; opacity 0..1; padding = edge-inset fraction for the anchored
+  position; one of eight anchored positions or a seeded-random placement)
+  with no audio; the encoder and rate follow the project codec settings
+- The provider original is preserved as `<episode>.provider.mp4` (shared with
+  the dlss backup) and every run re-burns from it, so changing the options
+  re-processes the original instead of double-marking; a
+  `<episode>.watermark.json` sidecar records the options + provider/output
+  sha256 and skips episodes already carrying exactly this mark (`--force` to
+  redo). Re-finalizing after a burn re-muxes/re-compresses the changed raw.
+- Runs standalone too: `uv run socials watermark --account <acc> --season <season>`
+
 ### Finalize
 
 - Re-muxes the original audio segment onto each generated video
@@ -174,6 +207,8 @@ uv run socials finalize --account myacc --season s01 --episodes e01
 | `prompts` | per-episode video prompts from the guides (sha-verified, `--force` to redo, `--ref-audio` for @sound) |
 | `caption` | platform-ready post captions per episode |
 | `video` | provider video generation (`--ref-audio`); raw renders in `video/raw/` |
+| `dlss` | local GPU enhancement of the raw renders (see dlss step) |
+| `watermark` | burn the season watermark into the raw renders (normally run inside finalize) |
 | `finalize` | audio re-mux, compression, full-season concat (`--no-compress` to re-mux only) |
 | `serve` | REST API + web UI |
 

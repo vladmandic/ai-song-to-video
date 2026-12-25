@@ -14,21 +14,24 @@ Structure:
 - `app/` - all application code (single `app` package built with uv_build, `module-root = "."`).
   - `app/logger.py` - the only logging module. Use its `log` object everywhere.
   - `app/cli.py` - `socials` dispatcher: `init`, `audio`, `madmom`, `image`,
-    `asr`, `guides`, `prompts`, `caption`, `video`, `finalize`, `rename`,
-    `serve` subcommands; each workflow module also runs standalone as
-    `python -m app.<name>`.
+    `asr`, `guides`, `prompts`, `caption`, `video`, `dlss`, `finalize`,
+    `rename`, `serve` subcommands; each workflow module also runs standalone
+    as `python -m app.<name>`.
   - `app/server.py` + `app/api_models.py` - FastAPI REST server under `/api/v1`
     (run registry mirrored to `project/runs.json` + per-run logs in
     `project/runs/<run-id>.log`; optional bearer auth via `SOCIALS_API_KEY`;
     uploads, settings/config editing, artifact viewers, SSE run events,
     dashboard, season copy, zip export; mounts `web/dist` at `/` when present).
   - `app/guides.py`, `app/prompts.py`, `app/caption.py`, `app/video.py`,
-    `app/finalize.py` - guides (season bible + per-episode guidelines with
-    baked per-episode tweak values), per-episode prompt generation (consumes
-    the guides), per-episode captions, provider video generation into
-    `video/raw/`, and the finalize workflow: 7b audio re-mux + 7c compression
-    (codec family + hw + quality from the project settings) + 7d full-season
-    concat (manifest at `<season>/video/manifest.json`).
+    `app/dlss.py`, `app/finalize.py` - guides (season bible + per-episode
+    guidelines with baked per-episode tweak values), per-episode prompt
+    generation (consumes the guides), per-episode captions, provider video
+    generation into `video/raw/`, the optional dlss enhancement step (runs
+    the `dlss` submodule over the raw renders in place, preserving the
+    provider original as `<name>.provider.mp4`; options in the season config
+    `dlss_*` fields), and the finalize workflow: 7b audio re-mux + 7c
+    compression (codec family + hw + quality from the project settings) + 7d
+    full-season concat (manifest at `<season>/video/manifest.json`).
 - `app/madmom.py` - beat/downbeat analysis workflow (`socials madmom`):
   runs the `madmom/` submodule analysis on the season song, writes
   `<season>/audio/analysis/madmom.json`; `analyze` (episode cut snapping) and
@@ -45,6 +48,12 @@ Structure:
   (top-level modules `src` + `madmom`); the vendored `madmom` ships prebuilt
   Cython `.so` files - after a fresh clone build them with
   `cd madmom && uv pip install cython numpy setuptools wheel && ./build_cython.sh`.
+- `dlss/` - git submodule: DLSS-style video enhancement pipeline
+  (NeuralRender denoise/sharpen, FrameGen interpolation, SuperRes upscaling;
+  models auto-download from HuggingFace `SD-Next/DLSS`). uv workspace member
+  (top-level module `dlss` + `src` pipeline library); its `src/` is part of
+  the merged `src` namespace (no `__init__.py` - import subclasses from
+  `src.<module>` directly).
 - `samples/` - example audio and character/background images for testing.
 - `docs/` - TASK.md, PLAN-<n>.md files, docs index.
 
@@ -109,7 +118,7 @@ Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format ap
   unit tests, provider/ffmpeg/network work stays in manual or integration runs.
 - Type everything (ty and pyrefly must pass). Prefer dataclasses + explicit
   validation at JSON boundaries over untyped dicts.
-- Line length 100; ruff rule set: E, W, F, I, B, UP, SIM, RUF (see `pyproject.toml`).
+- Line length 120; ruff rule set: E, W, F, I, B, UP, SIM, RUF (see `pyproject.toml`).
 - Season ids are any `[a-z0-9_-]+` name (e.g. `s01`, `full`); episode ids are
   `e01`-`e99`; output video naming is `<season>-<episode>.mp4` (account +
   song are implied by the season directory).
@@ -139,9 +148,9 @@ project/
 
 ## Working with submodules
 
-- Treat `client/`, `lyrics/`, and `madmom/` as separate projects; do not edit
-  them from this repo without a clear need, and follow their own `AGENTS.md`
-  when you do.
+- Treat `client/`, `lyrics/`, `madmom/`, and `dlss/` as separate projects; do
+  not edit them from this repo without a clear need, and follow their own
+  `AGENTS.md` when you do.
 - Read submodules read-only for integration questions by default.
 - `client/` will be wired in as a uv workspace member (PLAN-1, phase A).
 - `lyrics[asr]` is a required dependency (torch/demucs/qwen3-asr live in the
@@ -149,7 +158,12 @@ project/
   separate lyrics venv.
 - `madmom/` is a uv workspace member (`echonos-madmom`, PLAN-6) providing
   `src.analysis` + the vendored `madmom` package; `src` is a namespace package
-  shared with `lyrics` (both set `namespace = true`, no `__init__.py`).
+  shared with `lyrics` and `dlss` (no `__init__.py` in any of the three
+  `src/` dirs - never add one, or a regular package shadows the merged
+  namespace).
+- `dlss/` is a uv workspace member (PLAN-7) providing the top-level `dlss`
+  module; `app/dlss.py` drives it over the raw renders between the video and
+  finalize steps.
 
 ## Documentation maintenance
 
@@ -157,3 +171,7 @@ project/
   (`planned`, `in-progress`, `done`) and record deviations from the plan.
 - When a plan completes, set `status: done` and add a one-line summary.
 - Keep `docs/README.md` index and `AGENTS.md` in sync with structural changes.
+- `README.md` (repo root) documents the user-facing workflow steps and
+  requirements: EVERY new/changed workflow step (or CLI/requirement change)
+  must get a matching README.md section in the same change - do not forget
+  it; it is as easy to miss as the plan/status updates.

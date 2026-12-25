@@ -46,9 +46,7 @@ def test_codec_config_round_trip() -> None:
     # empty dict -> defaults
     assert CodecConfig.from_dict({}).to_dict() == CodecConfig().to_dict()
     # a pre-redesign codecs block (encoder/crf) loads as the defaults
-    assert CodecConfig.from_dict({"encoder": "libsvtav1", "crf": 40}).to_dict() == (
-        CodecConfig().to_dict()
-    )
+    assert CodecConfig.from_dict({"encoder": "libsvtav1", "crf": 40}).to_dict() == (CodecConfig().to_dict())
 
 
 def test_llm_api_key_env_beats_stored_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -234,9 +232,7 @@ def test_parse_telemetry_section() -> None:
         "time_domain", "rms_level: -21.6 dB\npeak_level: -1.2 dB\ncrest_factor: 20.4 dB\n"
     )
     assert time_domain == {"rms_level_db": -21.6, "peak_level_db": -1.2, "crest_factor_db": 20.4}
-    spectral = _parse_telemetry_section(
-        "spectral", "centroid: avg=3664.63 max=4050.56\nflux: avg=12.5 max=99.0\n"
-    )
+    spectral = _parse_telemetry_section("spectral", "centroid: avg=3664.63 max=4050.56\nflux: avg=12.5 max=99.0\n")
     assert spectral == {
         "centroid_avg": 3664.63,
         "centroid_max": 4050.56,
@@ -253,9 +249,7 @@ def test_chromagram_and_key_estimation() -> None:
 
     freqs_amps = [(110, 1.0), (220, 0.5), (330, 0.35), (440, 0.2), (550, 0.15)]
     times = np.arange(SAMPLE_RATE * 10) / SAMPLE_RATE
-    signal = sum(
-        amp * np.sin(2 * np.pi * freq * times + k) for k, (freq, amp) in enumerate(freqs_amps)
-    )
+    signal = sum(amp * np.sin(2 * np.pi * freq * times + k) for k, (freq, amp) in enumerate(freqs_amps))
     times_out, chroma = chromagram(signal)
     assert chroma.shape[0] == 12
     assert chroma.shape[1] == len(times_out) > 10
@@ -272,9 +266,7 @@ def test_bass_pitch_class() -> None:
 
     freqs_amps = [(98, 1.0), (196, 0.5), (294, 0.35), (392, 0.2)]
     times = np.arange(SAMPLE_RATE * 10) / SAMPLE_RATE
-    signal = sum(
-        amp * np.sin(2 * np.pi * freq * times + k) for k, (freq, amp) in enumerate(freqs_amps)
-    )
+    signal = sum(amp * np.sin(2 * np.pi * freq * times + k) for k, (freq, amp) in enumerate(freqs_amps))
     result = bass_pitch_class(signal)
     assert result is not None
     assert result[1] == "G"

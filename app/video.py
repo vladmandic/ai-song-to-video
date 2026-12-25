@@ -218,9 +218,7 @@ def build_references(char_image: Path, strategy: str) -> list[dict[str, Any]]:
     ]
 
 
-def build_audio_references(
-    ref_audio: Path | None, vocals: Path | None = None
-) -> list[dict[str, Any]]:
+def build_audio_references(ref_audio: Path | None, vocals: Path | None = None) -> list[dict[str, Any]]:
     """Reference audio entries for the episode (@sound, optional @vocals).
 
     The song segment (@sound) and - when a vocals stem is available - the
@@ -740,11 +738,7 @@ def run_episode(
 
     body = prompt_body_text(prompt_file)
     source = [e for e in episodes if e.get("id") == episode]
-    duration = (
-        clamp_duration(source[0]["end"] - source[0]["start"])
-        if source
-        else clamp_duration(cfg.episode_duration)
-    )
+    duration = clamp_duration(source[0]["end"] - source[0]["start"]) if source else clamp_duration(cfg.episode_duration)
     quality = PREVIEW_QUALITY if preview else cfg.resolution
 
     # trim the full-song vocals stem down to this episode's full window; the
@@ -806,9 +800,7 @@ def run_episode(
                 ref_path,
                 vocal_clip,
             )
-            response = submit_episode(
-                adapter, cfg, body, char_image, duration, quality, ref_path, vocal_clip
-            )
+            response = submit_episode(adapter, cfg, body, char_image, duration, quality, ref_path, vocal_clip)
         # provider exceptions are per-episode failures
         # pylint: disable-next=broad-exception-caught
         except Exception as exc:
@@ -826,11 +818,7 @@ def run_episode(
         entry.wire_response = capture_wire_response(dirs, episode, cfg.season, response)
         if response.status != "completed" or not response.bytes:
             entry.status = "failed"
-            entry.error = (
-                response.error_summary()
-                if not response.bytes
-                else "provider status: " + str(response.status)
-            )
+            entry.error = response.error_summary() if not response.bytes else "provider status: " + str(response.status)
             log.error("%s: %s", episode, entry.error)
             save_manifest(dirs, manifest)
             return False
@@ -896,10 +884,7 @@ def video(
         msg = f"no prompt files in {prompt_dir} (run prompts first)"
         raise ConfigError(msg)
     if len(prompt_files) > cfg.episode_count:
-        msg = (
-            f"{len(prompt_files)} prompt files exceed episode_count "
-            f"{cfg.episode_count} (partially deleted season?)"
-        )
+        msg = f"{len(prompt_files)} prompt files exceed episode_count {cfg.episode_count} (partially deleted season?)"
         raise ConfigError(msg)
 
     selected = parse_episodes_filter(episodes_filter) if episodes_filter else None
@@ -1094,9 +1079,7 @@ def overlay_song_audio(full: Path, song: Path) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="socials video", description="Generate episode videos with the provider"
-    )
+    parser = argparse.ArgumentParser(prog="socials video", description="Generate episode videos with the provider")
     parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
     parser.add_argument("--account", required=True)
     parser.add_argument("--season", required=True)
@@ -1113,10 +1096,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--ref-vocals",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help=(
-            "upload the episode slice of the vocals stem for lip-syncing"
-            " (default: on; skipped when no stem exists)"
-        ),
+        help=("upload the episode slice of the vocals stem for lip-syncing (default: on; skipped when no stem exists)"),
     )
     return parser
 

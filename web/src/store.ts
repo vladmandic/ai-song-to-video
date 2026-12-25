@@ -10,6 +10,8 @@ export type SeasonTab =
   | "guides"
   | "prompts"
   | "videos"
+  | "dlss"
+  | "watermark"
   | "runs"
   | "artifacts";
 
@@ -28,6 +30,8 @@ export const SEASON_TABS: readonly SeasonTab[] = [
   "guides",
   "prompts",
   "videos",
+  "dlss",
+  "watermark",
   "runs",
   "artifacts",
 ];

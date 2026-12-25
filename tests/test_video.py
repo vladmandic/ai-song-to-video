@@ -336,25 +336,19 @@ class TestSubmitEpisodeRetries:
         image.write_bytes(b"\x89PNG-fake")
         adapter = FakeBusyAdapter([_busy_error(), _busy_error()])
         monkeypatch.setattr(video_module.time, "sleep", lambda _s: None)
-        result = video_module.submit_episode(
-            adapter, SubmitCfg(), "prompt", image, duration=10, quality="1080p"
-        )
+        result = video_module.submit_episode(adapter, SubmitCfg(), "prompt", image, duration=10, quality="1080p")
         assert result is not None
         # both submits used the same (data-uri) references; no img-id fallback
         assert len(adapter.calls) == 3
         assert all("image_url" in ref for call in adapter.calls for ref in call)
 
-    def test_busy_error_exhausted_raises_without_img_id_fallback(
-        self, tmp_path, monkeypatch
-    ) -> None:
+    def test_busy_error_exhausted_raises_without_img_id_fallback(self, tmp_path, monkeypatch) -> None:
         image = tmp_path / "char.png"
         image.write_bytes(b"\x89PNG-fake")
         adapter = FakeBusyAdapter([_busy_error()] * (video_module.SUBMIT_MAX_ATTEMPTS))
         monkeypatch.setattr(video_module.time, "sleep", lambda _s: None)
         with pytest.raises(Exception, match="500044"):
-            video_module.submit_episode(
-                adapter, SubmitCfg(), "prompt", image, duration=10, quality="1080p"
-            )
+            video_module.submit_episode(adapter, SubmitCfg(), "prompt", image, duration=10, quality="1080p")
         # exhausted on the data-uri strategy: no wasted img-id attempt
         assert len(adapter.calls) == video_module.SUBMIT_MAX_ATTEMPTS
 
@@ -364,9 +358,7 @@ class TestSubmitEpisodeRetries:
         first = OSError(36, f"File name too long: {video_module.__name__}")
         adapter = FakeBusyAdapter([first])
         monkeypatch.setattr(video_module, "_IMG_ID_CACHE", {str(image): 42})
-        result = video_module.submit_episode(
-            adapter, SubmitCfg(), "prompt", image, duration=10, quality="1080p"
-        )
+        result = video_module.submit_episode(adapter, SubmitCfg(), "prompt", image, duration=10, quality="1080p")
         assert result is not None
         assert len(adapter.calls) == 2
         assert any("img_id" in ref for ref in adapter.calls[1])
@@ -407,9 +399,7 @@ class TestMaybeConcatFull:
         monkeypatch.setattr(video_module.ffmpeg_tools, "concat_videos", fake_concat)
         monkeypatch.setattr(video_module.ffmpeg_tools, "mux_audio", fake_mux)
 
-        video_module.maybe_concat_full(
-            FullEpCfg(), dirs, manifest, episodes, preview=False, force=False
-        )
+        video_module.maybe_concat_full(FullEpCfg(), dirs, manifest, episodes, preview=False, force=False)
 
         assert calls == ["concat", "mux"]
         full = tmp_path / "s01-full.mp4"
@@ -433,9 +423,7 @@ class TestMaybeConcatFull:
             lambda *a: calls.append("mux"),
         )
 
-        video_module.maybe_concat_full(
-            FullEpCfg(), dirs, manifest, episodes, preview=False, force=False
-        )
+        video_module.maybe_concat_full(FullEpCfg(), dirs, manifest, episodes, preview=False, force=False)
 
         assert calls == ["concat"]
 
@@ -450,9 +438,7 @@ class TestMaybeConcatFull:
             lambda *a: pytest.fail("should not re-run"),
         )
 
-        video_module.maybe_concat_full(
-            FullEpCfg(), dirs, manifest, episodes, preview=False, force=False
-        )
+        video_module.maybe_concat_full(FullEpCfg(), dirs, manifest, episodes, preview=False, force=False)
 
 
 @dataclass
@@ -735,9 +721,7 @@ class TestCaptionStaleness:
         (tmp_path / "acc" / "s01").mkdir(parents=True)
         (tmp_path / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
         season_root = tmp_path / "acc" / "s01"
-        (season_root / "config.json").write_text(
-            json.dumps({"version": 1, "song_file": "song.mp3"}), encoding="utf-8"
-        )
+        (season_root / "config.json").write_text(json.dumps({"version": 1, "song_file": "song.mp3"}), encoding="utf-8")
         (season_root / "audio" / "analysis").mkdir(parents=True)
         (season_root / "audio" / "analysis" / "episodes.json").write_text(
             json.dumps({"version": 1, "episodes": [{"id": "e01", "start": 0, "end": 15}]}),
@@ -756,9 +740,7 @@ class TestCaptionStaleness:
         from app.video import prompt_sha256
 
         prompt = self._setup(tmp_path)
-        caption_module.caption_sha_path(prompt.parent, "s01", "e01").write_text(
-            prompt_sha256(prompt), encoding="utf-8"
-        )
+        caption_module.caption_sha_path(prompt.parent, "s01", "e01").write_text(prompt_sha256(prompt), encoding="utf-8")
 
         # chat would regenerate; it must not be called
         def _boom(*_args: object, **_kwargs: object) -> str:
@@ -772,16 +754,12 @@ class TestCaptionStaleness:
         from app.video import prompt_sha256
 
         prompt = self._setup(tmp_path)
-        caption_module.caption_sha_path(prompt.parent, "s01", "e01").write_text(
-            prompt_sha256(prompt), encoding="utf-8"
-        )
+        caption_module.caption_sha_path(prompt.parent, "s01", "e01").write_text(prompt_sha256(prompt), encoding="utf-8")
         # regenerate the prompt in place: the cached caption is now stale
         prompt.write_text(f"series: x\n{BODY_SEP}new prompt", encoding="utf-8")
         monkeypatch.setattr(caption_module.llm_tools, "chat", _fresh_caption)
         assert caption_module.captions(tmp_path, "acc", "s01", force=False) == 0
-        assert "fresh caption" in (prompt.parent / "s01-e01.caption.txt").read_text(
-            encoding="utf-8"
-        )
+        assert "fresh caption" in (prompt.parent / "s01-e01.caption.txt").read_text(encoding="utf-8")
         # the sidecar now records the new prompt's sha
         assert caption_module.caption_sha_path(prompt.parent, "s01", "e01").read_text(
             encoding="utf-8"

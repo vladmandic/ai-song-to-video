@@ -14,9 +14,7 @@ from app import progress
 class TestProgress:
     def test_report_stores_latest_for_named_thread(self):
         # server runs execute on threads named "run-<id>" (app/server.py)
-        target = threading.Thread(
-            target=progress.report, args=(2, 5, "e02 summary"), name="run-abc"
-        )
+        target = threading.Thread(target=progress.report, args=(2, 5, "e02 summary"), name="run-abc")
         target.start()
         target.join()
         state = progress.get("abc")
@@ -25,9 +23,7 @@ class TestProgress:
 
     def test_latest_report_wins(self):
         for done in (0, 1, 2):
-            thread = threading.Thread(
-                target=progress.report, args=(done, 3, f"step {done}"), name="run-repeat"
-            )
+            thread = threading.Thread(target=progress.report, args=(done, 3, f"step {done}"), name="run-repeat")
             thread.start()
             thread.join()
         state = progress.get("repeat")

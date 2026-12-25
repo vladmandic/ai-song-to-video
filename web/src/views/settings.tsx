@@ -41,7 +41,7 @@ export function SettingsView() {
   const [model, setModel] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [llmKey, setLlmKey] = useState("");
-  const [asrDevice, setAsrDevice] = useState("");
+  const [device, setDevice] = useState("");
   const [ffmpegPath, setFfmpegPath] = useState("");
   const [codec, setCodec] = useState("av1");
   const [hw, setHw] = useState(true);
@@ -60,7 +60,7 @@ export function SettingsView() {
         setModel(s.model);
         setBaseUrl(s.base_url);
         setLlmKey(s.api_key ?? "");
-        setAsrDevice(s.asr_device ?? "");
+        setDevice(s.device ?? "");
         setFfmpegPath(s.ffmpeg_path ?? "");
         setCodec(s.codec ?? "av1");
         setHw(s.codec_hw ?? true);
@@ -85,7 +85,7 @@ export function SettingsView() {
         model,
         base_url: baseUrl,
         api_key: llmKey,
-        asr_device: asrDevice,
+        device,
         ffmpeg_path: ffmpegPath,
         codec,
         codec_hw: hw,
@@ -137,7 +137,7 @@ export function SettingsView() {
         </div>
       </Card>
       <Card title="compute">
-        <TextField label="asr device" value={asrDevice} onInput={setAsrDevice} />
+        <TextField label="device" value={device} onInput={setDevice} />
       </Card>
       <Card title="codecs">
         <TextField

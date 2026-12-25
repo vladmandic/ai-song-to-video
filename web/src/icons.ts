@@ -53,6 +53,7 @@ export const Ico = {
   refresh: "\u{f0450}", // nf-md-refresh
   redo: "\u{f044e}", // nf-md-redo
   robot: "\u{f06a9}", // nf-md-robot
+  sparkles: "\u{f0461}", // nf-md-sparkles
   star: "\u{f04ce}", // nf-md-star
   sync: "\u{f04e6}", // nf-md-sync
   text: "\u{f09a8}", // nf-md-text
@@ -63,6 +64,7 @@ export const Ico = {
   undo: "\u{f054c}", // nf-md-undo
   upload: "\u{f0552}", // nf-md-upload
   video: "\u{f0567}", // nf-md-video
+  water: "\u{f042c}", // nf-md-water
   wave: "\u{f0f2e}", // nf-md-wave
 } as const;
 
