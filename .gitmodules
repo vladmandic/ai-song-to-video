@@ -7,3 +7,6 @@
 [submodule "madmom"]
 	path = madmom
 	url = https://github.com/Echonos-AI/Echonos-Madmom
+[submodule "dlss"]
+	path = dlss
+	url = https://github.com/vladmandic/dlss
