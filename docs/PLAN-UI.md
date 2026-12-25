@@ -235,3 +235,30 @@ web UI:
 
 phase order for implementation: 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 (7 last;
 each phase shippable on its own)
+## deviations (frontend audit, 2026-12-25)
+
+Full end-to-end frontend audit (all views + api client + store + css). Fixes:
+
+- `web/src/views/season.tsx`: the workspace tab's multi-step chain used a
+  module-level `settledRun(props, runId)` that polled a captured props
+  snapshot; Preact replaces component props objects on every parent re-render,
+  so the chain never saw the started run and hung until the 3h timeout. The
+  wait moved into `SeasonView` as a `settleRun` callback reading the live
+  status signal, passed to `WorkspaceTab`.
+- `season.tsx`: the videos table used `file ?? "no video yet"` but
+  `videoFile()` returns `""` for missing files - the fallback never fired;
+  now `||`.
+- `season.tsx`: the workspace stop button gated on `busy`, so a run adopted
+  from another tab could not be stopped; it now gates on the live run alone.
+- `season.tsx`: `stepDone("dlss")` required a sidecar per episode even when
+  `dlss_ops` is empty (server treats "" as "disabled, nothing to do"); with
+  an empty chain the step is done once every episode video is generated.
+- `season.tsx`: the live-run poller effect's `liveRunId.value` dependency is
+  load-bearing (module-scope signals re-render on write; the dep pins the
+  effect lifetime to the tracked run) - eslint-disable with justification
+  instead of the misleading "unnecessary dependency" warning.
+- `web/src/style.css`: added the missing `.run-livebar` rules (the class was
+  referenced but had no rule).
+- new tests `web/src/season.helpers.test.ts` (8) cover `stepDone` (incl. the
+  empty-dlss-chain case) and `stagesFor`; all web checks + the six backend
+  checks pass (lint clean, 22 vitest, build; 315 pytest).

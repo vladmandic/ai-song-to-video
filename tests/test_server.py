@@ -474,11 +474,18 @@ class TestPhase7Endpoints:
         ]
 
     def test_delete_video_resets_manifest_entry(self, project: Path, client: TestClient):
+        from app import dlss, watermark
         from app import video as video_tools
 
         dirs = config.season_dirs(project, "acc", "s01")
         (dirs["video"] / "s01-e01.mp4").write_bytes(b"x")
-        (dirs[video_tools.RAW_DIR] / "s01-e01.mp4").write_bytes(b"x")
+        raw = dirs[video_tools.RAW_DIR]
+        (raw / "s01-e01.mp4").write_bytes(b"x")
+        # the render's backup + sidecar family must be cleaned up together
+        (raw / f"s01-e01.mp4{dlss.PROVIDER_SUFFIX}").write_bytes(b"x")
+        (raw / f"s01-e01.mp4{dlss.SIDECAR_SUFFIX}").write_bytes(b"{}")
+        (raw / f"s01-e01.mp4{watermark.SIDECAR_SUFFIX}").write_bytes(b"{}")
+        (raw / f"s01-e01.mp4{watermark.PREMARK_SUFFIX}").write_bytes(b"x")
         manifest = video_tools.Manifest()
         entry = manifest.entry("e01")
         entry.status = "completed"
@@ -489,7 +496,14 @@ class TestPhase7Endpoints:
         response = client.delete("/api/v1/projects/acc/seasons/s01/videos/s01-e01.mp4")
         assert response.status_code == 200, response.text
         assert not (dirs["video"] / "s01-e01.mp4").exists()
-        assert not (dirs[video_tools.RAW_DIR] / "s01-e01.mp4").exists()
+        assert not (raw / "s01-e01.mp4").exists()
+        for suffix in (
+            dlss.PROVIDER_SUFFIX,
+            dlss.SIDECAR_SUFFIX,
+            watermark.SIDECAR_SUFFIX,
+            watermark.PREMARK_SUFFIX,
+        ):
+            assert not (raw / f"s01-e01.mp4{suffix}").exists()
         # the manifest entry reset to ungenerated so a video run re-renders it
         saved = video_tools.load_manifest(dirs)
         line = saved.entries["e01"]
@@ -500,6 +514,26 @@ class TestPhase7Endpoints:
     def test_delete_video_missing_is_404(self, project: Path, client: TestClient):
         response = client.delete("/api/v1/projects/acc/seasons/s01/videos/nope.mp4")
         assert response.status_code == 404
+
+    def test_export_include_analysis_keeps_json(self, project: Path, client: TestClient):
+        import io
+        import zipfile
+
+        dirs = config.season_dirs(project, "acc", "s01")
+        (dirs["analysis"] / "episodes.json").write_text("{}", encoding="utf-8")
+        (dirs["audio"] / "song.mp3").write_bytes(b"x" * 2048)
+
+        # default: the whole audio tree (media included) stays out
+        response = client.get("/api/v1/projects/acc/seasons/s01/export")
+        with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
+            assert "audio/analysis/episodes.json" not in bundle.namelist()
+
+        with_analysis = client.get("/api/v1/projects/acc/seasons/s01/export?include_analysis=true")
+        with zipfile.ZipFile(io.BytesIO(with_analysis.content)) as bundle:
+            names = bundle.namelist()
+        assert "audio/analysis/episodes.json" in names
+        # the audio media outside the analysis subtree still stays pruned
+        assert "audio/song.mp3" not in names
 
     def test_delete_prompt_removes_caption_and_sha(self, project: Path, client: TestClient):
         dirs = config.season_dirs(project, "acc", "s01")

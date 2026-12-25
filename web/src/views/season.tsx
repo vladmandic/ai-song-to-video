@@ -164,9 +164,45 @@ export function SeasonView(props: SeasonViewProps) {
       2000
     );
     return stop;
-    // the effect lifetime is pinned to liveRunId; module-scope signal writes
-    // are not reactively tracked as component deps
+    // the effect lifetime is pinned to liveRunId: reading .value in the dep
+    // array subscribes this component (module-scope signals), so switching
+    // the tracked run restarts the poller. The rule below assumes React and
+    // cannot see that, hence the disable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveRunId.value, props.account, props.season, status, setLiveState, reload]);
+
+  /** Wait until run *id* reaches a terminal state by watching the live status
+   *  signal (kept fresh by the poller above). Used for multi-step chains so
+   *  the chain keeps its sequencing while the run state lives in this view:
+   *  a props snapshot captured by the child would go stale, because Preact
+   *  replaces component props objects on every parent re-render. */
+  const settleRun = useCallback(
+    async (runId: string): Promise<RunStatus> => {
+      const find = (): RunStatus | undefined => status.value?.runs.find((r) => r.id === runId);
+      const current = find();
+      if (current && isTerminal(current)) return current;
+      const deadline = Date.now() + 3 * 60 * 60 * 1000; // give up after ~3h
+      while (Date.now() < deadline) {
+        const run = find();
+        if (run && isTerminal(run)) return run;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+      const last = find();
+      return (
+        last ?? {
+          id: runId,
+          workflow: "",
+          account: "",
+          season: "",
+          status: "lost",
+          started_at: "",
+          finished_at: "",
+          error: "timed out",
+        }
+      );
+    },
+    [status]
+  );
 
   const s = status.value;
 
@@ -245,6 +281,7 @@ export function SeasonView(props: SeasonViewProps) {
         <WorkspaceTab
           status={s}
           reload={reload}
+          settleRun={settleRun}
           liveRun={liveRun.value}
           liveLog={liveLog.value}
           liveTruncated={liveTruncated.value}
@@ -289,6 +326,9 @@ export function SeasonView(props: SeasonViewProps) {
 function WorkspaceTab(props: {
   status: SeasonStatus;
   reload: () => void;
+  /** Wait out a started run to its terminal state (reads the live status in
+   *  SeasonView; a captured props snapshot would go stale). */
+  settleRun: (runId: string) => Promise<RunStatus>;
   liveRun: RunStatus | null;
   liveLog: string;
   liveTruncated: boolean;
@@ -365,7 +405,7 @@ function WorkspaceTab(props: {
         // switching tabs mid-run keeps the progress bar. Wait out this run and
         // chain the next selected step once it settles.
         props.setLiveRun(run0);
-        const final = await settledRun(props, run0.id);
+        const final = await props.settleRun(run0.id);
         props.reload();
         if (final.status !== "succeeded") {
           setFailed(`${step}: ${final.error || final.status}`);
@@ -542,11 +582,13 @@ function WorkspaceTab(props: {
             {busy ? `running ${current}…` : "run"}
           </button>
           {/* stop lives next to run: dark magenta while a run is in flight,
-              plain gray (disabled) when nothing is running */}
+              plain gray (disabled) when nothing is running. It gates on the
+              live run, not on `busy`: runs adopted from another tab (or an
+              earlier session) are stoppable here too. */}
           <button
             class="stop big ico-btn"
             type="button"
-            disabled={!busy || !activeRun || isTerminal(activeRun)}
+            disabled={!activeRun || isTerminal(activeRun)}
             title="Stop after the current provider call finishes; no further steps are submitted"
             onClick={() => void stopRun()}
           >
@@ -607,36 +649,6 @@ function WorkspaceTab(props: {
         </>
       ) : null}
     </>
-  );
-}
-
-/** Wait until run *id* reaches a terminal state by reading the season status
- *  (kept fresh by the SeasonView live-run poller). Used for multi-step chains
- *  so the chain keeps its sequencing while the run state lives up in the view. */
-async function settledRun(
-  props: { status: SeasonStatus },
-  runId: string
-): Promise<RunStatus> {
-  const current = props.status.runs.find((r) => r.id === runId);
-  if (current && isTerminal(current)) return current;
-  const deadline = Date.now() + 3 * 60 * 60 * 1000; // give up after ~3h
-  while (Date.now() < deadline) {
-    const run = props.status.runs.find((r) => r.id === runId);
-    if (run && isTerminal(run)) return run;
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-  }
-  const last = props.status.runs.find((r) => r.id === runId);
-  return (
-    last ?? {
-      id: runId,
-      workflow: "",
-      account: "",
-      season: "",
-      status: "lost",
-      started_at: "",
-      finished_at: "",
-      error: "timed out",
-    }
   );
 }
 
@@ -876,7 +888,7 @@ const STEP_STAGES: Record<Workflow, Array<{ kind: StageKind; label: string }>> =
 /** The stage lines for one pipeline step. The dlss chain runs in the order
  *  of the season config's ops string (n/f/s, no repeats), so its lines are
  *  built from the live status; every other step is the static list. */
-function stagesFor(s: SeasonStatus, step: Workflow) {
+export function stagesFor(s: SeasonStatus, step: Workflow) {
   if (step !== "dlss") return STEP_STAGES[step];
   const names: Record<string, string> = {
     n: "neural render",
@@ -934,7 +946,7 @@ function videoFinalized(
 }
 
 /** Step completion derived from the season status (PLAN-UI phase 5). */
-function stepDone(s: SeasonStatus, step: Workflow): boolean {
+export function stepDone(s: SeasonStatus, step: Workflow): boolean {
   switch (step) {
     case "madmom":
       return s.madmom_exists;
@@ -953,6 +965,11 @@ function stepDone(s: SeasonStatus, step: Workflow): boolean {
     case "video":
       return s.episodes.length > 0 && s.episodes.every((ep) => videoGenerated(ep));
     case "dlss":
+      // an empty dlss_ops chain disables the step server-side ("nothing to
+      // do"): with the videos generated there is nothing left to enhance, so
+      // the step counts as done without any sidecar
+      if (!(s.dlss_ops ?? "nsf"))
+        return s.episodes.length > 0 && s.episodes.every((ep) => videoGenerated(ep));
       return (
         s.episodes.length > 0 &&
         s.episodes.every((ep) => videoGenerated(ep) && ep.dlss_exists)
@@ -3793,7 +3810,7 @@ function VideosTab(props: {
                       {vf ? `${Math.round(vf.size / 1024 / 1024)} MB` : "—"}
                     </td>
                     <td class="mono" title={file || undefined}>
-                      {file ?? "no video yet"}
+                      {file || "no video yet"}
                     </td>
                     <td class="error-cell" title={err || undefined}>
                       {err}

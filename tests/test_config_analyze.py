@@ -90,6 +90,15 @@ def test_load_season_config_rejects_wrong_types(tmp_path):
         _season(base, {"provider": 7})
 
 
+def test_load_season_config_validates_identifiers(tmp_path):
+    # account/season reach path construction from CLI args / URL params
+    with pytest.raises(ConfigError, match="account"):
+        load_season_config(tmp_path, "../etc", "s01")
+    base = _fresh(tmp_path)
+    with pytest.raises(ConfigError, match="season"):
+        load_season_config(base, "acc", "S01!")
+
+
 def test_load_season_config_accepts_valid_types(tmp_path):
     cfg = _season(tmp_path, {"episode_count": 3, "provider": "pixverse"})
     assert cfg.episode_count == 3

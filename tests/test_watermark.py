@@ -11,6 +11,7 @@ the per-episode skip/backup/re-burn paths against a fake `run`.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -259,3 +260,83 @@ class TestWatermarkEpisode:
         # single-pass burn, never the previous overlaid render
         wm.watermark_episode(cfg, dirs, "e01", force=True)
         assert raw.read_bytes() == b"burned"
+
+
+def burn_source(argv: list[str]) -> Path:
+    """The first ffmpeg input of a burn pass (the burn source)."""
+    return Path(argv[argv.index("-i") + 1])
+
+
+class TestBurnSource:
+    """The burn source must never discard a dlss enhancement or double-burn."""
+
+    def premark_path(self, dirs: dict[str, Path], episode: str = "e01") -> Path:
+        return dirs["raw"] / f"s01-{episode}.mp4{wm.PREMARK_SUFFIX}"
+
+    def write_dlss_record(self, dirs: dict[str, Path], episode: str = "e01") -> None:
+        raw = raw_path(dirs)
+        record = {
+            "options": {"ops": "nsf"},
+            "provider_sha256": wm.file_sha256(provider_path(dirs)),
+            "output_sha256": wm.file_sha256(raw),
+            "device": "cpu",
+        }
+        sidecar = dirs["raw"] / f"s01-{episode}.mp4.dlss.json"
+        sidecar.write_text(json.dumps(record), encoding="utf-8")
+
+    def test_burns_from_dlss_enhanced_raw_and_saves_premark(self, tmp_path: Path, fake_run: FakeRun):
+        dirs = make_dirs(tmp_path)
+        cfg = Cfg()
+        image_path(dirs)
+        provider_path(dirs).write_bytes(b"provider-original")
+        raw = raw_path(dirs)
+        raw.write_bytes(b"enhanced-render")
+        self.write_dlss_record(dirs)
+        assert wm.watermark_episode(cfg, dirs, "e01", force=False) is True
+        # the enhanced render - not the provider original - is the burn source
+        assert burn_source(fake_run.calls[0]) == raw
+        # the unwatermarked source is preserved for later re-burns
+        assert self.premark_path(dirs).read_bytes() == b"enhanced-render"
+        assert raw.read_bytes() == b"burned"
+
+    def test_reburn_after_options_change_uses_premark(self, tmp_path: Path, fake_run: FakeRun):
+        dirs = make_dirs(tmp_path)
+        image_path(dirs)
+        provider_path(dirs).write_bytes(b"provider-original")
+        raw = raw_path(dirs)
+        raw.write_bytes(b"enhanced-render")
+        self.write_dlss_record(dirs)
+        wm.watermark_episode(Cfg(), dirs, "e01", force=False)
+
+        class ChangedCfg(Cfg):
+            watermark_scale = 0.2  # type: ignore[assignment]
+
+        # the raw now carries the watermark: the re-burn must read the saved
+        # unwatermarked premark, never the already-marked raw
+        wm.watermark_episode(ChangedCfg(), dirs, "e01", force=True)
+        assert burn_source(fake_run.calls[-1]) == self.premark_path(dirs)
+
+    def test_provider_rerender_replaces_backup_and_sources_it(self, tmp_path: Path, fake_run: FakeRun):
+        dirs = make_dirs(tmp_path)
+        cfg = Cfg()
+        image_path(dirs)
+        raw = raw_path(dirs)
+        raw.write_bytes(b"first-render")
+        wm.watermark_episode(cfg, dirs, "e01", force=False)
+        # a provider re-render replaced the raw under the sidecar
+        raw.write_bytes(b"second-render")
+        wm.watermark_episode(cfg, dirs, "e01", force=False)
+        # the new render is the untouched original now and the burn source
+        assert provider_path(dirs).read_bytes() == b"second-render"
+        assert burn_source(fake_run.calls[-1]) == raw
+
+    def test_plain_render_burns_from_provider_backup(self, tmp_path: Path, fake_run: FakeRun):
+        dirs = make_dirs(tmp_path)
+        cfg = Cfg()
+        image_path(dirs)
+        raw = raw_path(dirs)
+        raw.write_bytes(b"provider-render")
+        wm.watermark_episode(cfg, dirs, "e01", force=False)
+        # no dlss record: the provider original stays the burn source
+        assert provider_path(dirs).is_file()
+        assert burn_source(fake_run.calls[0]) == provider_path(dirs)

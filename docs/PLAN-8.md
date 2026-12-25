@@ -28,3 +28,14 @@ finalize workflow, configured per-season.
   dlss, so a dlss backup is reused as the burn source
 - the "random" position is seeded from the file name (stable across runs) so
   the sidecar freshness check stays correct
+
+## deviations (backend audit, 2026-12-25)
+
+- the burn source is no longer always the provider original: when a fresh
+  dlss record certifies the raw render as its enhanced output, THAT enhanced
+  render is the source (burning the provider original would silently discard
+  the enhancement). The exact source bytes are preserved as
+  `<name>.premark.mp4` (PREMARK_SUFFIX); option-change re-burns read it back
+  so they never double-burn. A provider re-render that replaced the raw under
+  a stale watermark sidecar becomes the new backup + burn source. `delete`
+  video also removes the watermark sidecar + premark backup.

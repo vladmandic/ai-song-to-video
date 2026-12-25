@@ -9,6 +9,12 @@ so changing the options or re-running never double-burns. A
 `<name>.watermark.json` sidecar records the options + provider/output sha256
 so unchanged episodes are skipped; a provider/dlss re-render that replaced the
 raw file is detected (raw no longer matches the sidecar) and re-burns.
+
+The burn source is never the watermarked raw itself: when a fresh dlss record
+certifies the raw render as its enhanced output, THAT enhanced render is the
+burn source (burning the provider original would silently discard the
+enhancement); the exact source bytes are preserved as `<name>.premark.mp4` so
+re-burns after an option change rebuild from it, never double-burn.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from app import config
+from app import dlss as dlss_tools
 from app import ffmpeg as ffmpeg_tools
 from app import video as video_tools
 from app.config import ConfigError, load_season_config, season_dirs
@@ -30,6 +37,9 @@ from app.logger import log
 PROVIDER_SUFFIX = ".provider.mp4"  # shared with the dlss backup in video/raw/
 SIDECAR_SUFFIX = ".watermark.json"
 TMP_SUFFIX = ".watermark-tmp.mp4"
+# the unwatermarked render a burn was made from: re-burns read it back so a
+# changed-option re-burn never overlays a render that already carries the mark
+PREMARK_SUFFIX = ".premark.mp4"
 # the burn-in is an intermediate render: fixed near-lossless rate on the
 # software encoder of the configured codec family (dlss_encode's rationale)
 BURN_CRF = 16
@@ -184,12 +194,39 @@ def watermark_episode(
         return True
     provider = dirs[video_tools.RAW_DIR] / (name + PROVIDER_SUFFIX)
     if not provider.is_file():
-        # the untouched provider original becomes the burn source; a dlss run
-        # may have already created this backup from the same original
+        # keep an untouched copy of whatever the render was before this module
+        # ever touched it; a dlss run has usually already made this backup
         shutil.copyfile(raw, provider)
+    raw_sha = file_sha256(raw)
+    record = _read_sidecar(dirs[video_tools.RAW_DIR] / (name + SIDECAR_SUFFIX))
+    dlss_record = _read_sidecar(dirs[video_tools.RAW_DIR] / (name + dlss_tools.SIDECAR_SUFFIX))
+    premark = dirs[video_tools.RAW_DIR] / (name + PREMARK_SUFFIX)
+    # burn source: never the watermarked raw itself
+    dlss_output = str(dlss_record.get("output_sha256") or "")
+    recorded_output = str(record.get("output_sha256") or "")
+    if dlss_output and dlss_output == raw_sha and raw_sha != file_sha256(provider):
+        # a fresh dlss record certifies the raw render as its enhanced output:
+        # the enhancement must survive the burn, so it is the source, and its
+        # exact bytes go into the premark backup for later re-burns
+        source = raw
+        shutil.copyfile(raw, premark)
+    elif recorded_output and raw_sha == recorded_output and premark.is_file():
+        # the raw carries this watermark already: rebuild from the saved
+        # unwatermarked source so options changes never double-burn
+        source = premark
+    elif record and raw_sha != recorded_output:
+        # a provider re-render (or hand swap) replaced the raw under this
+        # sidecar: the new bytes are the untouched original now, and the old
+        # premark backup no longer describes it
+        shutil.copyfile(raw, provider)
+        premark.unlink(missing_ok=True)
+        source = raw
+    else:
+        # the untouched provider original (also what a plain video render is)
+        source = provider
     try:
         tmp = dirs[video_tools.RAW_DIR] / (name + TMP_SUFFIX)
-        burn_watermark(provider, tmp, image, options, seed=name)
+        burn_watermark(source, tmp, image, options, seed=name)
         tmp.replace(raw)
         (dirs[video_tools.RAW_DIR] / (name + SIDECAR_SUFFIX)).write_text(
             json.dumps(
@@ -197,13 +234,14 @@ def watermark_episode(
                     "options": options,
                     "provider_sha256": file_sha256(provider),
                     "output_sha256": file_sha256(raw),
+                    "source": source.name,
                 },
                 indent=1,
             )
             + "\n",
             encoding="utf-8",
         )
-        log.info("%s: watermark burned from the provider original", episode)
+        log.info("%s: watermark burned from %s", episode, source.name)
         return True
     except ffmpeg_tools.FfmpegError as exc:
         log.error("%s: watermark burn failed: %s", episode, exc)

@@ -356,6 +356,10 @@ def load_account_config(root: Path, account: str) -> AccountConfig:
 
 
 def load_season_config(root: Path, account: str, season: str) -> SeasonConfig:
+    # both identifiers reach path construction from CLI args / URL params:
+    # validating here covers every workflow and server call site at once
+    validate_name(account, "account")
+    validate_season(season)
     path = root / account / season / "config.json"
     data = load_json(path)
     _check_version(data, path)

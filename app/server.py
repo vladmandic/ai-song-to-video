@@ -40,6 +40,7 @@ from app import dlss as dlss_tools
 from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
 from app import video as video_tools
+from app import watermark as watermark_tools
 from app.config import ConfigError, season_dirs
 from app.logger import log
 from app.runs import RUN_LOG_DIR, RunRegistry
@@ -233,6 +234,13 @@ async def _store_upload(upload: UploadFile, dst: Path) -> int:
 
 def _season_dirs(request: Request, account: str, season: str) -> dict[str, Path]:
     root = _root(request)
+    # both identifiers reach path construction from raw URL params: validate
+    # them here so a malformed name 400s instead of wandering the filesystem
+    try:
+        config.validate_name(account, "account")
+        config.validate_season(season)
+    except ConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not (root / account / season / "config.json").is_file():
         msg = f"season not found: {account}/{season}"
         raise HTTPException(status_code=404, detail=msg)
@@ -516,7 +524,13 @@ def create_app(project_root: Path) -> FastAPI:
                             continue
                         if arc.startswith("video/") and arc != manifest_arc:
                             continue
-                        if not include_manifest and arc.startswith(media_prefixes):
+                        # audio/analysis is JSON artefacts, not media: the
+                        # include_analysis flag keeps exactly that subtree
+                        if (
+                            not include_manifest
+                            and arc.startswith(media_prefixes)
+                            and not (include_analysis and arc.startswith("audio/analysis/"))
+                        ):
                             continue
                         if arc not in written:
                             written.add(arc)
@@ -1208,10 +1222,13 @@ def create_app(project_root: Path) -> FastAPI:
         path.unlink()
         raw_dir = dirs["video"] / video_tools.RAW_DIR
         (raw_dir / name).unlink(missing_ok=True)
-        # the provider backup + dlss sidecar belong to the same render: drop
-        # them too so a later re-render starts from a clean slate
+        # the provider backup + dlss/watermark sidecars and the premark backup
+        # belong to the same render: drop them too so a later re-render starts
+        # from a clean slate
         (raw_dir / (name + dlss_tools.PROVIDER_SUFFIX)).unlink(missing_ok=True)
         (raw_dir / (name + dlss_tools.SIDECAR_SUFFIX)).unlink(missing_ok=True)
+        (raw_dir / (name + watermark_tools.SIDECAR_SUFFIX)).unlink(missing_ok=True)
+        (raw_dir / (name + watermark_tools.PREMARK_SUFFIX)).unlink(missing_ok=True)
         manifest = await asyncio.to_thread(video_tools.load_manifest, dirs)
         changed = False
         for entry in manifest.entries.values():

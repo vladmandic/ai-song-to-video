@@ -1681,6 +1681,21 @@ tbody tr:nth-child(odd) {
   cursor: pointer;
 }
 
+/* in-progress status strip shown on the videos tab while a season run is
+   active: text beside the progress bar, wrapping on narrow cards */
+.run-livebar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.run-livebar .run-progress {
+  flex: 1;
+  min-width: 240px;
+  margin: 8px 0;
+}
+
 /* workflow progress: inset track + accent fill, with the step counter and
    the current step label beside it (values come from the run status) */
 .run-progress {
