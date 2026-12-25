@@ -2,12 +2,15 @@
 
 Three config.json files are managed here:
 
-- `project/config.json` - main config (llm endpoint, model, api key source)
+- `project/config.json` - main config (llm endpoint, model, api key, asr
+  device, ffmpeg path, 7c codec settings; also a stored llm api-key fallback)
 - `project/<account>/config.json` - account config
 - `project/<account>/<season>/config.json` - season config
 
 All files carry `"version": 1`; loading validates the version. Provider API
-keys are env-only: configs store the env var name, never the secret.
+keys are env-only: season configs store provider references, never secrets.
+The llm key may additionally be stored in the project config as a fallback -
+the `SOCIALS_LLM_API_KEY` env var still wins at read time.
 """
 
 from __future__ import annotations
@@ -30,10 +33,21 @@ DEFAULT_LLM_API_KEY_ENV = "SOCIALS_LLM_API_KEY"
 DEFAULT_LLM_MODEL = "local-model"
 DEFAULT_ASR_DEVICE = ""  # empty = auto-detect (cuda when available, else cpu)
 DEFAULT_FFMPEG_PATH = ""  # empty = resolve ffmpeg/ffprobe from PATH
+# 7c compression: codec family, hardware preference, and one quality slider the
+# ffmpeg layer maps onto encoder-specific rates
+DEFAULT_CODEC_NAME = "av1"  # av1 | x265 | x264
+DEFAULT_CODEC_HW = True  # hardware encoder first, software as fallback
+DEFAULT_CODEC_QUALITY = 5  # 0-10; 5 keeps the pre-slider AV1 default
+
 DEFAULT_PROVIDER = "pixverse"
 DEFAULT_PROVIDER_MODEL = "v7"
 DEFAULT_RESOLUTION = "1080p"
 DEFAULT_ASPECT_RATIO = "9:16"
+# prompts-workflow tweaks: per-episode ranges the prompts workflow samples one
+# random value from for every episode (min <= max; both ends inclusive)
+DEFAULT_TEXT_SHARE_RANGE = (40, 80)  # percent of lyric cues -> on-screen text
+DEFAULT_CUTS_RANGE = (2, 6)  # camera cuts (seams) per episode
+DEFAULT_CHARACTER_RANGE = (50, 80)  # percent of sequences featuring @character
 
 NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 # season ids are free-form names (not just s01-s99): any filesystem/dir-safe
@@ -113,17 +127,63 @@ def save_json(path: Path, data: dict[str, Any]) -> None:
 
 
 @dataclass
+class CodecConfig:
+    """7c compression settings (project/config.json `codecs`).
+
+    `quality` is the one slider the user sets; app/ffmpeg maps it onto the
+    encoder-specific rate for whichever encoder the settings resolve to.
+    """
+
+    codec: str = DEFAULT_CODEC_NAME
+    hw: bool = DEFAULT_CODEC_HW
+    quality: int = DEFAULT_CODEC_QUALITY
+
+    def validate(self) -> None:
+        """Fail early on wrong values instead of a cryptic ffmpeg error later."""
+        if self.codec not in ("av1", "x265", "x264"):
+            msg = f"codec {self.codec!r}: expected av1, x265 or x264"
+            raise ConfigError(msg)
+        if not isinstance(self.hw, bool):
+            msg = f"'hw' must be a boolean, got {type(self.hw).__name__}"
+            raise ConfigError(msg)
+        if isinstance(self.quality, bool) or not isinstance(self.quality, int):
+            msg = f"codec quality {self.quality!r}: expected an integer 0-10"
+            raise ConfigError(msg)
+        if not 0 <= self.quality <= 10:
+            msg = f"codec quality {self.quality!r}: expected an integer 0-10"
+            raise ConfigError(msg)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @staticmethod
+    def from_dict(data: dict[str, Any], path: Path | None = None) -> CodecConfig:
+        """Load a codecs block; unknown/mistyped fields fail with `path` named."""
+        known = {f.name for f in fields(CodecConfig)}
+        extra = {k: v for k, v in data.items() if k in known}
+        cfg = CodecConfig(**extra)
+        for name, ok in (("codec", str), ("hw", bool), ("quality", int)):
+            if name in extra and not isinstance(extra[name], ok):
+                msg = f"'{name}' must be a {ok.__name__}, got {type(extra[name]).__name__}"
+                raise ConfigError(f"{path}: {msg}" if path else msg)
+        cfg.validate()
+        return cfg
+
+
+@dataclass
 class LlmConfig:
-    """OpenAI-compatible LLM settings; secrets resolved from env only."""
+    """OpenAI-compatible LLM settings; the api key resolves env-first."""
 
     model: str = DEFAULT_LLM_MODEL
     base_url: str = DEFAULT_LLM_BASE_URL
+    api_key_fallback: str = ""  # stored key; the env var below still wins
     api_key_env: str = DEFAULT_LLM_API_KEY_ENV
 
     @property
     def api_key(self) -> str:
+        # stored key is a fallback: an env var (any non-empty value) wins, and
         # an empty-string env var counts as unset, like the other SOCIALS_LLM_* vars
-        return os.environ.get(self.api_key_env) or DEFAULT_LLM_API_KEY
+        return os.environ.get(self.api_key_env) or self.api_key_fallback or DEFAULT_LLM_API_KEY
 
     def apply_env_overrides(self) -> LlmConfig:
         """Env vars override file settings: SOCIALS_LLM_* (docs/PLAN-1.md)."""
@@ -132,6 +192,7 @@ class LlmConfig:
         return LlmConfig(
             model=model or self.model,
             base_url=base_url or self.base_url,
+            api_key_fallback=self.api_key_fallback,
             api_key_env=self.api_key_env,
         )
 
@@ -152,6 +213,7 @@ class ProjectConfig:
     llm: LlmConfig = field(default_factory=LlmConfig)
     asr_device: str = DEFAULT_ASR_DEVICE  # torch device for the asr workflow
     ffmpeg_path: str = DEFAULT_FFMPEG_PATH  # manual ffmpeg/ffprobe binary override
+    codecs: CodecConfig = field(default_factory=CodecConfig)
     path: Path | None = None
 
     @property
@@ -164,6 +226,7 @@ class ProjectConfig:
             "llm": self.llm.to_dict(),
             "asr_device": self.asr_device,
             "ffmpeg_path": self.ffmpeg_path,
+            "codecs": self.codecs.to_dict(),
         }
 
 
@@ -198,6 +261,14 @@ class SeasonConfig:
     character_name: str = ""  # manual character name; empty = LLM invents one
     system_instructions: str = ""  # prompts workflow: appended to every system prompt
     prompt_instructions: str = ""  # prompts workflow: appended to every user prompt
+    # prompts-workflow tweaks: one random value per range is sampled for each
+    # episode at run time (0-100 percent of cues; 0-10 camera cuts/seams)
+    text_share_min: int = DEFAULT_TEXT_SHARE_RANGE[0]
+    text_share_max: int = DEFAULT_TEXT_SHARE_RANGE[1]
+    cuts_min: int = DEFAULT_CUTS_RANGE[0]
+    cuts_max: int = DEFAULT_CUTS_RANGE[1]
+    character_min: int = DEFAULT_CHARACTER_RANGE[0]
+    character_max: int = DEFAULT_CHARACTER_RANGE[1]
     song: str = ""
     song_file: str = ""
     video_file: str = ""  # source video in audio/ when the season started from --video
@@ -216,11 +287,13 @@ def load_project_config(root: Path) -> ProjectConfig:
     llm = LlmConfig.from_dict(data.get("llm", {})).apply_env_overrides()
     asr_device = os.environ.get("SOCIALS_ASR_DEVICE") or str(data.get("asr_device", ""))
     ffmpeg_path = os.environ.get("SOCIALS_FFMPEG_PATH") or str(data.get("ffmpeg_path", ""))
+    codecs = CodecConfig.from_dict(data.get("codecs", {}), path)
     return ProjectConfig(
         version=CONFIG_VERSION,
         llm=llm,
         asr_device=asr_device,
         ffmpeg_path=ffmpeg_path,
+        codecs=codecs,
         path=path,
     )
 
@@ -307,6 +380,34 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
         value = type(extra["ref_audio"]).__name__
         msg = f"{path}: 'ref_audio' must be a boolean, got {value}"
         raise ConfigError(msg)
+    # tweak ranges: whole numbers, inside their bounds, min <= max
+    ranges = (
+        ("text_share_min", 100),
+        ("text_share_max", 100),
+        ("cuts_min", 10),
+        ("cuts_max", 10),
+        ("character_min", 100),
+        ("character_max", 100),
+    )
+    for name, hi in ranges:
+        value = extra.get(name)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            msg = f"{path}: '{name}' must be a whole number, got {value!r}"
+            raise ConfigError(msg)
+        if not 0 <= value <= hi:
+            msg = f"{path}: '{name}' {value!r} outside 0..{hi}"
+            raise ConfigError(msg)
+    for lo_name, hi_name in (
+        ("text_share_min", "text_share_max"),
+        ("cuts_min", "cuts_max"),
+        ("character_min", "character_max"),
+    ):
+        lo, hi = extra.get(lo_name), extra.get(hi_name)
+        if isinstance(lo, int) and isinstance(hi, int) and lo > hi:
+            msg = f"{path}: '{lo_name}' {lo} > '{hi_name}' {hi}"
+            raise ConfigError(msg)
     for name in ("song", "song_file", "video_file"):
         if name in extra and not isinstance(extra[name], str):
             msg = f"{path}: '{name}' must be a string, got {type(extra[name]).__name__}"

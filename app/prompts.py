@@ -1,11 +1,15 @@
 """Workflow 5 - generate prompts (docs/PLAN-3.md).
 
-One LLM call per episode turns insights/episodes/character/style into a
-reviewable prompt file (prompt/<season>-<episode>.txt) describing 3-5 internal
-sequences. Deterministic header with a sha256 self-check line; prompts
-reference the character via the literal `@character` token (PLAN-4 r2v
-ref_name), and - when ref audio is enabled - the song segment via the
-literal `@sound` token. Idempotent: existing
+Final stage of the prompt pipeline: one LLM director call per episode turns
+the guides-workflow artifacts (season bible + per-episode guidelines, see
+app/guides.py) plus insights/character/style into a reviewable prompt file
+(prompt/<season>-<episode>.txt) describing one internal sequence per camera
+cut. The per-episode tweak values (on-screen-text share, camera cuts,
+character presence) are baked into each guideline JSON by the guides
+workflow and read verbatim here. Deterministic header with a sha256
+self-check line; prompts reference the character via the literal
+`@character` token (PLAN-4 r2v ref_name), and - when ref audio is enabled -
+the song segment via the literal `@sound` token. Idempotent: existing
 files skipped unless --force; --dry-run prints without writing. Run:
 `python -m app.prompts` or `socials prompts`.
 """
@@ -16,7 +20,9 @@ import argparse
 import hashlib
 import itertools
 import json
+import random
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -26,13 +32,15 @@ from app.config import ConfigError, load_season_config, season_dirs, timecode
 from app.logger import log
 from app.madmom import MADMOM_PATH
 from app.madmom import load_artifact as _madmom_load
+from app.video import parse_episodes_filter
 
 PROMPT_SYSTEM = (
     "You are a short-form music video director. Reply with strict JSON only."
     ' Schema: {"sequences": [{"start": <seconds>, "end": <seconds>,'
     ' "prompt": "<text>"}, ...], "lyrics": ["lip-sync" | "imagery" |'
-    ' "on-screen text" | "skip", ...]} with 3-5 sequences'
-    " covering the episode span without gaps or overlap. The 'lyrics' array"
+    ' "on-screen text" | "skip", ...]} covering the episode span without'
+    " gaps or overlap - one sequence per camera cut, at the sequence count"
+    " the user prompt asks for. The 'lyrics' array"
     " answers the numbered lyric cues in the user prompt: one entry per cue,"
     " in the order given, assigning a single use you decided yourself - the"
     " video model then executes exactly those assignments and nothing else."
@@ -60,8 +68,11 @@ DIRECTOR_DIRECTIVES = (
     "sings into it; lip-syncing a back-of-head or side shot forces the "
     "video model to refocus too hard. When unsure between lip-sync and "
     "another use, choose imagery.\n"
-    " 3. On-screen text is a spice, not a sauce: spend it only when the "
-    "moment earns it.\n"
+    " 3. On-screen text is spent, not hoarded: when the budget allows text, "
+    "spend every allowed cue on the moments that carry the story - never "
+    "answer the cue list with mostly imagery or skips and a token one or two "
+    "text picks. If text is forbidden on this episode, say so in the other "
+    "uses instead.\n"
     " 4. Do not repeat the same staging device twice inside one episode "
     "(two text reveals, two lip-sync breaks, two mirror gags...); prefer a "
     "different device for the second occurrence."
@@ -88,11 +99,10 @@ EPISODE_SUMMARY_SYSTEM = (
     ' "beats": ["<key visual beat>", ...]} aligned to the song section.'
 )
 LYRIC_USES = ("lip-sync", "imagery", "on-screen text", "skip")
-# default share of lyric cues that may become on-screen text (roughly a
-# third); adjustable per run via --text-share / RunRequest.text_share
+type _WordTiming = tuple[float, float, str]
+# fallback on-screen-text share for callers that do not specify one; each run
+# samples the real per-episode share from the season's text_share range
 DEFAULT_TEXT_SHARE_PCT = 33
-MIN_SEQUENCES = 3
-MAX_SEQUENCES = 5
 BODY_SEP = "-----8<-----\n"
 SHA_PREFIX = "sha256:"
 TIMECODE_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})(?:\.(\d{2}))?$")
@@ -130,8 +140,8 @@ def validate_sequences(data: Any, start: float, end: float) -> list[dict[str, An
         msg = 'expected {"sequences": [...]} object'
         raise ValueError(msg)
     sequences = data["sequences"]
-    if not MIN_SEQUENCES <= len(sequences) <= MAX_SEQUENCES:
-        msg = f"expected {MIN_SEQUENCES}-{MAX_SEQUENCES} sequences, got {len(sequences)}"
+    if not sequences:
+        msg = "expected at least one sequence (one per camera cut)"
         raise ValueError(msg)
     parsed: list[dict[str, Any]] = []
     spans: list[tuple[float, float]] = []
@@ -235,20 +245,18 @@ def on_screen_text_cap(n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT) ->
 def budget_line(n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT) -> str:
     """On-screen-text budget statement for the director prompt.
 
-    Keeps the "on-screen text is a spice" framing in the same voice as the
-    fixed editorial rules, with the configured budget appended.
+    States the configured budget as a quota the director must spend when it
+    is non-zero (never a token one or two picks), or forbids text outright
+    when the budget is zero.
     """
     cap = on_screen_text_cap(n_cues, text_share)
     if cap <= 0:
-        return (
-            " On-screen text is a spice, and this run's pantry is empty:"
-            " none of these cues may become on-screen text."
-        )
-    plural = " cue" if cap == 1 else " cues"
+        return " On-screen text is forbidden on this episode: no cue may become on-screen text."
     return (
-        " On-screen text is a spice: at most"
-        f" {cap}{plural} of these cues may become on-screen text - the rest"
-        " stay audio or imagery."
+        f" On-screen text: exactly {cap} of these"
+        f" {'cue' if cap == 1 else 'cues'} may become on-screen text -"
+        " spend the full budget on the cues that carry the story; the rest"
+        " stay audio, imagery or skipped."
     )
 
 
@@ -431,7 +439,7 @@ def format_prior_arc(prior: list[dict[str, Any]], max_entries: int = 4) -> list[
     return lines
 
 
-def _season_summary(
+def generate_season_summary(
     cfg: Any,
     llm: Any,
     insights: dict[str, Any],
@@ -475,7 +483,7 @@ def _season_summary(
     return data
 
 
-def _episode_summary(
+def generate_episode_summary(
     cfg: Any,
     llm: Any,
     season_summary: dict[str, Any],
@@ -487,8 +495,14 @@ def _episode_summary(
     force: bool,
     position: dict[str, Any] | None = None,
     prior_lines: list[str] | None = None,
+    tweaks: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    """Per-episode summary within the season arc: cached JSON, LLM when needed."""
+    """Per-episode guideline within the season arc: cached JSON, LLM when needed.
+
+    *tweaks* (text_share/cuts/character_pct sampled by the guides workflow)
+    are baked into the saved JSON so the prompts workflow reads them
+    verbatim, and are stated in the LLM call so the beats fit the plan.
+    """
     out = prompt_dir / f"{cfg.season}-{episode['id']}-summary.json"
     if out.is_file() and not force:
         cached = _load_optional_json(out)
@@ -510,6 +524,14 @@ def _episode_summary(
     if hints:
         cue_lines = [f"  ({item[0]:.1f}s) {item[2]}" for item in hints]
         parts.append("Aligned lyrics in this span:\n" + "\n".join(cue_lines))
+    if tweaks is not None:
+        parts.append(
+            "Planned parameters baked into this episode's plan: an"
+            f" on-screen-text budget of {tweaks['text_share']}%, about"
+            f" {tweaks['cuts']} camera cuts, and the character in about"
+            f" {tweaks['character_pct']}% of the sequences - write the"
+            " beats so these settings make sense."
+        )
     parts.append(
         "Summarize what this episode shows within the season arc, with the"
         " key visual beats in song order. JSON only."
@@ -526,6 +548,8 @@ def _episode_summary(
         # generated the per-episode guidelines
         capture=prompt_dir,
     )
+    if tweaks is not None:
+        data["tweaks"] = dict(tweaks)
     config.save_json(out, data)
     log.info(
         "episode id=%s summary='%s'",
@@ -586,16 +610,19 @@ def _load_optional_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def _merge_word_timestamps(
+def merge_word_timestamps(
     entries: list[Any], max_gap: float = 1.5, max_words: int = 10
 ) -> list[tuple[float, float, str]]:
     """Collapse word-level timestamps into phrase-level lines.
 
-    Unaligned qwen3-asr output has one timestamp per word; one-word lyric cues
-    are noise. Join consecutive words that follow within `max_gap` seconds and
-    end a phrase after `max_words` words.
+    qwen3-asr produces word-level timestamps, and its aligned output can carry
+    zero-duration entries (every word sharing one timestamp), so gap-based
+    grouping is unreliable: one-word lyric cues are noise either way. Always
+    join consecutive words - a phrase ends after `max_words` words or a
+    punctuation-ending word, and entries further than `max_gap` seconds apart
+    from the phrase's last word also break it.
     """
-    words: list[tuple[float, float, str]] = []
+    words: list[_WordTiming] = []
     for entry in entries:
         if isinstance(entry, (list, tuple)) and len(entry) >= 3 and entry[0] <= entry[1]:
             words.append((float(entry[0]), float(entry[1]), str(entry[2])))
@@ -608,9 +635,15 @@ def _merge_word_timestamps(
                 )
             )
     phrases: list[tuple[float, float, str]] = []
-    group: list[tuple[float, float, str]] = []
+    group: list[_WordTiming] = []
     for word in words:
-        if group and (word[0] - group[-1][1] > max_gap or len(group) >= max_words):
+        text = word[2].strip()
+        ended = (
+            bool(group)
+            and bool(text)
+            and (len(group) >= max_words or text[-1] in ".!?…" or word[0] - group[-1][1] > max_gap)
+        )
+        if group and ended:
             phrases.append(_join_phrase(group))
             group = []
         group.append(word)
@@ -639,6 +672,8 @@ def _build_user_prompt(
     position: dict[str, Any] | None = None,
     prior_lines: list[str] | None = None,
     text_share: int = DEFAULT_TEXT_SHARE_PCT,
+    cuts: int = 4,
+    character_pct: int = 65,
 ) -> str:
     parts = [
         f"Prompt hints: {cfg.prompt_hints or '(none given)'}",
@@ -653,6 +688,8 @@ def _build_user_prompt(
         f"Episode summary: {json.dumps(episode_summary)}",
         f"Series bible: {json.dumps(character)}",
         "Reference the character in sequence prompts ONLY via the literal token @character.",
+        f"Feature @character in about {character_pct}% of the sequences; the"
+        " remainder stay scenery, objects, light, the world itself.",
     ]
     if position is not None:
         parts.append(
@@ -712,7 +749,8 @@ def _build_user_prompt(
         )
     duration = float(episode["end"]) - float(episode["start"])
     parts.append(
-        f"Write {MIN_SEQUENCES}-{MAX_SEQUENCES} sequences with clip-relative"
+        f"Write about {max(cuts + 1, 1)} sequences - about {cuts} camera"
+        " cuts between your shots - with clip-relative"
         f" second timecodes inside [0, {duration:.2f}]"
         " (0 = the clip's first frame). Each prompt: camera, action,"
         " lighting, music-energy sync. Unique engaging visual narrative;"
@@ -740,6 +778,8 @@ def _prompt_for_episode(
     position: dict[str, Any] | None = None,
     prior_lines: list[str] | None = None,
     text_share: int = DEFAULT_TEXT_SHARE_PCT,
+    cuts: int = 4,
+    character_pct: int = 65,
 ) -> str:
     start, end = float(episode["start"]), float(episode["end"])
     # song span for overlap filtering; emitted timestamps are clip-relative
@@ -758,6 +798,8 @@ def _prompt_for_episode(
         position=position,
         prior_lines=prior_lines,
         text_share=text_share,
+        cuts=cuts,
+        character_pct=character_pct,
     )
     sequences, lyric_uses = llm_tools.chat_json(
         llm,
@@ -782,23 +824,55 @@ def _prompt_for_episode(
     )
 
 
-def prompts(
-    root: Path,
-    account: str,
-    season: str,
-    force: bool,
-    dry_run: bool,
-    ref_audio: bool | None = None,
-    use_lyrics: bool = True,
-    ref_vocals: bool = True,
-    text_share: int = DEFAULT_TEXT_SHARE_PCT,
-) -> int:
-    if not 0 <= text_share <= 100:
-        msg = f"text share must be 0-100 (got {text_share})"
+def resolve_tweak_ranges(
+    text_range: tuple[int, int] | None,
+    cuts_range: tuple[int, int] | None,
+    character_range: tuple[int, int] | None,
+    cfg: Any,
+) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
+    """Resolve per-episode tweak ranges: run overrides win, else season config.
+
+    Returns ((text_share_min, text_share_max), (cuts_min, cuts_max),
+    (character_min, character_max)); raises ConfigError on out-of-bounds
+    values or min > max.
+    """
+    text = text_range if text_range is not None else (cfg.text_share_min, cfg.text_share_max)
+    cuts = cuts_range if cuts_range is not None else (cfg.cuts_min, cfg.cuts_max)
+    character = (
+        character_range if character_range is not None else (cfg.character_min, cfg.character_max)
+    )
+    if not 0 <= text[0] <= text[1] <= 100:
+        msg = f"text share range must be 0-100 with min <= max (got {text})"
         raise ConfigError(msg)
+    if not 0 <= cuts[0] <= cuts[1] <= 10:
+        msg = f"cuts range must be 0-10 with min <= max (got {cuts})"
+        raise ConfigError(msg)
+    if not 0 <= character[0] <= character[1] <= 100:
+        msg = f"character range must be 0-100 with min <= max (got {character})"
+        raise ConfigError(msg)
+    return text, cuts, character
+
+
+@dataclass
+class SeasonContext:
+    """Inputs shared by the guides and prompts workflows (loaded once)."""
+
+    cfg: Any
+    project: Any
+    dirs: dict[str, Path]
+    episodes: list[Any]
+    insights: dict[str, Any]
+    character: dict[str, Any]
+    style: dict[str, Any] | None
+    aligned: dict[str, Any] | None
+    vocals_path: Path | None
+
+
+def load_season_context(
+    root: Path, account: str, season: str, use_lyrics: bool = True
+) -> SeasonContext:
+    """Load the analysis/bibles/lyrics inputs both prompt-stage workflows share."""
     cfg = load_season_config(root, account, config.validate_season(season))
-    # CLI flag wins over the season config; with neither, ref audio stays off
-    ref_audio_on: bool = cfg.ref_audio if ref_audio is None else ref_audio
     dirs = season_dirs(root, account, cfg.season)
     episodes_path = dirs["analysis"] / "episodes.json"
     episodes_data = config.load_json(episodes_path)
@@ -845,138 +919,202 @@ def prompts(
         (p for p in map(_vocals_candidate, (".mp3", ".wav")) if p.is_file()),
         None,
     )
-    ref_vocals_on = ref_vocals and vocals_path is not None
-    if ref_vocals and vocals_path is None:
-        log.info("ref-vocals requested but no vocals stem exists (run asr first)")
-    # prefer word-aligned lyrics; fall back to plain qwen3-asr output; with
-    # use_lyrics disabled the extracted file is simply ignored
+    # prefer word-aligned lyrics; with use_lyrics disabled the extracted file
+    # is simply ignored
     lyrics_path = dirs["asr"] / f"{song_stem}-lyrics-aligned.json"
     aligned = _load_optional_json(lyrics_path)
-    found_aligned = aligned is not None
-    if aligned is None:
-        raw = _load_optional_json(dirs["asr"] / f"{song_stem}-lyrics.json")
-        if raw is not None:
-            aligned = {"timestamps": _merge_word_timestamps(raw.get("timestamps") or [])}
     if aligned is not None and use_lyrics:
-        if found_aligned:
-            log.info('lyrics: file="%s"', lyrics_path.name)
-        else:
-            log.info('lyrics: file="%s-lyrics.json" (unaligned; word timing merged)', song_stem)
+        # qwen3-asr word timings can carry zero-duration entries (every word
+        # sharing one timestamp): always re-merge into phrases so cues are
+        # never single words; the merge keeps any existing phrase structure
+        raw = aligned.get("timestamps") or []
+        phrases = merge_word_timestamps(raw)
+        aligned = {"timestamps": [tuple(p) for p in phrases]}
+        log.info('lyrics: file="%s" (%d cues after phrase merging)', lyrics_path.name, len(phrases))
     elif aligned is not None:
         log.info("lyrics present but use-lyrics is off; ignoring for this run")
         aligned = None
-
     project = config.load_project_config(root)
-    prompt_dir = dirs["prompt"]
-    # every LLM action is one progress step: the season bible plus summary
-    # and prompt per episode; skips/reuse/failures still advance the bar so
-    # the run always reaches its total
-    steps = 1 + 2 * len(episodes)
+    return SeasonContext(
+        cfg=cfg,
+        project=project,
+        dirs=dirs,
+        episodes=episodes,
+        insights=insights,
+        character=character,
+        style=style,
+        aligned=aligned,
+        vocals_path=vocals_path,
+    )
+
+
+def baked_tweaks(
+    guide: dict[str, Any],
+    episode_id: str,
+    ranges: tuple[tuple[int, int], tuple[int, int], tuple[int, int]],
+) -> tuple[int, int, int]:
+    """Per-episode tweak values from a guideline JSON; roll + warn when absent.
+
+    Guides written before the guides/prompts split carry no "tweaks" field:
+    those seasons keep the old behavior (sample within the season ranges at
+    prompts time) instead of failing, with a log line explaining the gap.
+    """
+    raw = guide.get("tweaks")
+    if isinstance(raw, dict):
+        try:
+            return (int(raw["text_share"]), int(raw["cuts"]), int(raw["character_pct"]))
+        except (KeyError, TypeError, ValueError):
+            log.warning("%s guideline tweaks are malformed; resampling within ranges", episode_id)
+    text, cuts, character = ranges
+    values = (random.randint(*text), random.randint(*cuts), random.randint(*character))
+    log.warning(
+        "%s guideline carries no tweaks (written before the guides split);"
+        " sampled text share %d%%, ~%d camera cuts, %d%% character presence",
+        episode_id,
+        *values,
+    )
+    return values
+
+
+def prompts(
+    root: Path,
+    account: str,
+    season: str,
+    force: bool,
+    dry_run: bool,
+    ref_audio: bool | None = None,
+    use_lyrics: bool = True,
+    ref_vocals: bool = True,
+    episodes: str = "",
+) -> int:
+    """Final prompt stage: one LLM director call per episode, consuming guides.
+
+    The guides-workflow artifacts must exist (run `socials guides` first):
+    the season bible plus one guideline per episode. Every guideline's baked
+    "tweaks" values drive the text-share/cuts/character-presence directives.
+    """
+    ctx = load_season_context(root, account, season, use_lyrics=use_lyrics)
+    cfg = ctx.cfg
+    # CLI flag wins over the season config; with neither, ref audio stays off
+    ref_audio_on: bool = cfg.ref_audio if ref_audio is None else ref_audio
+    ref_vocals_on = ref_vocals and ctx.vocals_path is not None
+    if ref_vocals and ctx.vocals_path is None:
+        log.info("ref-vocals requested but no vocals stem exists (run asr first)")
+    prompt_dir = ctx.dirs["prompt"]
+    season_path = prompt_dir / f"{cfg.season}-summary.json"
+    season_summary = _load_optional_json(season_path)
+    if season_summary is None:
+        msg = f"{season_path}: no season guide yet; run socials guides first"
+        raise ConfigError(msg)
+    # every episode guideline must exist before the first LLM call: a partial
+    # guide set would silently tear holes in the story arc
+    guides_by_id: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    for episode in ctx.episodes:
+        episode_id = config.validate_episode(str(episode.get("id", "")))
+        guide = _load_optional_json(prompt_dir / f"{cfg.season}-{episode_id}-summary.json")
+        if guide is None:
+            missing.append(episode_id)
+        else:
+            guides_by_id[episode_id] = guide
+    if missing:
+        msg = f"no episode guides for {', '.join(missing)}; run socials guides first"
+        raise ConfigError(msg)
+    # only reached for guides written before the guides/prompts split
+    tweak_ranges = resolve_tweak_ranges(None, None, None, cfg)
+    # an episode filter scopes the LLM calls; episodes outside the filter are
+    # skipped but still feed the next episode's prior-arc context
+    selected: list[str] | None = parse_episodes_filter(episodes) if episodes else None
+
+    # one LLM action per episode: the director call; skips/failures still
+    # advance the bar so the run always reaches its total
+    steps = len(ctx.episodes)
     done = 0
     progress.begin(steps, "prompts")
-    season_summary = _season_summary(
-        cfg, project.llm, insights, character, style, prompt_dir, force
-    )
-    done += 1
-    progress.report(done, steps, "season bible")
     failures = 0
     # sequential episode loop: the story must evolve, so each episode is
     # told where the previous ones left off (condensed) and what number it
-    # is in the season; prior summaries stay in-memory only
+    # is in the season; prior guides stay in-memory only
     prior: list[dict[str, Any]] = []
-    for episode in episodes:
+    for episode in ctx.episodes:
         # a cancelled run stops here; the in-flight call unwinds and the
         # remaining episodes never get submitted
         progress.raise_if_cancelled()
         try:
             episode_id = config.validate_episode(str(episode.get("id", "")))
+            guide = guides_by_id[episode_id]
+            # the guideline exists regardless of the prompt file, so it feeds
+            # the next episode's prior-episode context even when this prompt
+            # fails (the arc never loses an entry)
+            prior.append(
+                {
+                    "id": episode_id,
+                    "summary": guide.get("summary", ""),
+                    "beats": guide.get("beats", []),
+                }
+            )
+            if selected is not None and episode_id not in selected:
+                log.info("skip outside --episodes filter: %s", episode_id)
+                done += 1
+                progress.report(done, steps, f"{episode_id} skipped")
+                continue
             out = prompt_dir / f"{cfg.season}-{episode_id}.txt"
             if out.is_file() and not force and not dry_run:
                 log.info('skip existing file="%s" (--force to redo)', out.name)
-                # the skip must still feed this episode into the arc:
-                # otherwise the NEXT episode's prior-episode context silently
-                # misses every skipped episode (the arc jumps)
-                cached = _load_optional_json(prompt_dir / f"{cfg.season}-{episode_id}-summary.json")
-                if cached:
-                    prior.append(
-                        {
-                            "id": episode_id,
-                            "summary": cached.get("summary", ""),
-                            "beats": cached.get("beats", []),
-                        }
-                    )
-                done += 2
+                done += 1
                 progress.report(done, steps, f"{episode_id} skipped")
                 continue
-            position = format_arc(episode_id, episodes)
-            prior_lines = format_prior_arc(prior) or None
-            start, end = float(episode["start"]), float(episode["end"])
-            hints = extract_lyric_hints(aligned, start, end) if aligned else []
-            episode_summary = _episode_summary(
-                cfg,
-                project.llm,
-                season_summary,
-                insights,
-                character,
-                episode,
-                hints,
-                prompt_dir,
-                force,
-                position=position,
-                prior_lines=prior_lines,
+            position = format_arc(episode_id, ctx.episodes)
+            prior_lines = format_prior_arc(prior[:-1]) or None
+            text_share, cuts, character_pct = baked_tweaks(guide, episode_id, tweak_ranges)
+            log.info(
+                "%s tweaks: text share %d%%, ~%d camera cuts, %d%% character presence",
+                episode_id,
+                text_share,
+                cuts,
+                character_pct,
             )
             text = _prompt_for_episode(
                 cfg,
-                project.llm,
-                insights,
-                character,
-                style,
-                aligned,
+                ctx.project.llm,
+                ctx.insights,
+                ctx.character,
+                ctx.style,
+                ctx.aligned,
                 episode,
                 season_summary,
-                episode_summary,
+                guide,
                 capture=prompt_dir,
                 ref_audio=ref_audio_on,
                 ref_vocals=ref_vocals_on,
                 position=position,
                 prior_lines=prior_lines,
                 text_share=text_share,
+                cuts=cuts,
+                character_pct=character_pct,
             )
+            if dry_run:
+                log.info('=== "%s" ===\n%s', out.name, text)
+                done += 1
+                progress.report(done, steps, f"{episode_id} prompt")
+                continue
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8")
+            log.info('prompt saved: file="%s"', out)
             done += 1
-            progress.report(done, steps, f"{episode_id} summary")
+            progress.report(done, steps, f"{episode_id} prompt")
         except (llm_tools.LlmError, ConfigError, KeyError, ValueError) as exc:
             failures += 1
             label = episode.get("id", "?") if isinstance(episode, dict) else "?"
             log.error("episode %s: %s", label, exc)
-            # no summary exists this run, so the next episode's prior-episode
-            # context skips the failure (the arc has a gap); repairing it
-            # means rerunning prompts for this episode
-            log.warning("episode %s failed: later episodes lose its prior-episode context", label)
-            done += 2  # a failed episode consumed its steps too
+            done += 1
             progress.report(done, steps, f"{label} failed")
             continue
-        if dry_run:
-            log.info('=== "%s" ===\n%s', out.name, text)
-            done += 1
-            progress.report(done, steps, f"{episode_id} prompt")
-            continue
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text, encoding="utf-8")
-        log.info('prompt saved: file="%s"', out)
-        done += 1
-        progress.report(done, steps, f"{episode_id} prompt")
-        prior.append(
-            {
-                "id": episode_id,
-                "summary": episode_summary.get("summary", ""),
-                "beats": episode_summary.get("beats", []),
-            }
-        )
     if failures:
         msg = f"{failures} episode prompt(s) failed"
         log.error(msg)
         return 1
-    log.info("prompts complete for %s/%s (%d episodes)", account, season, len(episodes))
+    log.info("prompts complete for %s/%s (%d episodes)", account, season, len(ctx.episodes))
     return 0
 
 
@@ -986,6 +1124,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--account", required=True)
     parser.add_argument("--season", required=True)
     parser.add_argument("--force", action="store_true", help="regenerate existing prompt files")
+    parser.add_argument("--episodes", default="", help="comma-separated episode filter (e01,e03)")
     parser.add_argument(
         "--ref-audio",
         action=argparse.BooleanOptionalAction,
@@ -1014,16 +1153,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--text-share",
-        type=int,
-        default=DEFAULT_TEXT_SHARE_PCT,
-        metavar="0-100",
-        help=(
-            "percent of lyric cues that may become on-screen text"
-            f" (default {DEFAULT_TEXT_SHARE_PCT}; 0 forbids it, 100 allows all)"
-        ),
-    )
-    parser.add_argument(
         "--dry-run", action="store_true", help="log rendered prompts to stdout, write nothing"
     )
     return parser
@@ -1041,7 +1170,7 @@ def main(argv: list[str] | None = None) -> int:
             ref_audio=args.ref_audio,
             use_lyrics=bool(args.use_lyrics),
             ref_vocals=bool(args.ref_vocals),
-            text_share=args.text_share,
+            episodes=str(args.episodes),
         )
     except (ConfigError, llm_tools.LlmError) as exc:
         log.error("%s", exc)

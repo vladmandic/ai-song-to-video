@@ -20,7 +20,7 @@ from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
 from app.prompts import BODY_SEP
-from app.video import prompt_sha256
+from app.video import parse_episodes_filter, prompt_sha256
 
 CAPTION_SYSTEM = (
     "You are a social media writer for a short episodic music video series."
@@ -65,10 +65,14 @@ def build_prompt(cfg: Any, character: dict[str, Any], body: str, tags: str = "")
     return "\n".join(parts)
 
 
-def captions(root: Path, account: str, season: str, force: bool, tags: str = "") -> int:
+def captions(
+    root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
+) -> int:
+    # an episode filter scopes the LLM calls; other episodes are skipped
+    selected: list[str] | None = parse_episodes_filter(episodes) if episodes else None
     cfg = load_season_config(root, account, config.validate_season(season))
     dirs = season_dirs(root, account, cfg.season)
-    episodes = _load_episodes(dirs["analysis"] / "episodes.json")
+    episode_ids = _load_episodes(dirs["analysis"] / "episodes.json")
     character_path = dirs["image_analysis"] / "character.json"
     character: dict[str, Any] = {}
     if character_path.is_file():
@@ -76,12 +80,17 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "")
     project = config.load_project_config(root)
 
     failures = 0
-    steps = len(episodes)
+    steps = len(episode_ids)
     done = 0
     progress.begin(steps, "captions")
-    for episode_id in episodes:
+    for episode_id in episode_ids:
         # a cancelled run stops here; no further captions are submitted
         progress.raise_if_cancelled()
+        if selected is not None and episode_id not in selected:
+            log.info("skip outside --episodes filter: %s", episode_id)
+            done += 1
+            progress.report(done, steps, f"{episode_id} skipped")
+            continue
         prompt_file = dirs["prompt"] / f"{cfg.season}-{episode_id}.txt"
         out = caption_path(dirs["prompt"], cfg.season, episode_id)
         if out.is_file() and not force:
@@ -160,6 +169,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--account", required=True)
     parser.add_argument("--season", required=True)
     parser.add_argument("--force", action="store_true", help="regenerate existing captions")
+    parser.add_argument("--episodes", default="", help="comma-separated episode filter (e01,e03)")
     parser.add_argument(
         "--tags",
         default="",
@@ -178,7 +188,14 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         tags = normalize_tags(str(args.tags))
-        return captions(Path(args.project_root), args.account, args.season, bool(args.force), tags)
+        return captions(
+            Path(args.project_root),
+            args.account,
+            args.season,
+            bool(args.force),
+            tags,
+            episodes=str(args.episodes),
+        )
     except (ConfigError, ValueError, llm_tools.LlmError) as exc:
         log.error("%s", exc)
         return 1

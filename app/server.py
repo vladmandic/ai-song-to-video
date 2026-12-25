@@ -158,6 +158,10 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
         from app import analyze_image
 
         return analyze_image.analyze_image(root, account, season, body.force)
+    if workflow == "guides":
+        from app import guides
+
+        return guides.guides(root, account, season, body.force)
     if workflow == "prompts":
         from app import prompts
 
@@ -170,13 +174,18 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
             ref_audio=body.ref_audio,
             use_lyrics=body.use_lyrics,
             ref_vocals=body.ref_vocals,
-            text_share=body.text_share,
+            episodes=body.episodes,
         )
     if workflow == "caption":
         from app import caption
 
         return caption.captions(
-            root, account, season, body.force, caption.normalize_tags(body.tags)
+            root,
+            account,
+            season,
+            body.force,
+            caption.normalize_tags(body.tags),
+            episodes=body.episodes,
         )
     if workflow == "video":
         return video_tools.video(
@@ -186,9 +195,14 @@ def _invoke(workflow: str, root: Path, account: str, season: str, body: models.R
             body.force,
             body.preview,
             body.episodes,
-            body.no_compress,
             ref_audio=body.ref_audio,
             ref_vocals=body.ref_vocals,
+        )
+    if workflow == "finalize":
+        from app import finalize as finalize_mod
+
+        return finalize_mod.finalize(
+            root, account, season, body.force, body.episodes, body.no_compress
         )
     msg = f"unknown workflow {workflow!r}"
     raise ConfigError(msg)
@@ -616,6 +630,20 @@ def create_app(project_root: Path) -> FastAPI:
             argv += ["--prompt-instructions", body.prompt_instructions]
         if body.character_name:
             argv += ["--character-name", body.character_name]
+        argv += [
+            "--text-share-min",
+            str(body.text_share_min),
+            "--text-share-max",
+            str(body.text_share_max),
+            "--cuts-min",
+            str(body.cuts_min),
+            "--cuts-max",
+            str(body.cuts_max),
+            "--character-min",
+            str(body.character_min),
+            "--character-max",
+            str(body.character_max),
+        ]
         try:
             # off the event loop: init runs ffmpeg work (normalize/probe) that
             # would otherwise stall every other request for seconds
@@ -705,6 +733,12 @@ def create_app(project_root: Path) -> FastAPI:
             "prompt_hints": cfg.prompt_hints,
             "system_instructions": cfg.system_instructions,
             "prompt_instructions": cfg.prompt_instructions,
+            "text_share_min": cfg.text_share_min,
+            "text_share_max": cfg.text_share_max,
+            "cuts_min": cfg.cuts_min,
+            "cuts_max": cfg.cuts_max,
+            "character_min": cfg.character_min,
+            "character_max": cfg.character_max,
             "song": cfg.song,
             "song_file": cfg.song_file,
         }
@@ -722,7 +756,8 @@ def create_app(project_root: Path) -> FastAPI:
             data = config.load_json(path)
         except ConfigError as exc:
             raise HTTPException(status_code=400, detail=f"unreadable season config: {exc}") from exc
-        updates = body.model_dump()
+        # absent optional keys (episode plan) stay untouched on disk
+        updates = {k: v for k, v in body.model_dump().items() if v is not None}
         try:
             config._validate_season_fields(path, updates)  # pylint: disable=protected-access
         except ConfigError as exc:
@@ -733,16 +768,22 @@ def create_app(project_root: Path) -> FastAPI:
 
     @app.get(f"{API_PREFIX}/settings")
     async def get_settings() -> dict[str, Any]:
-        """Project LLM + asr config as stored on disk (env overrides still win)."""
+        """Project llm + compute + codec config as stored on disk (env overrides win)."""
         data = _optional_json(Path(app.state.project_root) / "config.json")
         llm = data.get("llm")
         llm = llm if isinstance(llm, dict) else {}
+        codecs = data.get("codecs")
+        codecs = codecs if isinstance(codecs, dict) else {}
         return {
             "model": str(llm.get("model", config.DEFAULT_LLM_MODEL)),
             "base_url": str(llm.get("base_url", config.DEFAULT_LLM_BASE_URL)),
+            "api_key": str(llm.get("api_key_fallback", "")),
             "api_key_env": str(llm.get("api_key_env", config.DEFAULT_LLM_API_KEY_ENV)),
             "asr_device": str(data.get("asr_device", config.DEFAULT_ASR_DEVICE)),
             "ffmpeg_path": str(data.get("ffmpeg_path", config.DEFAULT_FFMPEG_PATH)),
+            "codec": str(codecs.get("codec", config.DEFAULT_CODEC_NAME)),
+            "codec_hw": bool(codecs.get("hw", config.DEFAULT_CODEC_HW)),
+            "codec_quality": int(codecs.get("quality", config.DEFAULT_CODEC_QUALITY)),
         }
 
     @app.put(f"{API_PREFIX}/settings", response_model=models.MessageResponse)
@@ -758,15 +799,24 @@ def create_app(project_root: Path) -> FastAPI:
             **(llm if isinstance(llm, dict) else {}),
             "model": body.model,
             "base_url": body.base_url,
+            "api_key_fallback": body.api_key,
         }
         data["asr_device"] = body.asr_device
         data["ffmpeg_path"] = body.ffmpeg_path
-        # apply immediately (and clear the cached lookup) so the new path
-        # affects workflows without a server restart
+        data["codecs"] = {
+            "codec": body.codec,
+            "hw": body.codec_hw,
+            "quality": body.codec_quality,
+        }
+        # apply immediately (and drop the cached encoder probe) so the new
+        # tool path / codec settings affect workflows without a server restart
         ffmpeg_tools.set_tool_path(body.ffmpeg_path)
+        ffmpeg_tools.set_codecs(
+            config.CodecConfig(codec=body.codec, hw=body.codec_hw, quality=body.codec_quality)
+        )
         await asyncio.to_thread(config.save_config, path, data)
         return models.MessageResponse(
-            message="saved settings (env overrides still win): llm + asr device + ffmpeg path"
+            message="saved settings (env overrides still win): llm + compute + codecs"
         )
 
     @app.get(
@@ -834,8 +884,8 @@ def create_app(project_root: Path) -> FastAPI:
                 state = str(entry.get("compress", "") or "done")
                 if state == "pending":
                     state = "manual"
-                if state == "done" and not video_tools.is_av1(p):
-                    state = "manual"  # marked done but not AV1: imported by hand
+                if state == "done" and not video_tools.is_final(p):
+                    state = "manual"  # marked done but a different codec: imported by hand
             elif p.stem.endswith("-full"):
                 state = "manual"  # concatenated season file, not per-episode output
             else:
@@ -862,6 +912,11 @@ def create_app(project_root: Path) -> FastAPI:
         from app import madmom as madmom_module
 
         asr_exists = any(dirs["asr"].glob("*-lyrics*.json"))
+        # guides are complete only when the season bible AND every episode
+        # guideline exist; partial sets keep the step red
+        guides_exist = (dirs["prompt"] / f"{season}-summary.json").is_file() and all(
+            (dirs["prompt"] / f"{season}-{ep.id}-summary.json").is_file() for ep in episodes
+        )
         return models.SeasonStatus(
             account=account,
             season=season,
@@ -873,6 +928,7 @@ def create_app(project_root: Path) -> FastAPI:
             image_analysis=image_analysis,
             images=images,
             captions_exist=bool(caption_files),
+            guides_exist=guides_exist,
             prompts_exist=bool(prompt_files),
             videos=videos,
             runs=registry.list_for(account, season),
@@ -1017,6 +1073,79 @@ def create_app(project_root: Path) -> FastAPI:
         await asyncio.to_thread(path.write_text, text, "utf-8")
         return models.MessageResponse(message=f"saved prompt {account}/{season}/{episode_id}")
 
+    @app.delete(
+        f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/prompts/{{episode}}",
+        response_model=models.MessageResponse,
+    )
+    async def delete_prompt(
+        account: str, season: str, episode: str, request: Request
+    ) -> models.MessageResponse:
+        """Remove an episode's prompt (plus its caption and sha sidecar); a
+        later prompts run re-creates the prompt from the guide."""
+        dirs = _season_dirs(request, account, season)
+        try:
+            episode_id = config.validate_episode(episode)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        prompt_path = _safe_child(dirs["prompt"], f"{season}-{episode_id}.txt")
+        caption_path = _safe_child(dirs["prompt"], f"{season}-{episode_id}.caption.txt")
+        if not prompt_path.is_file() and not caption_path.is_file():
+            raise HTTPException(status_code=404, detail="prompt not found")
+        prompt_path.unlink(missing_ok=True)
+        caption_path.unlink(missing_ok=True)
+        _safe_child(dirs["prompt"], f"{season}-{episode_id}.caption.sha").unlink(missing_ok=True)
+        return models.MessageResponse(message=f"deleted prompt artifacts for {episode_id}")
+
+    @app.put(
+        f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/guides",
+        response_model=models.MessageResponse,
+    )
+    async def put_season_guide(
+        account: str, season: str, request: Request
+    ) -> models.MessageResponse:
+        """Save a hand-edited season bible (validated; guides --force overwrites)."""
+        from app import prompts as prompts_module
+
+        dirs = _season_dirs(request, account, season)
+        path = _safe_child(dirs["prompt"], f"{season}-summary.json")
+        try:
+            data = json.loads((await request.body()).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=f"body is not valid JSON: {exc}") from exc
+        try:
+            prompts_module.validate_season_summary(data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await asyncio.to_thread(config.save_json, path, data)
+        return models.MessageResponse(message=f"saved season bible {account}/{season}")
+
+    @app.put(
+        f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/guides/{{episode}}",
+        response_model=models.MessageResponse,
+    )
+    async def put_episode_guide(
+        account: str, season: str, episode: str, request: Request
+    ) -> models.MessageResponse:
+        """Save a hand-edited episode guideline (validated; guides --force overwrites)."""
+        from app import prompts as prompts_module
+
+        dirs = _season_dirs(request, account, season)
+        try:
+            episode_id = config.validate_episode(episode)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        path = _safe_child(dirs["prompt"], f"{season}-{episode_id}-summary.json")
+        try:
+            data = json.loads((await request.body()).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail=f"body is not valid JSON: {exc}") from exc
+        try:
+            prompts_module.validate_episode_summary(data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await asyncio.to_thread(config.save_json, path, data)
+        return models.MessageResponse(message=f"saved guideline {account}/{season}/{episode_id}")
+
     @app.put(
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/captions/{{episode}}",
         response_model=models.MessageResponse,
@@ -1088,6 +1217,31 @@ def create_app(project_root: Path) -> FastAPI:
         if not path.is_file():
             raise HTTPException(status_code=404, detail="video not found")
         return FileResponse(path, media_type="video/mp4")
+
+    @app.delete(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/videos/{{name}}")
+    async def delete_video(
+        account: str, season: str, name: str, request: Request
+    ) -> models.MessageResponse:
+        """Remove a video file (plus its raw render); the claiming manifest
+        entry resets to ungenerated so a later video run re-renders it."""
+        dirs = _season_dirs(request, account, season)
+        path = _safe_child(dirs["video"], name)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="video not found")
+        path.unlink()
+        (dirs["video"] / video_tools.RAW_DIR / name).unlink(missing_ok=True)
+        manifest = await asyncio.to_thread(video_tools.load_manifest, dirs)
+        changed = False
+        for entry in manifest.entries.values():
+            if entry.file == name:
+                entry.status = "pending"
+                entry.file = ""
+                entry.compress = "pending"
+                entry.compress_error = ""
+                changed = True
+        if changed:
+            await asyncio.to_thread(video_tools.save_manifest, dirs, manifest)
+        return models.MessageResponse(message=f"deleted {name}")
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/videos/{{name}}/info")
     async def get_video_info(

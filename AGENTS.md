@@ -14,16 +14,21 @@ Structure:
 - `app/` - all application code (single `app` package built with uv_build, `module-root = "."`).
   - `app/logger.py` - the only logging module. Use its `log` object everywhere.
   - `app/cli.py` - `socials` dispatcher: `init`, `audio`, `madmom`, `image`,
-  `asr`, `prompts`, `caption`, `video`, `rename`, `serve` subcommands; each workflow
-    module also runs standalone as `python -m app.<name>`.
+    `asr`, `guides`, `prompts`, `caption`, `video`, `finalize`, `rename`,
+    `serve` subcommands; each workflow module also runs standalone as
+    `python -m app.<name>`.
   - `app/server.py` + `app/api_models.py` - FastAPI REST server under `/api/v1`
     (run registry mirrored to `project/runs.json` + per-run logs in
     `project/runs/<run-id>.log`; optional bearer auth via `SOCIALS_API_KEY`;
     uploads, settings/config editing, artifact viewers, SSE run events,
     dashboard, season copy, zip export; mounts `web/dist` at `/` when present).
-  - `app/prompts.py`, `app/caption.py`, `app/video.py` - prompt generation,
-    per-episode captions, and video generation + 7b audio re-mux + 7c AV1
-    compression (manifest at `<season>/video/manifest.json`).
+  - `app/guides.py`, `app/prompts.py`, `app/caption.py`, `app/video.py`,
+    `app/finalize.py` - guides (season bible + per-episode guidelines with
+    baked per-episode tweak values), per-episode prompt generation (consumes
+    the guides), per-episode captions, provider video generation into
+    `video/raw/`, and the finalize workflow: 7b audio re-mux + 7c compression
+    (codec family + hw + quality from the project settings) + 7d full-season
+    concat (manifest at `<season>/video/manifest.json`).
 - `app/madmom.py` - beat/downbeat analysis workflow (`socials madmom`):
   runs the `madmom/` submodule analysis on the season song, writes
   `<season>/audio/analysis/madmom.json`; `analyze` (episode cut snapping) and

@@ -21,7 +21,6 @@ from app.video import (
     clamp_duration,
     entry_is_current,
     load_manifest,
-    needs_compress,
     needs_generation,
     parse_episodes_filter,
     request_kwargs,
@@ -114,7 +113,6 @@ class TestPlanJobs:
         )
         assert failures == 1
         assert [job.episode for job in jobs] == ["e01"]
-        assert not jobs[0].compress_only
 
     def test_completed_entry_skipped(self, tmp_path):
         prompt_dir = self._setup(tmp_path)
@@ -142,7 +140,9 @@ class TestPlanJobs:
         assert failures == 0
         assert [job.episode for job in jobs] == ["e01"]
 
-    def test_compress_only_retry(self, tmp_path):
+    def test_unfinalized_entry_skips_generation(self, tmp_path):
+        # a failed compress belongs to the finalize workflow: the render
+        # survived, so the video step must not re-spend credits on it
         prompt_dir = self._setup(tmp_path)
         sha = video_module.prompt_sha256(prompt_dir / "s01-e01.txt")
         manifest = Manifest()
@@ -152,12 +152,11 @@ class TestPlanJobs:
         entry.file = "s01-e01-testacc-song.mp4"
         entry.compress = "failed"
         (tmp_path / entry.file).write_bytes(b"x")
-        jobs, _failures = video_module.plan_jobs(
+        jobs, failures = video_module.plan_jobs(
             ["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False
         )
-        assert len(jobs) == 1
-        assert jobs[0].compress_only
-        assert not jobs[0].force
+        assert failures == 0
+        assert not jobs
 
 
 class TestTransitions:
@@ -199,15 +198,6 @@ class TestTransitions:
     def test_completed_matching_sha_no_generation(self):
         entry = EpisodeEntry(id="e01", status="completed", prompt_sha256="sha1")
         assert not needs_generation(entry, "sha1")
-
-    def test_compress_states(self):
-        entry = EpisodeEntry(id="e01", file="f.mp4", compress="failed")
-        assert needs_compress(entry)
-        entry.compress = "done"
-        assert not needs_compress(entry)
-        entry.compress = "pending"
-        entry.file = ""
-        assert not needs_compress(entry)  # nothing generated yet
 
 
 class TestVideoName:
@@ -465,66 +455,6 @@ class TestMaybeConcatFull:
         )
 
 
-class TestFinalize:
-    """finalize() state machine: delivery, raw-pruned recovery, AV1 shortcuts."""
-
-    def _dirs(self, tmp_path) -> dict:
-        dirs = {"audio": tmp_path, "video": tmp_path, video_module.RAW_DIR: tmp_path / "raw"}
-        dirs[video_module.RAW_DIR].mkdir()
-        return dirs
-
-    def test_no_segment_no_raw_marks_failed(self, tmp_path) -> None:
-        entry = EpisodeEntry(id="e01", file="s01-e01.mp4")
-        video_module.finalize(FullEpCfg(), self._dirs(tmp_path), entry, "e01", [], False)
-        assert entry.compress == "failed"
-
-    def test_no_segment_delivers_raw_pending(self, tmp_path) -> None:
-        dirs = self._dirs(tmp_path)
-        (dirs[video_module.RAW_DIR] / "s01-e01.mp4").write_bytes(b"raw")
-        entry = EpisodeEntry(id="e01", file="s01-e01.mp4")
-        video_module.finalize(FullEpCfg(), dirs, entry, "e01", [], False)
-        assert entry.compress == "pending"
-        # the artifact now exists in video/ even though the segment is missing
-        assert (tmp_path / "s01-e01.mp4").read_bytes() == b"raw"
-
-    def test_raw_pruned_recovers_from_delivered(self, tmp_path, monkeypatch) -> None:
-        # raw/ was cleaned after an earlier delivery: the compress must run
-        # from the delivered file instead of sticking at "raw file missing"
-        dirs = self._dirs(tmp_path)
-        delivered = tmp_path / "s01-e01.mp4"
-        delivered.write_bytes(b"h264")
-        (tmp_path / "s01-e01.mp3").write_bytes(b"seg")  # the segment exists now
-        episodes = [{"id": "e01", "file": "s01-e01.mp3"}]
-        entry = EpisodeEntry(id="e01", file="s01-e01.mp4")
-        calls: list[str] = []
-        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_video_codec", lambda p: "h264")
-        monkeypatch.setattr(
-            video_module.ffmpeg_tools,
-            "mux_audio",
-            lambda src, seg, out: (calls.append("mux"), out.write_bytes(b"muxed"), out)[2],
-        )
-        monkeypatch.setattr(
-            video_module.ffmpeg_tools,
-            "compress_av1",
-            lambda src, out: (calls.append("compress"), out.write_bytes(b"av1"), out)[2],
-        )
-        video_module.finalize(FullEpCfg(), dirs, entry, "e01", episodes, False)
-        assert entry.compress == "done"
-        assert delivered.read_bytes() == b"av1"
-        assert calls == ["mux", "compress"]
-
-    def test_delivered_already_av1_marks_done(self, tmp_path, monkeypatch) -> None:
-        dirs = self._dirs(tmp_path)
-        delivered = tmp_path / "s01-e01.mp4"
-        delivered.write_bytes(b"av1")
-        (tmp_path / "s01-e01.mp3").write_bytes(b"seg")
-        episodes = [{"id": "e01", "file": "s01-e01.mp3"}]
-        entry = EpisodeEntry(id="e01", file="s01-e01.mp4", compress="failed")
-        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_video_codec", lambda p: "av1")
-        video_module.finalize(FullEpCfg(), dirs, entry, "e01", episodes, False)
-        assert entry.compress == "done"
-
-
 @dataclass
 class RunCfg:
     """Config surface run_episode / plan_jobs touch."""
@@ -565,16 +495,6 @@ class TestInterruptedRunRecovery:
         entry.status = "pending"
         entry.request_id = "42"
         entry.credits = 480.0
-        monkeypatch.setattr(
-            video_module.ffmpeg_tools,
-            "mux_audio",
-            lambda src, seg, out: out.write_bytes(b"muxed"),
-        )
-        monkeypatch.setattr(
-            video_module.ffmpeg_tools,
-            "compress_av1",
-            lambda src, out: out.write_bytes(b"av1"),
-        )
         adapter = FakeBusyAdapter([])
         ok = video_module.run_episode(
             adapter,
@@ -586,17 +506,20 @@ class TestInterruptedRunRecovery:
             prompt_file,  # char_image unused on the adoption path
             episodes,
             preview=False,
-            no_compress=False,
             force=False,
         )
         assert ok
         assert not adapter.calls  # adopted, never re-submitted
         assert entry.status == "completed"
         assert entry.file == "s01-e01.mp4"
-        assert entry.compress == "done"
-        assert (dirs["video"] / "s01-e01.mp4").read_bytes() == b"av1"
+        # the mux/compress belongs to the finalize workflow: the entry waits
+        # there with compress still pending
+        assert entry.compress == "pending"
+        assert not (dirs["video"] / "s01-e01.mp4").exists()
 
-    def test_missing_artifact_with_raw_is_compress_only(self, tmp_path) -> None:
+    def test_missing_deliverable_with_raw_skips_generation(self, tmp_path) -> None:
+        # the finalized file is gone but the raw render survived: the video
+        # step skips (no credits), finalize redoes the local steps
         dirs = {
             "audio": tmp_path,
             "video": tmp_path,
@@ -618,8 +541,7 @@ class TestInterruptedRunRecovery:
             ["e01"], manifest, prompt_dir, RunCfg(), dirs, preview=False, force=False
         )
         assert failures == 0
-        assert [job.compress_only for job in jobs] == [True]
-        assert [job.force for job in jobs] == [False]
+        assert not jobs
 
 
 class TestRefAudio:

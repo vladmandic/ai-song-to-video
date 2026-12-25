@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { signal, useSignal } from "@preact/signals";
 import { defaultStyles, JsonView } from "react-json-view-lite";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
@@ -186,6 +187,7 @@ export function SeasonView(props: SeasonViewProps) {
     { id: "audio", label: "audio", icon: Ico.wave },
     { id: "asr", label: "asr", icon: Ico.microphone },
     { id: "image", label: "image", icon: Ico.image },
+    { id: "guides", label: "guides", icon: Ico.book },
     { id: "prompts", label: "prompts", icon: Ico.text },
     { id: "videos", label: "videos", icon: Ico.film },
     { id: "runs", label: "history", icon: Ico.history },
@@ -233,8 +235,16 @@ export function SeasonView(props: SeasonViewProps) {
       {tab === "audio" ? <AudioTab status={s} /> : null}
       {tab === "asr" ? <AsrTab status={s} /> : null}
       {tab === "image" ? <ImageTab status={s} /> : null}
+      {tab === "guides" ? <GuidesTab status={s} reload={reload} /> : null}
       {tab === "prompts" ? <PromptsTab status={s} reload={reload} /> : null}
-      {tab === "videos" ? <VideosTab status={s} reload={reload} liveRun={liveRun.value} /> : null}
+      {tab === "videos" ? (
+        <VideosTab
+          status={s}
+          reload={reload}
+          liveRun={liveRun.value}
+          setLiveRun={setLiveRun}
+        />
+      ) : null}
       {tab === "runs" ? <RunsTab status={s} /> : null}
       {tab === "artifacts" ? <ArtifactsTab status={s} /> : null}
     </>
@@ -260,7 +270,6 @@ function WorkspaceTab(props: {
   const [align, setAlign] = useState(true); // on by default
   const [useLyrics, setUseLyrics] = useState(true); // on by default
   const [refVocals, setRefVocals] = useState(true); // on by default
-  const [textShare, setTextShare] = useState("33"); // percent of lyric cues -> on-screen text
   const [episodes, setEpisodes] = useState("");
   const [busy, setBusy] = useState(false);
   const [current, setCurrent] = useState<Workflow | "">("");
@@ -314,7 +323,6 @@ function WorkspaceTab(props: {
           align,
           use_lyrics: useLyrics,
           ref_vocals: refVocals,
-          text_share: Math.max(0, Math.min(100, Math.round(Number(textShare) || 0))),
           episodes,
         });
         // SeasonView takes the run over: its live-run poller (status ticks,
@@ -432,17 +440,6 @@ function WorkspaceTab(props: {
         </div>
         <details class="adv-opts">
           <summary>advanced options</summary>
-          <div class="field-row" style={{ marginTop: "8px" }}>
-            <RangeField
-              label="text frequency"
-              min={0}
-              max={100}
-              step={1}
-              title="Percent of lyric cues the director may turn into on-screen text (0-100, default 33; 0 forbids it, 100 allows every cue)"
-              value={textShare}
-              onInput={setTextShare}
-            />
-          </div>
           <div class="row" style={{ marginTop: "8px" }}>
           <CheckField
             label="force"
@@ -458,7 +455,7 @@ function WorkspaceTab(props: {
           />
           <CheckField
             label="compress"
-            title="Video only: re-encode the finished videos to AV1 (7c) to shrink them for social upload; off sends the raw renders as-is"
+            title="Finalize only: re-encode the finished videos to shrink them for social upload; off re-muxes the renders without re-encoding"
             checked={compress}
             onChange={setCompress}
           />
@@ -507,8 +504,9 @@ function WorkspaceTab(props: {
         </div>
         <p class="muted">
           Runs the selected workflows in chain order (madmom → audio → asr → image →
-          prompts → caption → video); a failed step stops the chain (fix, then run again
-          to resume). Steps already completed are skipped fast by the workflows.
+          guides → prompts → caption → video → finalize); a failed step stops the chain
+          (fix, then run again to resume). Steps already completed are skipped fast by
+          the workflows.
         </p>
         <ErrorText error={failed} />
         {activeRun ? (
@@ -553,7 +551,6 @@ function WorkspaceTab(props: {
       ) : null}
       {!busy ? (
         <>
-          <ConfigCard account={s.account} season={s.season} />
           <CopyExportCard account={s.account} season={s.season} reload={props.reload} />
           <DeleteSeasonCard account={s.account} season={s.season} />
         </>
@@ -729,9 +726,11 @@ const PIPELINE_STEPS: Workflow[] = [
   "audio",
   "asr",
   "image",
+  "guides",
   "prompts",
   "caption",
   "video",
+  "finalize",
 ];
 
 /** A distinct glyph per workflow so pipeline pills tell them apart at a glance. */
@@ -740,9 +739,11 @@ export const WORKFLOW_ICONS: Record<Workflow, IcoGlyph> = {
   audio: Ico.music,
   asr: Ico.microphone,
   image: Ico.image,
+  guides: Ico.book,
   prompts: Ico.text,
   caption: Ico.pencil,
   video: Ico.film,
+  finalize: Ico.fileVideo,
 };
 
 const INCLUDE_TITLES: Record<Workflow, string> = {
@@ -753,12 +754,16 @@ const INCLUDE_TITLES: Record<Workflow, string> = {
   asr: "Separate vocals with demucs and extract lyrics (qwen3-asr); with asr-align also runs word-level alignment used by the prompts lyric cues",
   image:
     "LLM analysis of the character/style images into character.json + style.json bibles that the prompts reference; skipped when both already exist",
+  guides:
+    "Generate the season series bible and the per-episode guidelines (prompt/<season>-summary.json + -<episode>-summary.json), rolling and baking the per-episode tweak values; the guidelines are editable before prompts run",
   prompts:
-    "Generate the per-episode video prompt files (prompt/<season>-<episode>.txt) from song analysis, character/style bibles, season config hints and lyrics",
+    "Generate the per-episode video prompt files (prompt/<season>-<episode>.txt) from the guides, song analysis, character/style bibles, season config hints and lyrics",
   caption:
     "Write the per-episode social media caption/post files from the generated prompts; needs the prompt files to exist",
   video:
-    "Generate the episode videos with the provider (re-muxing the original song audio onto each render), then concatenate/caption; honors the episodes filter and preview",
+    "Generate the episode videos with the provider; honors the episodes filter and preview",
+  finalize:
+    "Post-process the generated renders: re-mux the original song audio onto each episode, compress with the configured codec, and concatenate the full-season video; honors the episodes filter",
 };
 
 /** Where each stage runs: local machine (CPU), local GPU model, an LLM/VLM
@@ -789,16 +794,16 @@ const STEP_STAGES: Record<Workflow, Array<{ kind: StageKind; label: string }>> =
     { kind: "vlm", label: "character analysis" },
     { kind: "vlm", label: "style analysis" },
   ],
-  prompts: [
+  guides: [
     { kind: "llm", label: "season bible" },
-    { kind: "llm", label: "episode summaries" },
-    { kind: "llm", label: "episode prompts" },
+    { kind: "llm", label: "episode guidelines" },
   ],
+  prompts: [{ kind: "llm", label: "episode prompts" }],
   caption: [{ kind: "llm", label: "social captions" }],
-  video: [
-    { kind: "provider", label: "render episodes" },
+  video: [{ kind: "provider", label: "render episodes" }],
+  finalize: [
     { kind: "local", label: "re-mux audio" },
-    { kind: "local", label: "av1 compress" },
+    { kind: "local", label: "compress" },
     { kind: "local", label: "concatenate" },
   ],
 };
@@ -827,6 +832,26 @@ function videosDone(s: SeasonStatus): number {
   return s.episodes.filter((ep) => videoReady(s, ep)).length;
 }
 
+/** The episode's provider generation finished (the manifest is the record;
+ *  the raw render lands outside the videos list until finalize delivers it). */
+function videoGenerated(
+  ep: SeasonStatus["episodes"][number],
+): boolean {
+  const v = (ep.video ?? {}) as Record<string, unknown>;
+  return v.status === "completed";
+}
+
+/** Generation finished AND the finalized (compressed) file exists. */
+function videoFinalized(
+  s: SeasonStatus,
+  ep: SeasonStatus["episodes"][number],
+): boolean {
+  const v = (ep.video ?? {}) as Record<string, unknown>;
+  if (v.status !== "completed" || v.compress !== "done") return false;
+  const file = typeof v.file === "string" ? v.file : "";
+  return Boolean(file) && s.videos.some((candidate) => candidate.name === file);
+}
+
 /** Step completion derived from the season status (PLAN-UI phase 5). */
 function stepDone(s: SeasonStatus, step: Workflow): boolean {
   switch (step) {
@@ -838,21 +863,23 @@ function stepDone(s: SeasonStatus, step: Workflow): boolean {
       return s.asr_exists;
     case "image":
       return Boolean(s.image_analysis.character || s.image_analysis.style);
+    case "guides":
+      return s.guides_exist;
     case "prompts":
       return s.prompts_exist;
     case "caption":
       return s.captions_exist;
     case "video":
-      return s.episodes.length > 0 && s.episodes.every((ep) => videoReady(s, ep));
+      return s.episodes.length > 0 && s.episodes.every((ep) => videoGenerated(ep));
+    case "finalize":
+      return s.episodes.length > 0 && s.episodes.every((ep) => videoFinalized(s, ep));
   }
 }
 
 function ConfigCard(props: { account: string; season: string }) {
-  // number fields are edited as raw strings; coercing on every keystroke
-  // turns "15." into "15" (can't type a decimal point) and clears to 0
+  // episodes/duration are decided once in the new-project workflow; this
+  // card edits the provider settings only
   const [config, setConfig] = useState<SeasonConfig | null>(null);
-  const [numText, setNumText] = useState<Record<string, string>>({});
-  const [lastSaved, setLastSaved] = useState<SeasonConfig | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -860,10 +887,7 @@ function ConfigCard(props: { account: string; season: string }) {
   useEffect(() => {
     api
       .getSeasonConfig(props.account, props.season)
-      .then((loaded) => {
-        setConfig(loaded);
-        setNumText({});
-      })
+      .then(setConfig)
       .catch((err: Error) => setError(err.message));
   }, [props.account, props.season]);
 
@@ -873,49 +897,16 @@ function ConfigCard(props: { account: string; season: string }) {
     setConfig({ ...(config as SeasonConfig), [key]: value });
   }
 
-  const episodeCountText = numText.episode_count ?? String(config.episode_count);
-  const episodeDurationText = numText.episode_duration ?? String(config.episode_duration);
-
-  // prompt-affecting fields moved since the last save in this session:
-  // existing prompts/captions/video may not match the new plan
-  const stale =
-    lastSaved !== null &&
-    (lastSaved.episode_count !== config.episode_count ||
-      lastSaved.episode_duration !== config.episode_duration ||
-      lastSaved.prompt_hints !== config.prompt_hints ||
-      lastSaved.system_instructions !== config.system_instructions ||
-      lastSaved.prompt_instructions !== config.prompt_instructions);
-
   async function save(e: Event) {
     e.preventDefault();
     setError("");
     setMessage("");
-    // parse the raw number text; invalid values block the save locally so
-    // the server never rejects with a bare 422
-    const count = Number(episodeCountText);
-    const duration = Number(episodeDurationText);
-    const countOk = Number.isInteger(count) && count >= 1 && count <= 99;
-    const durationOk = Number.isFinite(duration) && duration > 0 && duration <= 60;
-    if (!countOk) {
-      setError("episodes must be an integer between 1 and 99");
-      return;
-    }
-    if (!durationOk) {
-      setError("duration must be a number of seconds between 0 and 60");
-      return;
-    }
-    const parsed: SeasonConfig = {
-      ...(config as SeasonConfig),
-      episode_count: count,
-      episode_duration: duration,
-    };
     setBusy(true);
     try {
-      const res = await api.putSeasonConfig(props.account, props.season, { ...parsed });
+      const res = await api.putSeasonConfig(props.account, props.season, {
+        ...(config as SeasonConfig),
+      });
       setMessage(res.message);
-      setConfig(parsed);
-      setNumText({});
-      setLastSaved({ ...parsed });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -924,20 +915,8 @@ function ConfigCard(props: { account: string; season: string }) {
   }
 
   return (
-    <Card title="season config" icon={<Icon glyph={Ico.cog} />}>
+    <Card title="provider" icon={<Icon glyph={Ico.cog} />}>
       <form onSubmit={save}>
-        <div class="field-row">
-          <TextField
-            label="episodes"
-            value={episodeCountText}
-            onInput={(v) => setNumText({ ...numText, episode_count: v })}
-          />
-          <TextField
-            label="duration (s)"
-            value={episodeDurationText}
-            onInput={(v) => setNumText({ ...numText, episode_duration: v })}
-          />
-        </div>
         <div class="field-row">
           <TextField label="provider" value={config.provider} onInput={(v) => set("provider", v)} />
           <TextField
@@ -958,35 +937,9 @@ function ConfigCard(props: { account: string; season: string }) {
             onInput={(v) => set("aspect_ratio", v)}
           />
         </div>
-        <div class="field-row">
-          <TextField
-            label="prompt hints"
-            value={config.prompt_hints}
-            onInput={(v) => set("prompt_hints", v)}
-            placeholder="season story/plot hints (optional)"
-          />
-        </div>
-        <TextArea
-          label="system instructions (prompts workflow)"
-          value={config.system_instructions}
-          onInput={(v) => set("system_instructions", v)}
-          placeholder="appended to every prompts-workflow system prompt (optional)"
-        />
-        <TextArea
-          label="prompt instructions (prompts workflow)"
-          value={config.prompt_instructions}
-          onInput={(v) => set("prompt_instructions", v)}
-          placeholder="appended to every prompts-workflow user prompt (optional)"
-        />
         <p class="muted">
-          song: {config.song_file || "(none)"}
+          song: {config.song_file || "(none)"} · episodes: {config.episode_count} @ {stamp(config.episode_duration)}
         </p>
-        {stale ? (
-          <p class="muted">
-            episode count/duration/hints/instructions changed since last save -
-            regenerate prompts and captions before running video.
-          </p>
-        ) : null}
         <div class="row">
           <button class="accent ico-btn" type="submit" disabled={busy}>
             <Icon glyph={Ico.check} />
@@ -2497,12 +2450,6 @@ function JsonPanel(props: { text: string }) {
   );
 }
 
-/**
- * Complete prompt-authoring surface for a season: season + per-episode
- * guidelines (read-only), the actual LLM request captures, and the editable
- * prompt/caption text artifacts. Selecting an episode loads every per-episode
- * piece; nothing here is video-provider specific (that stays in the videos tab).
- */
 /** Prompt files carry a `key: value` metadata header before the
  * `-----8<-----` separator; split it off the body for display. */
 function splitPromptFile(text: string): { header: Array<[string, string]>; body: string } {
@@ -2554,39 +2501,577 @@ function promptBody(text: string): string {
   return splitPromptFile(text).body;
 }
 
-function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
+/** The six per-episode tweak range keys (guides workflow). */
+type RangeKey =
+  | "text_share_min"
+  | "text_share_max"
+  | "cuts_min"
+  | "cuts_max"
+  | "character_min"
+  | "character_max";
+
+type SeasonDoc = { synopsis?: string; visual_direction?: string; motifs?: string[] };
+type EpisodeDoc = {
+  summary?: string;
+  beats?: string[];
+  tweaks?: { text_share?: number; cuts?: number; character_pct?: number };
+};
+
+function parseJsonSafe<T>(raw: string): T | null {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Pretty-printed JSON view with a plain-text fallback. */
+function CaptureJson(props: { text: string }) {
+  // validate before rendering: JSONView only takes parsed objects; the
+  // react-hooks error-boundaries rule forbids JSX inside try/catch
+  let parsed: object | unknown[] | undefined;
+  try {
+    parsed = JSON.parse(props.text) as object | unknown[];
+  } catch {
+    // keep parsed undefined: fall through to the plain-text view
+  }
+  return parsed === undefined ? (
+    <div class="textpanel mono">{props.text}</div>
+  ) : (
+    <JsonPanel text={props.text} />
+  );
+}
+
+/** Episode picker table shared by the guides and prompts tabs: clicking a
+ *  row toggles the selection and loads that episode's artifacts. */
+function EpisodeTable(props: {
+  episodes: SeasonStatus["episodes"];
+  selected: string;
+  onSelect: (ep: SeasonStatus["episodes"][number]) => void;
+  markers?: Array<"prompt" | "caption">;
+  renderActions?: (ep: SeasonStatus["episodes"][number]) => ComponentChildren;
+}) {
+  return (
+    <Card title="episodes" icon={<Icon glyph={Ico.film} />}>
+      {props.episodes.length === 0 ? (
+        <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
+      ) : (
+        <table class="video-table">
+          <thead>
+            <tr>
+              <th>episode</th>
+              <th>from</th>
+              <th>to</th>
+              <th>len</th>
+              {props.markers?.map((m) => (
+                <th key={m}>{m}</th>
+              ))}
+              {props.renderActions ? <th>actions</th> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {props.episodes.map((ep) => (
+              <tr
+                key={ep.id}
+                class={ep.id === props.selected ? "active" : ""}
+                tabIndex={0}
+                role="button"
+                aria-pressed={ep.id === props.selected}
+                onClick={() => props.onSelect(ep)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    props.onSelect(ep);
+                  }
+                }}
+              >
+                <td>{ep.id}</td>
+                <td class="mono">{stamp(ep.start)}</td>
+                <td class="mono">{stamp(ep.end)}</td>
+                <td class="mono">{(ep.end - ep.start).toFixed(1)}s</td>
+                {props.markers?.includes("prompt") ? <td>{ep.prompt_exists ? "✓" : "—"}</td> : null}
+                {props.markers?.includes("caption") ? <td>{ep.caption_exists ? "✓" : "—"}</td> : null}
+                {props.renderActions ? (
+                  <td class="row-actions">{props.renderActions(ep)}</td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * Guides authoring surface for a season: the tweak ranges (regenerate-guides
+ * re-rolls and regenerates), the season series bible and the per-episode
+ * guideline of the selected episode - both hand-editable before prompts run -
+ * plus the guideline LLM request capture.
+ */
+function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
   const s = props.status;
   const [selected, setSelected] = useState<string>("");
   const [cfg, setCfg] = useState<SeasonConfig | null>(null);
   const [summaryRaw, setSummaryRaw] = useState("");
   const [episodeSummaryRaw, setEpisodeSummaryRaw] = useState("");
-  const [promptText, setPromptText] = useState("");
-  const [captionText, setCaptionText] = useState("");
-  const [captures, setCaptures] = useState<{ summary: string; director: string } | null>(null);
+  const [captureRaw, setCaptureRaw] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [editing, setEditing] = useState<"" | "prompt" | "caption">("");
+  const [editing, setEditing] = useState<"" | "bible" | "episode">("");
   const [draft, setDraft] = useState("");
+  const [lastSaved, setLastSaved] = useState<SeasonConfig | null>(null);
+  const [saveNote, setSaveNote] = useState("");
   const loadSeqRef = useRef(0);
+
+  const loadSummary = useCallback(() => {
+    api
+      .artifactText(s.account, s.season, `prompt/${s.season}-summary.json`)
+      .then(setSummaryRaw)
+      .catch(() => setSummaryRaw("(no season guide yet - run guides)"));
+  }, [s.account, s.season]);
 
   useEffect(() => {
     api
       .getSeasonConfig(s.account, s.season)
-      .then(setCfg)
+      .then((loaded) => {
+        setCfg(loaded);
+        setLastSaved({ ...loaded });
+      })
       .catch(() => setCfg(null));
-    api
-      .artifactText(s.account, s.season, `prompt/${s.season}-summary.json`)
-      .then(setSummaryRaw)
-      .catch(() => setSummaryRaw("(no season summary yet - run the prompts workflow)"));
-  }, [s.account, s.season]);
+    loadSummary();
+  }, [s.account, s.season, loadSummary]);
+
+  const load = useCallback(
+    (episode: string) => {
+      const seq = ++loadSeqRef.current; // drops late responses when switching fast
+      setEpisodeSummaryRaw("");
+      setCaptureRaw("");
+      setEditing("");
+      setDraft("");
+      setError("");
+      if (!episode) return;
+      api
+        .artifactText(s.account, s.season, `prompt/${s.season}-${episode}-summary.json`)
+        .then((t) => {
+          if (loadSeqRef.current === seq) setEpisodeSummaryRaw(t);
+        })
+        .catch(() => {
+          if (loadSeqRef.current === seq)
+            setEpisodeSummaryRaw("(no per-episode guideline yet - run guides)");
+        });
+      // the real LLM payload lives as an llm-request-*.json capture in
+      // prompt/; identify this episode's summary call by marker phrase
+      (async () => {
+        try {
+          const files = await api.listArtifacts(s.account, s.season);
+          const caps = files
+            .filter((f) => f.path.startsWith("prompt/llm-request-"))
+            .sort((a, b) => (a.path < b.path ? 1 : -1)); // newest first
+          for (const f of caps) {
+            const text = await api.artifactText(s.account, s.season, f.path);
+            if (text.includes(`Episode ${episode} covers`)) {
+              if (loadSeqRef.current === seq) setCaptureRaw(text);
+              return;
+            }
+          }
+          if (loadSeqRef.current === seq) setCaptureRaw("");
+        } catch {
+          if (loadSeqRef.current === seq) setCaptureRaw("");
+        }
+      })();
+    },
+    [s.account, s.season]
+  );
+
+  function selectRow(ep: SeasonStatus["episodes"][number]) {
+    setSelected(ep.id === selected ? "" : ep.id);
+    load(ep.id === selected ? "" : ep.id);
+  }
+
+  function setRange(key: RangeKey, value: number) {
+    setCfg((prev) => (prev ? { ...prev, [key]: value } : prev));
+  }
+
+  function setConfigField<K extends keyof SeasonConfig>(key: K, value: SeasonConfig[K]) {
+    setCfg((prev) => (prev ? { ...prev, [key]: value } : prev));
+  }
+
+  /** The prompt-steering text fields do not affect the guides themselves, so
+   *  saving them must not re-run the guides LLM. */
+  async function saveTextInputs() {
+    if (!cfg) return;
+    setBusy("text");
+    setError("");
+    setSaveNote("");
+    try {
+      const res = await api.putSeasonConfig(s.account, s.season, cfg);
+      setSaveNote(res.message);
+      setLastSaved({ ...cfg });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** Save the edited ranges, then re-run guides with force so the new
+   *  ranges are sampled into fresh baked values. */
+  async function regenerateGuides() {
+    setBusy("guides");
+    setError("");
+    try {
+      if (cfg) await api.putSeasonConfig(s.account, s.season, cfg);
+      const run0 = await api.startRun(s.account, s.season, { workflow: "guides", force: true });
+      await pollRun(run0.id, undefined, 1500);
+      loadSummary();
+      load(selected);
+      if (cfg) setLastSaved({ ...cfg });
+      props.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function startEdit(kind: "bible" | "episode") {
+    setEditing(kind);
+    setDraft(kind === "bible" ? summaryRaw : episodeSummaryRaw);
+    setError("");
+  }
+
+  async function saveEdit() {
+    setBusy("save");
+    setError("");
+    try {
+      if (editing === "bible") {
+        await api.putSeasonGuide(s.account, s.season, draft);
+        setSummaryRaw(draft);
+      } else if (editing === "episode" && selected) {
+        await api.putEpisodeGuide(s.account, s.season, selected, draft);
+        setEpisodeSummaryRaw(draft);
+      }
+      setEditing("");
+      props.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const summaryDoc = parseJsonSafe<SeasonDoc>(summaryRaw);
+  const episodeDoc = parseJsonSafe<EpisodeDoc>(episodeSummaryRaw);
+
+  return (
+    <>
+      <Card title="guides" icon={<Icon glyph={Ico.book} />}>
+        {!s.guides_exist ? (
+          <p class="muted">no guides yet — run “guides” in the workspace tab.</p>
+        ) : null}
+        <table class="kv">
+          <tbody>
+            <tr>
+              <td>song</td>
+              <td class="mono">{cfg?.song ?? "…"}</td>
+            </tr>
+          </tbody>
+        </table>
+        {cfg ? (
+          <>
+            <div class="field-row">
+              <TextField
+                label="prompt hints"
+                value={cfg.prompt_hints}
+                onInput={(v) => setConfigField("prompt_hints", v)}
+                placeholder="season story/plot hints (optional)"
+              />
+            </div>
+            <TextArea
+              label="system instructions (prompts workflow)"
+              value={cfg.system_instructions}
+              onInput={(v) => setConfigField("system_instructions", v)}
+              placeholder="appended to every prompts-workflow system prompt (optional)"
+            />
+            <TextArea
+              label="prompt instructions (prompts workflow)"
+              value={cfg.prompt_instructions}
+              onInput={(v) => setConfigField("prompt_instructions", v)}
+              placeholder="appended to every prompts-workflow user prompt (optional)"
+            />
+          </>
+        ) : null}
+        {cfg
+          ? [
+              <div class="tweak-row" key="ts">
+                <b>text frequency</b>
+                <RangeField
+                  label="min"
+                  min={0}
+                  max={100}
+                  value={String(cfg.text_share_min)}
+                  title="lower bound of the per-episode on-screen-text budget"
+                  onInput={(v) => setRange("text_share_min", Number(v))}
+                />
+                <RangeField
+                  label="max"
+                  min={0}
+                  max={100}
+                  value={String(cfg.text_share_max)}
+                  title="upper bound of the per-episode on-screen-text budget"
+                  onInput={(v) => setRange("text_share_max", Number(v))}
+                />
+              </div>,
+              <div class="tweak-row" key="cuts">
+                <b>camera cuts</b>
+                <RangeField
+                  label="min"
+                  min={0}
+                  max={10}
+                  value={String(cfg.cuts_min)}
+                  title="lower bound of camera cuts per episode"
+                  onInput={(v) => setRange("cuts_min", Number(v))}
+                />
+                <RangeField
+                  label="max"
+                  min={0}
+                  max={10}
+                  value={String(cfg.cuts_max)}
+                  title="upper bound of camera cuts per episode"
+                  onInput={(v) => setRange("cuts_max", Number(v))}
+                />
+              </div>,
+              <div class="tweak-row" key="char">
+                <b>character presence</b>
+                <RangeField
+                  label="min"
+                  min={0}
+                  max={100}
+                  value={String(cfg.character_min)}
+                  title="lower bound of the percent of sequences featuring the character"
+                  onInput={(v) => setRange("character_min", Number(v))}
+                />
+                <RangeField
+                  label="max"
+                  min={0}
+                  max={100}
+                  value={String(cfg.character_max)}
+                  title="upper bound of the percent of sequences featuring the character"
+                  onInput={(v) => setRange("character_max", Number(v))}
+                />
+              </div>,
+            ]
+          : null}
+        {cfg &&
+        lastSaved !== null &&
+        (lastSaved.prompt_hints !== cfg.prompt_hints ||
+          lastSaved.system_instructions !== cfg.system_instructions ||
+          lastSaved.prompt_instructions !== cfg.prompt_instructions) ? (
+          <p class="muted">
+            hints/instructions changed since last save - regenerate prompts and
+            captions so they use the new text.
+          </p>
+        ) : null}
+        <div class="row" style={{ marginTop: "10px" }}>
+          <button
+            class="accent ico-btn"
+            type="button"
+            disabled={Boolean(busy) || !cfg}
+            onClick={saveTextInputs}
+            title="save the hints and instructions above"
+          >
+            <Icon glyph={Ico.check} />
+            {busy === "text" ? "saving…" : "save text inputs"}
+          </button>
+          <button
+            class="ico-btn"
+            disabled={Boolean(busy) || !cfg || !s.analysis_exists}
+            onClick={regenerateGuides}
+            title="save the ranges and text inputs above and regenerate every guide"
+          >
+            <Icon glyph={Ico.refresh} />
+            {busy === "guides" ? "regenerating…" : "regenerate guides"}
+          </button>
+        </div>
+        {saveNote ? <p class="muted">{saveNote}</p> : null}
+      </Card>
+      <Card title="season series bible" icon={<Icon glyph={Ico.book} />}>
+        <div class="row" style={{ margin: "0 0 10px" }}>
+          {editing === "bible" ? (
+            <>
+              {draft !== summaryRaw ? <span class="muted">• unsaved changes</span> : null}
+              <button class="accent ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
+                <Icon glyph={Ico.check} />
+                {busy === "save" ? "saving…" : "save"}
+              </button>
+              <button
+                class="ico-btn"
+                onClick={() => startEdit("bible")}
+                title="reset to saved json"
+              >
+                <Icon glyph={Ico.undo} />
+                reset
+              </button>
+              <button class="ico-btn" onClick={() => setEditing("")}>
+                <Icon glyph={Ico.close} />
+                cancel
+              </button>
+            </>
+          ) : (
+            <button class="ico-btn" disabled={!summaryDoc} onClick={() => startEdit("bible")}>
+              <Icon glyph={Ico.pencil} />
+              edit
+            </button>
+          )}
+        </div>
+        {editing === "bible" ? (
+          <textarea
+            class="mono"
+            rows={12}
+            value={draft}
+            onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)}
+          />
+        ) : summaryDoc ? (
+          <>
+            <h5>synopsis</h5>
+            <p>{summaryDoc.synopsis ?? ""}</p>
+            {summaryDoc.visual_direction ? (
+              <>
+                <h5>visual direction</h5>
+                <p>{summaryDoc.visual_direction}</p>
+              </>
+            ) : null}
+            {summaryDoc.motifs?.length ? (
+              <>
+                <h5>motifs</h5>
+                <ul>
+                  {summaryDoc.motifs.map((m) => (
+                    <li key={m}>{m}</li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+          </>
+        ) : (
+          <div class="textpanel mono">
+            {summaryRaw || "loading season guide…"}
+          </div>
+        )}
+      </Card>
+      <EpisodeTable episodes={s.episodes} selected={selected} onSelect={selectRow} />
+      {selected ? (
+        <Card title="episode guidelines" icon={<Icon glyph={Ico.book} />}>
+          <div class="row" style={{ margin: "0 0 10px" }}>
+            {editing === "episode" ? (
+              <>
+                {draft !== episodeSummaryRaw ? (
+                  <span class="muted">• unsaved changes</span>
+                ) : null}
+                <button class="accent ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
+                  <Icon glyph={Ico.check} />
+                  {busy === "save" ? "saving…" : "save"}
+                </button>
+                <button
+                  class="ico-btn"
+                  onClick={() => startEdit("episode")}
+                  title="reset to saved json"
+                >
+                  <Icon glyph={Ico.undo} />
+                  reset
+                </button>
+                <button class="ico-btn" onClick={() => setEditing("")}>
+                  <Icon glyph={Ico.close} />
+                  cancel
+                </button>
+              </>
+            ) : (
+              <button
+                class="ico-btn"
+                disabled={!episodeDoc}
+                onClick={() => startEdit("episode")}
+              >
+                <Icon glyph={Ico.pencil} />
+                edit
+              </button>
+            )}
+          </div>
+          {editing === "episode" ? (
+            <textarea
+              class="mono"
+              rows={10}
+              value={draft}
+              onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)}
+            />
+          ) : episodeDoc ? (
+            <>
+              <p>{episodeDoc.summary ?? ""}</p>
+              <ul>
+                {(episodeDoc.beats ?? []).map((b) => (
+                  <li key={b}>{b}</li>
+                ))}
+              </ul>
+              {episodeDoc.tweaks ? (
+                <p class="muted">
+                  planned: text budget {episodeDoc.tweaks.text_share ?? "?"}% · ~
+                  {episodeDoc.tweaks.cuts ?? "?"} camera cuts ·{" "}
+                  {episodeDoc.tweaks.character_pct ?? "?"}% character presence
+                </p>
+              ) : null}
+              <details style={{ marginTop: "8px" }}>
+                <summary class="muted">raw json</summary>
+                <div class="textpanel mono" style={{ marginTop: "6px" }}>
+                  {episodeSummaryRaw}
+                </div>
+              </details>
+            </>
+          ) : episodeSummaryRaw ? (
+            <p class="muted">{episodeSummaryRaw}</p>
+          ) : (
+            <p class="muted">loading…</p>
+          )}
+        </Card>
+      ) : null}
+      {selected && captureRaw ? (
+        <Card title="llm prompts" icon={<Icon glyph={Ico.robot} />}>
+          <details>
+            <summary>episode-summary llm request (what generated this guideline)</summary>
+            <div style={{ marginTop: "6px" }}>
+              <CaptureJson text={captureRaw} />
+            </div>
+          </details>
+        </Card>
+      ) : null}
+      <ErrorText error={error} />
+    </>
+  );
+}
+
+/**
+ * Prompt-authoring surface for a season: per-episode prompt/caption text
+ * artifacts and the director LLM request captures. The guides (bible +
+ * per-episode guidelines) live on the guides tab; prompts consume them.
+ */
+function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
+  const s = props.status;
+  const [selected, setSelected] = useState<string>("");
+  const [promptText, setPromptText] = useState("");
+  const [captionText, setCaptionText] = useState("");
+  const [directorRaw, setDirectorRaw] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState<"" | "prompt" | "caption">("");
+  const [draft, setDraft] = useState("");
+  // row delete is a two-step action: first click arms, second click deletes
+  const [confirmDel, setConfirmDel] = useState("");
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(
     (episode: string) => {
       const seq = ++loadSeqRef.current; // drops late responses when switching fast
       setPromptText("");
       setCaptionText("");
-      setEpisodeSummaryRaw("");
-      setCaptures(null);
+      setDirectorRaw("");
       setEditing("");
       setDraft("");
       setError("");
@@ -2607,34 +3092,24 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
         .catch(() => {
           if (loadSeqRef.current === seq) setCaptionText("(no caption file - run captions)");
         });
-      api
-        .artifactText(s.account, s.season, `prompt/${s.season}-${episode}-summary.json`)
-        .then((t) => {
-          if (loadSeqRef.current === seq) setEpisodeSummaryRaw(t);
-        })
-        .catch(() => {
-          if (loadSeqRef.current === seq)
-            setEpisodeSummaryRaw("(no per-episode guidelines yet - run prompts)");
-        });
-      // the real LLM payloads live as llm-request-*.json captures in prompt/;
-      // identify the episode's summary + director calls by marker phrases
+      // the real LLM payload lives as an llm-request-*.json capture in
+      // prompt/; identify this episode's director call by marker phrase
       (async () => {
         try {
           const files = await api.listArtifacts(s.account, s.season);
           const caps = files
             .filter((f) => f.path.startsWith("prompt/llm-request-"))
             .sort((a, b) => (a.path < b.path ? 1 : -1)); // newest first
-          let summary = "";
-          let director = "";
           for (const f of caps) {
-            if (summary && director) break;
             const text = await api.artifactText(s.account, s.season, f.path);
-            if (!summary && text.includes(`Episode ${episode} covers`)) summary = text;
-            if (!director && text.includes(`Episode ${episode} is song seconds`)) director = text;
+            if (text.includes(`Episode ${episode} is song seconds`)) {
+              if (loadSeqRef.current === seq) setDirectorRaw(text);
+              return;
+            }
           }
-          if (loadSeqRef.current === seq) setCaptures({ summary, director });
+          if (loadSeqRef.current === seq) setDirectorRaw("");
         } catch {
-          if (loadSeqRef.current === seq) setCaptures({ summary: "", director: "" });
+          if (loadSeqRef.current === seq) setDirectorRaw("");
         }
       })();
     },
@@ -2643,7 +3118,57 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
 
   function selectRow(ep: SeasonStatus["episodes"][number]) {
     setSelected(ep.id === selected ? "" : ep.id);
+    setConfirmDel("");
     load(ep.id === selected ? "" : ep.id);
+  }
+
+  /** Re-create one episode: a forced prompts run scoped to it, then its caption. */
+  async function regenerateEpisode(episode: string) {
+    setBusy(`regen:${episode}`);
+    setError("");
+    try {
+      const promptRun = await api.startRun(s.account, s.season, {
+        workflow: "prompts",
+        episodes: episode,
+        force: true,
+      });
+      const first = await pollRun(promptRun.id, undefined, 1500);
+      if (first.status !== "succeeded") {
+        throw new Error(`${episode}: ${first.error || first.status}`);
+      }
+      const captionRun = await api.startRun(s.account, s.season, {
+        workflow: "caption",
+        episodes: episode,
+        force: true,
+      });
+      const second = await pollRun(captionRun.id, undefined, 1500);
+      if (second.status !== "succeeded") {
+        throw new Error(`${episode}: ${second.error || second.status}`);
+      }
+      if (selected === episode) load(episode);
+      props.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** Delete one episode's prompt (plus its caption); prompts run re-creates it. */
+  async function deleteEpisodePrompt(episode: string) {
+    setError("");
+    try {
+      await api.deletePrompt(s.account, s.season, episode);
+      if (selected === episode) {
+        setSelected("");
+        load("");
+      }
+      props.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setConfirmDel("");
+    }
   }
 
   async function regenerate(kind: "prompts" | "caption") {
@@ -2687,169 +3212,53 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
     }
   }
 
-  /** Pretty-printed JSON view with a plain-text fallback. */
-  const renderJson = (raw: string) => {
-    try {
-      return <JsonPanel text={raw} />;
-    } catch {
-      return <div class="textpanel mono">{raw}</div>;
-    }
-  };
-
-  type SeasonDoc = { synopsis?: string; visual_direction?: string; motifs?: string[] };
-  type EpisodeDoc = { summary?: string; beats?: string[] };
-  const parseJson = <T,>(raw: string): T | null => {
-    try {
-      return JSON.parse(raw) as T;
-    } catch {
-      return null;
-    }
-  };
-  const summaryDoc = parseJson<SeasonDoc>(summaryRaw);
-  const episodeDoc = parseJson<EpisodeDoc>(episodeSummaryRaw);
-
   return (
     <>
-      <Card title="season guidelines" icon={<Icon glyph={Ico.book} />}>
-        {!s.prompts_exist ? (
-          <p class="muted">no prompt artifacts yet — run “prompts” in the workspace tab.</p>
-        ) : null}
-        <table class="kv">
-          <tbody>
-            <tr>
-              <td>song</td>
-              <td class="mono">{cfg?.song ?? "…"}</td>
-            </tr>
-            <tr>
-              <td>prompt hints</td>
-              <td>{cfg?.prompt_hints || "(none)"}</td>
-            </tr>
-            <tr>
-              <td>system instructions</td>
-              <td>{cfg?.system_instructions || "(none)"}</td>
-            </tr>
-            <tr>
-              <td>prompt instructions</td>
-              <td>{cfg?.prompt_instructions || "(none)"}</td>
-            </tr>
-          </tbody>
-        </table>
-      </Card>
-      <Card title="season series bible" icon={<Icon glyph={Ico.book} />}>
-        {summaryDoc ? (
+      <EpisodeTable
+        episodes={s.episodes}
+        selected={selected}
+        onSelect={selectRow}
+        markers={["prompt", "caption"]}
+        renderActions={(ep) => (
           <>
-            <h5>synopsis</h5>
-            <p>{summaryDoc.synopsis ?? ""}</p>
-            {summaryDoc.visual_direction ? (
-              <>
-                <h5>visual direction</h5>
-                <p>{summaryDoc.visual_direction}</p>
-              </>
-            ) : null}
-            {summaryDoc.motifs?.length ? (
-              <>
-                <h5>motifs</h5>
-                <ul>
-                  {summaryDoc.motifs.map((m) => (
-                    <li key={m}>{m}</li>
-                  ))}
-                </ul>
-              </>
-            ) : null}
+            <button
+              class="ico-btn small"
+              disabled={Boolean(busy)}
+              title="re-create this episode's prompt and caption"
+              onClick={(e) => {
+                e.stopPropagation();
+                void regenerateEpisode(ep.id);
+              }}
+            >
+              <Icon glyph={Ico.refresh} />
+            </button>
+            <button
+              class={`ico-btn small${confirmDel === ep.id ? " stop" : ""}`}
+              disabled={Boolean(busy)}
+              title={
+                confirmDel === ep.id
+                  ? "click again to delete the prompt and caption"
+                  : "delete this episode's prompt and caption"
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                if (confirmDel === ep.id) void deleteEpisodePrompt(ep.id);
+                else setConfirmDel(ep.id);
+              }}
+            >
+              {confirmDel === ep.id ? "confirm" : <Icon glyph={Ico.trash} />}
+            </button>
           </>
-        ) : (
-          <div class="textpanel mono">
-            {summaryRaw || "loading season summary…"}
-          </div>
         )}
-      </Card>
-      <Card title="episodes" icon={<Icon glyph={Ico.film} />}>
-        {s.episodes.length === 0 ? (
-          <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
-        ) : (
-          <table class="video-table">
-            <thead>
-              <tr>
-                <th>episode</th>
-                <th>from</th>
-                <th>to</th>
-                <th>len</th>
-                <th>prompt</th>
-                <th>caption</th>
-              </tr>
-            </thead>
-            <tbody>
-              {s.episodes.map((ep) => (
-                <tr
-                  key={ep.id}
-                  class={ep.id === selected ? "active" : ""}
-                  tabIndex={0}
-                  role="button"
-                  aria-pressed={ep.id === selected}
-                  onClick={() => selectRow(ep)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      selectRow(ep);
-                    }
-                  }}
-                >
-                  <td>{ep.id}</td>
-                  <td class="mono">{stamp(ep.start)}</td>
-                  <td class="mono">{stamp(ep.end)}</td>
-                  <td class="mono">{(ep.end - ep.start).toFixed(1)}s</td>
-                  <td>{ep.prompt_exists ? "✓" : "—"}</td>
-                  <td>{ep.caption_exists ? "✓" : "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </Card>
-      {selected ? (
-        <Card title="episode guidelines" icon={<Icon glyph={Ico.book} />}>
-          {episodeDoc ? (
-            <>
-              <p>{episodeDoc.summary ?? ""}</p>
-              <ul>
-                {(episodeDoc.beats ?? []).map((b) => (
-                  <li key={b}>{b}</li>
-                ))}
-              </ul>
-              <details style={{ marginTop: "8px" }}>
-                <summary class="muted">raw json</summary>
-                <div class="textpanel mono" style={{ marginTop: "6px" }}>
-                  {episodeSummaryRaw}
-                </div>
-              </details>
-            </>
-          ) : episodeSummaryRaw ? (
-            <p class="muted">{episodeSummaryRaw}</p>
-          ) : (
-            <p class="muted">loading…</p>
-          )}
-        </Card>
-      ) : null}
-      {selected && captures ? (
+      />
+      {selected && directorRaw ? (
         <Card title="llm prompts" icon={<Icon glyph={Ico.robot} />}>
-          {!captures.summary && !captures.director ? (
-            <p class="muted">no llm request captures for this episode.</p>
-          ) : (
-            <>
-              {captures.summary ? (
-                <details style={{ marginBottom: "8px" }}>
-                  <summary>episode-summary llm request (what generated the guidelines)</summary>
-                  <div style={{ marginTop: "6px" }}>{renderJson(captures.summary)}</div>
-                </details>
-              ) : null}
-              {captures.director ? (
-                <details>
-                  <summary>director llm request (what generated the episode prompt)</summary>
-                  <div style={{ marginTop: "6px" }}>{renderJson(captures.director)}</div>
-                </details>
-              ) : null}
-            </>
-          )}
+          <details>
+            <summary>director llm request (what generated the episode prompt)</summary>
+            <div style={{ marginTop: "6px" }}>
+              <CaptureJson text={directorRaw} />
+            </div>
+          </details>
         </Card>
       ) : null}
       {selected ? (
@@ -2962,12 +3371,21 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
   );
 }
 
-function VideosTab(props: { status: SeasonStatus; reload: () => void; liveRun: RunStatus | null }) {
+function VideosTab(props: {
+  status: SeasonStatus;
+  reload: () => void;
+  liveRun: RunStatus | null;
+  setLiveRun: (r: RunStatus | null) => void;
+}) {
   const s = props.status;
   const [selected, setSelected] = useState<string>("");
   const [requestText, setRequestText] = useState("");
   const [responseText, setResponseText] = useState("");
   const [error, setError] = useState("");
+  // row delete is a two-step action: first click arms, second click deletes
+  const [confirmDel, setConfirmDel] = useState("");
+  // no second render/delete while a run for this season is in flight
+  const runBusy = Boolean(props.liveRun && !isTerminal(props.liveRun));
   // inline playback for episodes that already have a rendered video
   const [playing, setPlaying] = useState("");
   const [videoSrc, setVideoSrc] = useState("");
@@ -3074,6 +3492,24 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void; liveRun: R
     return Boolean(v.wire_response);
   }
 
+  /** Per-episode provider/model/credits summary for the table column. */
+  function providerLabel(v: Record<string, unknown>): string {
+    const provider = typeof v.provider === "string" ? v.provider : "";
+    const model = typeof v.model === "string" ? v.model : "";
+    const credits = typeof v.credits === "number" ? v.credits : null;
+    const line = [provider, model].filter(Boolean).join(" / ");
+    return credits === null ? line || "—" : `${line || "—"} · ${credits} cr`;
+  }
+
+  /** Tooltip for the provider column: request id and run timing. */
+  function providerTitle(v: Record<string, unknown>): string {
+    const bits: string[] = [];
+    if (v.request_id) bits.push(`request ${String(v.request_id)}`);
+    if (typeof v.started_at === "string" && v.started_at) bits.push(`started ${v.started_at}`);
+    if (typeof v.finished_at === "string" && v.finished_at) bits.push(`finished ${v.finished_at}`);
+    return bits.join(" · ");
+  }
+
   /** Playable video file name for an episode, or "" when it has no video yet. */
   function videoFile(episode: string): string {
     const ep = s.episodes.find((item) => item.id === episode);
@@ -3082,6 +3518,45 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void; liveRun: R
     // the manifest entry exists but the file may be missing on disk; the
     // videos list is the source of truth for what is actually playable
     return file && s.videos.some((candidate) => candidate.name === file) ? file : "";
+  }
+
+  /** Re-render one episode: a forced video run scoped to it. */
+  async function redoEpisode(episode: string) {
+    setError("");
+    try {
+      const run0 = await api.startRun(s.account, s.season, {
+        workflow: "video",
+        episodes: episode,
+        force: true,
+      });
+      props.setLiveRun(run0);
+      const final = await pollRun(run0.id, undefined, 1500);
+      props.reload();
+      if (final.status !== "succeeded") {
+        setError(`${episode}: ${final.error || final.status}`);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  /** Delete one episode's video (delivered file + raw render). */
+  async function deleteEpisodeVideo(episode: string) {
+    const file = videoFile(episode);
+    if (!file) return;
+    setError("");
+    try {
+      await api.deleteVideo(s.account, s.season, file);
+      setConfirmDel("");
+      if (selected === episode || selected === file) {
+        setSelected("");
+        setPlaying("");
+      }
+      props.reload();
+    } catch (err) {
+      setError((err as Error).message);
+      setConfirmDel("");
+    }
   }
 
   /** Sane per-episode state for the badge: file state wins over manifest states. */
@@ -3100,12 +3575,14 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void; liveRun: R
   /** One row click = select + load texts + auto-open the player when a file exists. */
   function selectRow(ep: SeasonStatus["episodes"][number]) {
     setSelected(ep.id);
+    setConfirmDel("");
     load(ep.id); // load() clears playing first; final setPlaying wins within the batch
     setPlaying(videoFile(ep.id));
   }
 
   function selectFile(name: string) {
     setSelected(name);
+    setConfirmDel("");
     load("");
     setPlaying(name);
   }
@@ -3180,6 +3657,7 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void; liveRun: R
           {liveProgress ? <RunProgressBar progress={liveProgress} /> : null}
         </div>
       ) : null}
+      <ConfigCard account={s.account} season={s.season} />
       <Card title="videos" icon={<Icon glyph={Ico.video} />}>
         {s.episodes.length === 0 && s.videos.length === 0 ? (
           <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
@@ -3192,9 +3670,11 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void; liveRun: R
                 <th>to</th>
                 <th>len</th>
                 <th>state</th>
+                <th>provider</th>
                 <th>size</th>
                 <th>file</th>
                 <th>error</th>
+                <th>actions</th>
               </tr>
             </thead>
             <tbody>
@@ -3228,6 +3708,9 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void; liveRun: R
                     <td>
                       <Badge state={episodeState(ep)} />
                     </td>
+                    <td class="mono" title={providerTitle(v)}>
+                      {providerLabel(v)}
+                    </td>
                     <td class="mono">
                       {vf ? `${Math.round(vf.size / 1024 / 1024)} MB` : "—"}
                     </td>
@@ -3236,6 +3719,37 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void; liveRun: R
                     </td>
                     <td class="error-cell" title={err || undefined}>
                       {err}
+                    </td>
+                    <td class="row-actions">
+                      <button
+                        class="ico-btn small"
+                        disabled={runBusy}
+                        title="re-render this episode with the provider"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void redoEpisode(ep.id);
+                        }}
+                      >
+                        <Icon glyph={Ico.redo} />
+                      </button>
+                      {file ? (
+                        <button
+                          class={`ico-btn small${confirmDel === ep.id ? " stop" : ""}`}
+                          disabled={runBusy}
+                          title={
+                            confirmDel === ep.id
+                              ? "click again to delete the video and its raw render"
+                              : "delete this episode's video"
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (confirmDel === ep.id) void deleteEpisodeVideo(ep.id);
+                            else setConfirmDel(ep.id);
+                          }}
+                        >
+                          {confirmDel === ep.id ? "confirm" : <Icon glyph={Ico.trash} />}
+                        </button>
+                      ) : null}
                     </td>
                   </tr>
                 );
@@ -3264,6 +3778,7 @@ function VideosTab(props: { status: SeasonStatus; reload: () => void; liveRun: R
                     <td class="mono">{Math.round(v.size / 1024 / 1024)} MB</td>
                     <td class="mono">{v.name}</td>
                     <td class="error-cell" />
+                    <td class="row-actions" />
                   </tr>
                 ))}
             </tbody>

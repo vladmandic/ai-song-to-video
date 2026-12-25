@@ -6,7 +6,9 @@ import pytest
 from app.analyze import snap_to_cuts, summarize_ebur128, validate_episodes, validate_insights
 from app.analyze_image import validate_character, validate_style
 from app.config import (
+    CodecConfig,
     ConfigError,
+    LlmConfig,
     episode_id,
     load_season_config,
     new_episode_file,
@@ -16,6 +18,46 @@ from app.config import (
     validate_season,
 )
 from app.llm import strip_code_fence
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"codec": "x266"},
+        {"hw": "yes"},
+        {"quality": 11},
+        {"quality": -1},
+        {"quality": "5"},
+        {"quality": True},
+    ],
+)
+def test_codec_config_rejects_bad_values(data: dict) -> None:
+    with pytest.raises(ConfigError):
+        CodecConfig.from_dict(data)
+    # a directly-constructed bad value fails validate(), not the constructor
+    cfg = CodecConfig(**data)  # type: ignore[arg-type]
+    with pytest.raises(ConfigError):
+        cfg.validate()
+
+
+def test_codec_config_round_trip() -> None:
+    cfg = CodecConfig.from_dict({"codec": "x265", "hw": False, "quality": 8})
+    assert cfg.to_dict() == {"codec": "x265", "hw": False, "quality": 8}
+    # empty dict -> defaults
+    assert CodecConfig.from_dict({}).to_dict() == CodecConfig().to_dict()
+    # a pre-redesign codecs block (encoder/crf) loads as the defaults
+    assert CodecConfig.from_dict({"encoder": "libsvtav1", "crf": 40}).to_dict() == (
+        CodecConfig().to_dict()
+    )
+
+
+def test_llm_api_key_env_beats_stored_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SOCIALS_LLM_API_KEY", "env-key")
+    llm = LlmConfig(api_key_fallback="stored-key")
+    assert llm.api_key == "env-key"
+    monkeypatch.setenv("SOCIALS_LLM_API_KEY", "")  # empty env var counts as unset
+    assert llm.api_key == "stored-key"
+    assert LlmConfig().api_key == "test"  # neither set -> placeholder
 
 
 def _fresh(tmp_path):

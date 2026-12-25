@@ -196,8 +196,11 @@ export function RangeField(props: {
   /** native tooltip content (title attribute) */
   title?: string;
 }) {
+  // label and slider share a single line; `props.label` renders inline in
+  // front of the slider (the value itself is shown by the row's own label)
   return (
-    <Field label={`${props.label}: ${props.value}`}>
+    <div class="range-field">
+      <label title={props.title}>{props.label}</label>
       <input
         type="range"
         min={props.min ?? 0}
@@ -207,7 +210,7 @@ export function RangeField(props: {
         title={props.title}
         onInput={(e) => props.onInput((e.target as HTMLInputElement).value)}
       />
-    </Field>
+    </div>
   );
 }
 

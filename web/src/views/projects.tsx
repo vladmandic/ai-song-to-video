@@ -6,6 +6,7 @@ import {
   Card,
   ErrorText,
   Icon,
+  RangeField,
   TextArea,
   TextField,
   TypedConfirm,
@@ -258,22 +259,25 @@ export function CreateProjectCard(props: {
   /** when set, renders a cancel button that hides the panel again */
   onClose?: () => void;
 }) {
-  // four sections; all start expanded, collapse state is remembered
+  // five sections; all start expanded, collapse state is remembered
   const [collapsed, setCollapsed] = useState<{
     basic: boolean;
     season: boolean;
     story: boolean;
+    tweaks: boolean;
     provider: boolean;
   }>(() => {
     const initial: {
       basic: boolean;
       season: boolean;
       story: boolean;
+      tweaks: boolean;
       provider: boolean;
     } = {
       basic: false,
       season: false,
       story: false,
+      tweaks: false,
       provider: false,
     };
     for (const key of Object.keys(initial) as (keyof typeof initial)[]) {
@@ -386,6 +390,12 @@ export function CreateProjectCard(props: {
         system_instructions: form.system_instructions,
         prompt_instructions: form.prompt_instructions,
         character_name: form.character_name,
+        text_share_min: Math.min(form.text_share_min, form.text_share_max),
+        text_share_max: Math.max(form.text_share_min, form.text_share_max),
+        cuts_min: Math.min(form.cuts_min, form.cuts_max),
+        cuts_max: Math.max(form.cuts_min, form.cuts_max),
+        character_min: Math.min(form.character_min, form.character_max),
+        character_max: Math.max(form.character_min, form.character_max),
       };
       const res = await api.initSeason(acc, body);
       setMessage(res.message);
@@ -538,6 +548,73 @@ export function CreateProjectCard(props: {
               value={form.prompt_instructions}
               onInput={(v) => set("prompt_instructions", v)}
             />
+        </FormSection>
+        <FormSection
+          title="tweaks"
+          icon={<Icon glyph={Ico.cogs} />}
+          collapsed={!!collapsed.tweaks}
+          onToggle={() => toggle("tweaks")}
+        >
+          <p class="hint" style={{ marginBottom: "10px" }}>
+            each episode samples one value within each range when the prompts run
+          </p>
+          <div class="tweak-row">
+            <b>text frequency</b>
+            <RangeField
+              label="min"
+              min={0}
+              max={100}
+              value={String(form.text_share_min)}
+              title="lower bound of the percent of lyric cues that may become on-screen text"
+              onInput={(v) => set("text_share_min", clampTweak(v, 100))}
+            />
+            <RangeField
+              label="max"
+              min={0}
+              max={100}
+              value={String(form.text_share_max)}
+              title="upper bound of the percent of lyric cues that may become on-screen text"
+              onInput={(v) => set("text_share_max", clampTweak(v, 100))}
+            />
+          </div>
+          <div class="tweak-row">
+            <b>camera cuts</b>
+            <RangeField
+              label="min"
+              min={0}
+              max={10}
+              value={String(form.cuts_min)}
+              title="lower bound of camera cuts per episode"
+              onInput={(v) => set("cuts_min", clampTweak(v, 10))}
+            />
+            <RangeField
+              label="max"
+              min={0}
+              max={10}
+              value={String(form.cuts_max)}
+              title="upper bound of camera cuts per episode"
+              onInput={(v) => set("cuts_max", clampTweak(v, 10))}
+            />
+          </div>
+          <div class="tweak-row">
+            <b>character presence</b>
+            <RangeField
+              label="min"
+              min={0}
+              max={100}
+              value={String(form.character_min)}
+              title="lower bound of the percent of sequences featuring the character"
+              onInput={(v) => set("character_min", clampTweak(v, 100))}
+            />
+            <RangeField
+              label="max"
+              min={0}
+              max={100}
+              value={String(form.character_max)}
+              title="upper bound of the percent of sequences featuring the character"
+              onInput={(v) => set("character_max", clampTweak(v, 100))}
+            />
+          </div>
         </FormSection>
         <FormSection
           title="provider"
@@ -756,6 +833,12 @@ interface InitForm {
   system_instructions: string;
   prompt_instructions: string;
   character_name: string;
+  text_share_min: number;
+  text_share_max: number;
+  character_min: number;
+  character_max: number;
+  cuts_min: number;
+  cuts_max: number;
 }
 
 function defaultForm(): InitForm {
@@ -775,5 +858,17 @@ function defaultForm(): InitForm {
     system_instructions: "",
     prompt_instructions: "",
     character_name: "",
+    text_share_min: 40,
+    text_share_max: 80,
+    character_min: 50,
+    character_max: 80,
+    cuts_min: 2,
+    cuts_max: 6,
   };
+}
+
+/** clamp a slider's string input into 0..bound as a number */
+function clampTweak(v: string, bound: number): number {
+  const n = Math.round(Number(v) || 0);
+  return Math.max(0, Math.min(bound, n));
 }

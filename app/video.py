@@ -1,12 +1,13 @@
-"""Workflow 7 - generate video (docs/PLAN-4.md phases B + C).
+"""Workflow 7 - generate the episode video renders (docs/PLAN-4.md phase B).
 
 Per episode: one pixverse v7 reference-to-video call (character image as
 subject reference; base64 data URI first, upload fallback once on provider
-error), then post-processing - 7b reattach the original song segment audio,
-7c AV1-compress. Progress lives in video/manifest.json: completed entries are
-skipped while their prompt_sha256 matches; failed/stale entries retry; a
-compress-only failure retries without re-spending credits. --preview generates
-only e01 at 480p. Run: `python -m app.video` or `socials video`.
+error); the raw render lands in video/raw/. All local post-processing lives in
+the finalize workflow (app/finalize.py): 7b reattach the original song segment
+audio, 7c compress, 7d concatenate the full season. Progress lives in
+video/manifest.json: completed entries are skipped while their
+prompt_sha256 matches; failed/stale entries retry. --preview generates only
+e01 at 480p. Run: `python -m app.video` or `socials video`.
 """
 
 from __future__ import annotations
@@ -168,9 +169,16 @@ def prompt_sha256(prompt_file: Path) -> str:
 
 
 def entry_is_current(entry: EpisodeEntry, sha: str, dirs: dict[str, Path]) -> bool:
-    """Skip an entry only when completed, video exists, and prompt is unchanged."""
+    """Skip an entry only when completed, a render exists, and prompt unchanged.
+
+    The render may sit in raw/ (generated, not yet finalized) or already have
+    been delivered into video/; either way the provider spend is done.
+    """
     if entry.status != "completed" or entry.prompt_sha256 != sha or not entry.file:
         return False
+    raw_dir = dirs.get(RAW_DIR)
+    if raw_dir is not None and (raw_dir / entry.file).is_file():
+        return True
     return (dirs["video"] / entry.file).is_file()
 
 
@@ -179,14 +187,20 @@ def needs_generation(entry: EpisodeEntry, sha: str) -> bool:
     return entry.status != "completed" or entry.prompt_sha256 != sha
 
 
-def needs_compress(entry: EpisodeEntry) -> bool:
-    return entry.compress in ("pending", "failed") and bool(entry.file)
+# 7c target codec, set from the project codecs settings by video()
+_TARGET_CODEC = config.DEFAULT_CODEC_NAME
 
 
-def is_av1(path: Path) -> bool:
-    """True when the file's video stream is AV1 ("" on anything unreadable)."""
+def set_codec(codec: str) -> None:
+    """Point the 7c finished-file check at this codec family."""
+    global _TARGET_CODEC
+    _TARGET_CODEC = codec
+
+
+def is_final(path: Path) -> bool:
+    """True when the file already carries the configured 7c codec."""
     try:
-        return ffmpeg_tools.probe_video_codec(path) == "av1"
+        return ffmpeg_tools.probe_video_codec(path) == ffmpeg_tools.final_codec_name(_TARGET_CODEC)
     except ffmpeg_tools.FfmpegError:
         return False
 
@@ -616,95 +630,6 @@ def submit_episode(
         return result
 
 
-def finalize(
-    cfg: Any,
-    dirs: dict[str, Path],
-    entry: EpisodeEntry,
-    episode: str,
-    episodes: list[dict[str, Any]],
-    no_compress: bool,
-) -> None:
-    """7b mux the song segment, 7c compress; updates the manifest entry state.
-
-    All failures are per-episode: the manifest is saved with compressed="failed"
-    so a later run retries the mux/compress instead of aborting the season.
-    """
-    name = video_name(cfg, episode)
-    raw = dirs[RAW_DIR] / entry.file if entry.file else dirs[RAW_DIR] / name
-    segment_audio = find_segment(dirs["audio"], episode, episodes)
-    if segment_audio is None:
-        if raw.is_file():
-            # deliver the raw file into video/ so the entry has an artifact
-            raw.replace(dirs["video"] / name)
-            entry.file = name
-            entry.compress = "pending"  # retry when the segment appears later
-            entry.compress_error = f"no audio segment for {episode}"
-            log.warning(
-                "episode=%s: %s (retry once the segment exists)", episode, entry.compress_error
-            )
-        else:
-            entry.compress = "failed"
-            entry.compress_error = f"no audio segment and no raw file for {episode}"
-            log.error("%s: %s", episode, entry.compress_error)
-        return
-    muxed = dirs["video"] / name
-    if not raw.is_file():
-        # the raw file may already have been delivered into video/ (the
-        # segment-missing branch moves it there) or pruned by a disk cleanup:
-        # the video/ artifact is the compress source now, so a pending/failed
-        # compress completes instead of sticking forever on "raw missing"
-        if not muxed.is_file():
-            entry.compress = "failed"
-            entry.compress_error = f"raw file missing for {episode}: {raw.name}"
-            log.error('episode=%s raw="%s" missing', episode, entry.compress_error)
-            return
-        entry.file = name
-        if no_compress:
-            entry.compress = "skipped"
-            return
-        if is_av1(muxed):
-            entry.compress = "done"  # a compress already finished earlier
-            entry.compress_error = ""
-            return
-        log.info(
-            'episode=%s raw="%s" pruned; continuing from the delivered file',
-            episode,
-            raw.name,
-        )
-        # re-mux is idempotent: the same song segment replaces the audio track
-        try:
-            remux_tmp = dirs[RAW_DIR] / (name + ".remux.mp4")
-            ffmpeg_tools.mux_audio(muxed, segment_audio, remux_tmp)
-            remux_tmp.replace(muxed)
-        except ffmpeg_tools.FfmpegError as exc:
-            entry.compress = "failed"
-            entry.compress_error = str(exc)
-            log.error("%s: audio re-mux failed: %s", episode, exc)
-            return
-    else:
-        try:
-            ffmpeg_tools.mux_audio(raw, segment_audio, muxed)
-            entry.file = name
-        except ffmpeg_tools.FfmpegError as exc:
-            entry.compress = "failed"
-            entry.compress_error = str(exc)
-            log.error("%s: audio mux failed: %s", episode, exc)
-            return
-    if no_compress:
-        entry.compress = "skipped"
-        return
-    final_tmp = dirs[RAW_DIR] / (name + ".compressed.mp4")
-    try:
-        ffmpeg_tools.compress_av1(muxed, final_tmp)
-        final_tmp.replace(muxed)
-        entry.compress = "done"
-        entry.compress_error = ""
-    except ffmpeg_tools.FfmpegError as exc:
-        entry.compress = "failed"
-        entry.compress_error = str(exc)
-        log.error("%s: compression failed: %s", episode, exc)
-
-
 def find_segment(audio_dir: Path, episode: str, episodes: list[dict[str, Any]]) -> Path | None:
     """Locate the episode's extracted mp3 segment from episodes.json."""
     for entry in episodes:
@@ -732,7 +657,6 @@ class EpisodeJob:
 
     episode: str
     prompt_file: Path
-    compress_only: bool
     force: bool
 
 
@@ -745,10 +669,13 @@ def plan_jobs(
     preview: bool,
     force: bool,
 ) -> tuple[list[EpisodeJob], int]:
-    """Decide per episode what to run; returns (jobs, failure count).
+    """Decide per episode what to generate; returns (jobs, failure count).
 
-    Sequential planning only (no provider calls): skips up-to-date entries,
-    queues compress-only retries, and flags episodes needing generation.
+    Sequential planning only (no provider calls): skips up-to-date entries and
+    flags episodes needing generation. The local post-processing (re-mux,
+    compress, concatenate) is the finalize workflow's job (app/finalize.py),
+    so a completed entry with a surviving raw render skips the provider even
+    when its finalized file is missing.
     """
     jobs: list[EpisodeJob] = []
     failures = 0
@@ -760,39 +687,21 @@ def plan_jobs(
             log.error("%s: no prompt file %s", episode, sha_source.name)
             continue
         sha = prompt_sha256(sha_source)
-        # a 480p preview doesn't count as the final render; regenerate on the full run.
-        # a completed entry whose artifact was deleted (or whose file field is
-        # empty) must also regenerate, not skip.
-        missing_artifact = entry.status == "completed" and not entry_is_current(entry, sha, dirs)
-        # a cached 480p preview must be re-rendered even on a non-forced run
+        # a 480p preview doesn't count as the final render; regenerate on the
+        # full run (a cached 480p preview must be re-rendered even when not forced)
         preview_stale = entry.status == "completed" and entry.preview and not preview
-        # an interrupted run can leave a completed entry whose video/ artifact
-        # is missing while its raw render survived: finalize muxes/compresses
-        # from raw, so retry that instead of re-spending credits
-        raw_dir = dirs.get(RAW_DIR)
-        raw_ready = bool(entry.file) and raw_dir is not None and (raw_dir / entry.file).is_file()
-        if missing_artifact and raw_ready and not preview_stale:
-            jobs.append(EpisodeJob(episode, sha_source, compress_only=True, force=False))
-            continue
+        # a completed entry whose artifact was deleted (or whose file field is
+        # empty) must also regenerate, not skip
+        missing_render = entry.status == "completed" and not entry_is_current(entry, sha, dirs)
         if (
             not force
-            and not missing_artifact
             and not preview_stale
+            and not missing_render
             and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha))
         ):
-            if needs_compress(entry):
-                jobs.append(EpisodeJob(episode, sha_source, compress_only=True, force=False))
-            else:
-                log.info("%s: up to date (skip; --force to redo)", episode)
+            log.info("%s: up to date (skip; --force to redo)", episode)
             continue
-        jobs.append(
-            EpisodeJob(
-                episode,
-                sha_source,
-                compress_only=False,
-                force=force or preview_stale or missing_artifact,
-            )
-        )
+        jobs.append(EpisodeJob(episode, sha_source, force=force or preview_stale or missing_render))
     return jobs, failures
 
 
@@ -806,12 +715,15 @@ def run_episode(
     char_image: Path,
     episodes: list[dict[str, Any]],
     preview: bool,
-    no_compress: bool,
     force: bool,
     ref_audio: bool = False,
     vocals: Path | None = None,
 ) -> bool:
-    """Generate + finalize one episode; returns True on success."""
+    """Generate one episode's render; returns True on success.
+
+    The local post-processing (7b re-mux, 7c compress) is the finalize
+    workflow's job: a generated entry keeps compress="pending" until then.
+    """
     entry = manifest.entry(episode)
     sha = prompt_sha256(prompt_file)
     stale = needs_generation(entry, sha)
@@ -936,12 +848,8 @@ def run_episode(
             entry.credits if entry.credits is not None else 1.0,
             REF_STRATEGY,
         )
-        save_manifest(dirs, manifest)
-
-    if needs_compress(entry):
-        finalize(cfg, dirs, entry, episode, episodes, no_compress)
-        save_manifest(dirs, manifest)
-    return entry.status == "completed" and not needs_compress(entry)
+    save_manifest(dirs, manifest)
+    return entry.status == "completed"
 
 
 def _extract_credits(response: Any) -> float | None:
@@ -961,11 +869,16 @@ def video(
     force: bool,
     preview: bool,
     episodes_filter: str,
-    no_compress: bool,
     ref_audio: bool | None = None,
     ref_vocals: bool = True,
 ) -> int:
     cfg = load_season_config(root, account, config.validate_season(season))
+    # project-level ffmpeg path + codec settings apply process-wide (the
+    # vocals-clip cuts and the finalize workflow's 7c check use them)
+    project_cfg = config.load_project_config(root)
+    ffmpeg_tools.set_tool_path(project_cfg.ffmpeg_path)
+    ffmpeg_tools.set_codecs(project_cfg.codecs)
+    set_codec(project_cfg.codecs.codec)
     # CLI flag wins over the season config (`ref_audio` in config.json); with
     # neither, reference audio stays off.
     ref_audio_on: bool = cfg.ref_audio if ref_audio is None else ref_audio
@@ -1002,10 +915,9 @@ def video(
         log.info("preview mode: %s only at %s", PREVIEW_EPISODE, PREVIEW_QUALITY)
         targets = [PREVIEW_EPISODE]
 
-    # one progress step per target episode plus the full-video finalize (7d),
-    # which preview mode skips; up-to-date skips and failures advance the bar
-    # too, so the run always reaches its total
-    steps = len(targets) + (0 if preview else 1)
+    # one progress step per target episode; up-to-date skips and failures
+    # advance the bar too, so the run always reaches its total
+    steps = len(targets)
     done = 0
     progress.begin(steps, "video")
 
@@ -1079,7 +991,6 @@ def video(
                     char_image,
                     episodes,
                     preview,
-                    no_compress,
                     force=job.force,
                     ref_audio=ref_audio_on,
                     vocals=vocals,
@@ -1109,17 +1020,12 @@ def video(
     if _aborting():
         # an aborted run is not a failure: the server already recorded the
         # cancellation, and the provider work stopped at the next checkpoint
-        log.info("video run cancelled; stopping before the full-video step")
+        log.info("video run cancelled; generation stopped")
         return 0
     if failures:
-        log.error(
-            "%d of %d episode(s) failed; skipping the full-video step",
-            failures,
-            len(targets),
-        )
+        log.error("%d of %d episode(s) failed", failures, len(targets))
         return 1
-    maybe_concat_full(cfg, dirs, manifest, episodes, preview, force)
-    progress.report(steps, steps, "full video")
+    log.info("generation done; run the finalize step to mux/compress/concat")
     return 0
 
 
@@ -1188,14 +1094,15 @@ def overlay_song_audio(full: Path, song: Path) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="socials video", description="Generate episode videos")
+    parser = argparse.ArgumentParser(
+        prog="socials video", description="Generate episode videos with the provider"
+    )
     parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
     parser.add_argument("--account", required=True)
     parser.add_argument("--season", required=True)
     parser.add_argument("--preview", action="store_true", help="e01 only at 480p")
     parser.add_argument("--episodes", default="", help="comma-separated episode filter (e01,e03)")
     parser.add_argument("--force", action="store_true", help="redo completed entries")
-    parser.add_argument("--no-compress", action="store_true", help="skip the AV1 compression step")
     parser.add_argument(
         "--ref-audio",
         action=argparse.BooleanOptionalAction,
@@ -1224,7 +1131,6 @@ def main(argv: list[str] | None = None) -> int:
             bool(args.force),
             bool(args.preview),
             str(args.episodes),
-            bool(args.no_compress),
             ref_audio=args.ref_audio,
             ref_vocals=bool(args.ref_vocals),
         )

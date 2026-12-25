@@ -118,7 +118,7 @@ export function App() {
           season={nav.value.season}
         />
       ) : null}
-      {nav.value.view === "settings" ? <SettingsView onTokenChange={checkHealth} /> : null}
+      {nav.value.view === "settings" ? <SettingsView /> : null}
       </div>
     </>
   );

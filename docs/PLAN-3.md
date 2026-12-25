@@ -1,7 +1,22 @@
 # Plan 3 - generate prompts
 
 status: done - implemented in app/prompts.py (--force/--dry-run, sha-verified
-prompt files); live-verified on project/testacc/s01.
+prompt files); live-verified on project/testacc/s01. amended 2026-12-25:
+sequence count is no longer a fixed 3-5 - the season config carries three
+ranges (`text_share_min/max` 0-100 default 40-80, `cuts_min/max` 0-10 default
+2-6, `character_min/max` 0-100 default 50-80) and each episode samples one
+random value from each; cuts = seams, so a sampled `n` becomes a target of
+~`n+1` sequences, and character presence steers the director to feature
+@character in the sampled percent of sequences - prompt-side goals the LLM
+may deviate from (validation only checks schema/overlap now). amended again
+2026-12-25: the workflow is split in two - `app/guides.py` (`socials guides`)
+generates the season bible + per-episode guidelines and rolls/bakes the three
+tweak values into each guideline JSON's `tweaks` field; `app/prompts.py`
+(`socials prompts`) consumes those guides and reads the baked values
+verbatim (ranges editable in the web guides section; regenerate-guides
+re-rolls; guidelines are hand-editable via the guides REST endpoints before
+prompts run). Seasons with pre-split guides keep working: missing `tweaks`
+falls back to sampling within the configured ranges.
 scope: TASK.md workflow 5 (generate prompts); depends on PLAN-1 + PLAN-2 (done)
 
 decisions carried over from PLAN-1/PLAN-2:

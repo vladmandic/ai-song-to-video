@@ -71,6 +71,42 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="manual character name; when empty an LLM invents one from the image",
     )
+    parser.add_argument(
+        "--text-share-min",
+        type=int,
+        default=config.DEFAULT_TEXT_SHARE_RANGE[0],
+        help="tweak: lower bound (0-100) of the per-episode on-screen-text share range",
+    )
+    parser.add_argument(
+        "--text-share-max",
+        type=int,
+        default=config.DEFAULT_TEXT_SHARE_RANGE[1],
+        help="tweak: upper bound (0-100) of the per-episode on-screen-text share range",
+    )
+    parser.add_argument(
+        "--cuts-min",
+        type=int,
+        default=config.DEFAULT_CUTS_RANGE[0],
+        help="tweak: lower bound (0-10) of the per-episode camera-cuts range",
+    )
+    parser.add_argument(
+        "--cuts-max",
+        type=int,
+        default=config.DEFAULT_CUTS_RANGE[1],
+        help="tweak: upper bound (0-10) of the per-episode camera-cuts range",
+    )
+    parser.add_argument(
+        "--character-min",
+        type=int,
+        default=config.DEFAULT_CHARACTER_RANGE[0],
+        help="tweak: lower bound (0-100) of the per-episode character-presence range",
+    )
+    parser.add_argument(
+        "--character-max",
+        type=int,
+        default=config.DEFAULT_CHARACTER_RANGE[1],
+        help="tweak: upper bound (0-100) of the per-episode character-presence range",
+    )
     parser.add_argument("--llm-base-url", default=DEFAULT_LLM_BASE_URL)
     parser.add_argument("--llm-model", default=DEFAULT_LLM_MODEL)
     parser.add_argument("--force", action="store_true", help="re-initialize even if season exists")
@@ -256,6 +292,12 @@ def initialize(args: argparse.Namespace) -> Path:
         system_instructions=args.system_instructions,
         prompt_instructions=args.prompt_instructions,
         character_name=args.character_name,
+        text_share_min=args.text_share_min,
+        text_share_max=args.text_share_max,
+        cuts_min=args.cuts_min,
+        cuts_max=args.cuts_max,
+        character_min=args.character_min,
+        character_max=args.character_max,
         song=audio_src.stem,
         song_file=f"{song_stem}.mp3",
         video_file=video_file,

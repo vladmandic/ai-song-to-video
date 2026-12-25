@@ -35,12 +35,16 @@ class TestValidateSequences:
         assert len(seqs) == 3
         assert seqs[0]["prompt"] == "shot"
 
-    def test_wrong_count(self):
-        with pytest.raises(ValueError, match="expected 3-5 sequences"):
-            validate_sequences({"sequences": [_seq(0, 5), _seq(5, 10)]}, 0.0, 15.0)
-        with pytest.raises(ValueError, match="expected 3-5 sequences"):
-            too_many = [_seq(3 * i, 3 * i + 3) for i in range(6)]
-            validate_sequences({"sequences": too_many}, 0.0, 18.0)
+    def test_count_is_not_enforced(self):
+        # the sampled per-episode target is a prompt-side goal, not a ceiling:
+        # any non-empty sequence count validates
+        assert len(validate_sequences({"sequences": [_seq(0, 15)]}, 0.0, 15.0)) == 1
+        many = [_seq(3 * i, 3 * i + 3) for i in range(6)]
+        assert len(validate_sequences({"sequences": many}, 0.0, 18.0)) == 6
+
+    def test_empty_rejected(self):
+        with pytest.raises(ValueError, match="at least one sequence"):
+            validate_sequences({"sequences": []}, 0.0, 15.0)
 
     def test_overlap(self):
         with pytest.raises(ValueError, match="overlap"):
@@ -289,6 +293,149 @@ class TestLyricPlanValidation:
         assert uses.count("on-screen text") == 2
 
 
+class TestTweakRanges:
+    """Per-episode tweak ranges: config defaults, run overrides, validation."""
+
+    @dataclass
+    class _TweakCfg:
+        text_share_min: int = 40
+        text_share_max: int = 80
+        cuts_min: int = 2
+        cuts_max: int = 6
+        character_min: int = 50
+        character_max: int = 80
+
+    def test_config_defaults_used(self):
+        from app.prompts import resolve_tweak_ranges
+
+        assert resolve_tweak_ranges(None, None, None, self._TweakCfg()) == (
+            (40, 80),
+            (2, 6),
+            (50, 80),
+        )
+
+    def test_run_overrides_win(self):
+        from app.prompts import resolve_tweak_ranges
+
+        cfg = self._TweakCfg()
+        assert resolve_tweak_ranges((10, 20), (0, 1), (30, 40), cfg) == (
+            (10, 20),
+            (0, 1),
+            (30, 40),
+        )
+
+    def test_invalid_rejected(self):
+        from app.config import ConfigError
+        from app.prompts import resolve_tweak_ranges
+
+        cfg = self._TweakCfg()
+        with pytest.raises(ConfigError, match="min <= max"):
+            resolve_tweak_ranges((80, 40), None, None, cfg)
+        with pytest.raises(ConfigError, match="min <= max"):
+            resolve_tweak_ranges(None, (6, 2), None, cfg)
+        with pytest.raises(ConfigError, match="0-10"):
+            resolve_tweak_ranges(None, (0, 11), None, cfg)
+        with pytest.raises(ConfigError, match="min <= max"):
+            resolve_tweak_ranges(None, None, (90, 40), cfg)
+        with pytest.raises(ConfigError, match="0-100"):
+            resolve_tweak_ranges(None, None, (0, 101), cfg)
+
+    def test_baked_tweaks_read_from_guideline(self):
+        from app.prompts import baked_tweaks
+
+        ranges = ((40, 80), (2, 6), (50, 80))
+        guide = {
+            "summary": "s",
+            "beats": ["b"],
+            "tweaks": {"text_share": 61, "cuts": 3, "character_pct": 72},
+        }
+        assert baked_tweaks(guide, "e01", ranges) == (61, 3, 72)
+
+    def test_baked_tweaks_fallback_samples_ranges(self):
+        from app.prompts import baked_tweaks
+
+        ranges = ((10, 10), (2, 2), (65, 65))
+        # guides written before the split carry no tweaks: sample in-range
+        assert baked_tweaks({"summary": "s"}, "e01", ranges) == (10, 2, 65)
+        malformed = {"summary": "s", "tweaks": {"text_share": "x"}}
+        assert baked_tweaks(malformed, "e01", ranges) == (10, 2, 65)
+
+    def test_character_presence_in_user_prompt(self):
+        from app.prompts import _build_user_prompt
+
+        @dataclass
+        class Cfg:
+            account: str = "testacc"
+            season: str = "s01"
+            provider: str = "pixverse"
+            provider_model: str = "v7"
+            prompt_hints: str = ""
+            song: str = "test-song"
+
+        prompt = _build_user_prompt(
+            Cfg(),
+            {"genre": "pop"},
+            {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"},
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+            character_pct=65,
+        )
+        assert "Feature @character in about 65% of the sequences" in prompt
+
+    def test_cuts_target_in_user_prompt(self):
+        from app.prompts import _build_user_prompt
+
+        @dataclass
+        class Cfg:
+            account: str = "testacc"
+            season: str = "s01"
+            provider: str = "pixverse"
+            provider_model: str = "v7"
+            prompt_hints: str = ""
+            song: str = "test-song"
+
+        prompt = _build_user_prompt(
+            Cfg(),
+            {"genre": "pop"},
+            {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"},
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+            cuts=6,
+        )
+        assert "about 7 sequences - about 6 camera cuts" in prompt
+
+    def test_zero_cuts_target(self):
+        from app.prompts import _build_user_prompt
+
+        @dataclass
+        class Cfg:
+            account: str = "testacc"
+            season: str = "s01"
+            provider: str = "pixverse"
+            provider_model: str = "v7"
+            prompt_hints: str = ""
+            song: str = "test-song"
+
+        prompt = _build_user_prompt(
+            Cfg(),
+            {"genre": "pop"},
+            {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"},
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+            cuts=0,
+        )
+        assert "about 1 sequences - about 0 camera cuts" in prompt
+
+
 class TestDirectorDirectives:
     """Fixed editorial policy reaches every episode-plan call."""
 
@@ -335,22 +482,22 @@ class TestDirectorDirectives:
             {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
             {"summary": "x", "beats": ["b"]},
         )
-        assert "On-screen text is a spice" in prompt
-        assert "at most 2 cues of these cues may become on-screen text" in prompt
+        assert "On-screen text: exactly 2 of these" in prompt
+        assert "spend the full budget" in prompt
 
     def test_text_share_zero_forbids_and_hundred_allows(self):
         from app.prompts import _build_user_prompt, budget_line
 
-        assert "pantry is empty" in budget_line(6, 0)
-        assert "none of these cues may become on-screen text" in budget_line(6, 0)
+        assert "forbidden on this episode" in budget_line(6, 0)
+        assert "no cue may become on-screen text" in budget_line(6, 0)
         full = budget_line(6, 100)
-        assert "spice" in full and "at most 6 cues" in full
-        assert "at most 1 cue of these cues" in budget_line(3, 33)
+        assert "exactly 6 of these cues may become on-screen text" in full
+        assert "spend the full budget" in budget_line(3, 33)
 
         hints = [(i * 2.0, i * 2.0 + 1.0, f"line {i}") for i in range(1, 5)]
         for share, needle in (
-            (0, "pantry is empty"),
-            (100, "at most 4 cues of these cues"),
+            (0, "forbidden on this episode"),
+            (100, "exactly 4 of these cues"),
         ):
             prompt = _build_user_prompt(
                 self._cfg(),

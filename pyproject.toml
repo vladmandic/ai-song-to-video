@@ -113,8 +113,8 @@ disable = [
 ]
 
 [tool.pylint.format]
-# largest module is app/server.py (~1310 lines); keep a little headroom
-max-module-lines = 1400
+# largest module is app/server.py (~1410 lines); keep a little headroom
+max-module-lines = 1500
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

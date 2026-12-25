@@ -2,7 +2,16 @@ import { signal } from "@preact/signals";
 
 export type View = "projects" | "season" | "settings";
 /** Season workspace segment tabs; ids match the tab bar in SeasonView. */
-export type SeasonTab = "workspace" | "audio" | "asr" | "image" | "prompts" | "videos" | "runs" | "artifacts";
+export type SeasonTab =
+  | "workspace"
+  | "audio"
+  | "asr"
+  | "image"
+  | "guides"
+  | "prompts"
+  | "videos"
+  | "runs"
+  | "artifacts";
 
 export interface NavState {
   view: View;
@@ -16,6 +25,7 @@ export const SEASON_TABS: readonly SeasonTab[] = [
   "audio",
   "asr",
   "image",
+  "guides",
   "prompts",
   "videos",
   "runs",

@@ -1,0 +1,246 @@
+"""Finalize workflow - local post-processing of the renders (7b/7c/7d).
+
+The video workflow (app/video.py) spends credits on the provider renders;
+this workflow does all of the local finishing: 7b reattach the original song
+segment audio onto each episode, 7c compress with the configured codec, 7d
+concatenate the season into <season>-full.mp4 and overlay the original song
+track. Progress lives in video/manifest.json: episodes whose finished file
+already carries the configured codec are skipped; --force redoes them, so a
+mux/compress failure retries without re-spending provider credits. Run:
+`python -m app.finalize` or `socials finalize`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from app import config, progress
+from app import ffmpeg as ffmpeg_tools
+from app import video as video_tools
+from app.config import ConfigError, load_season_config, season_dirs
+from app.logger import log
+
+
+def needs_compress(entry: video_tools.EpisodeEntry) -> bool:
+    return entry.compress in ("pending", "failed") and bool(entry.file)
+
+
+def needs_finalize(entry: video_tools.EpisodeEntry, finished: Path, force: bool) -> bool:
+    """True when the episode must be (re-)finalized (mux + compress)."""
+    if entry.status != "completed" or not entry.file:
+        return False
+    if force:
+        return True
+    if needs_compress(entry):
+        return True
+    # a delivered file that lost its codec - or the whole artifact - starts over
+    return not (finished.is_file() and video_tools.is_final(finished))
+
+
+def finalize_episode(
+    cfg: Any,
+    dirs: dict[str, Path],
+    entry: video_tools.EpisodeEntry,
+    episode: str,
+    episodes: list[dict[str, Any]],
+    no_compress: bool,
+) -> None:
+    """7b mux the song segment, 7c compress; updates the manifest entry state.
+
+    All failures are per-episode: the manifest is saved with compress="failed"
+    so a later run retries the mux/compress instead of aborting the season.
+    """
+    name = video_tools.video_name(cfg, episode)
+    raw = dirs[video_tools.RAW_DIR] / entry.file if entry.file else dirs[video_tools.RAW_DIR] / name
+    segment_audio = video_tools.find_segment(dirs["audio"], episode, episodes)
+    if segment_audio is None:
+        if raw.is_file():
+            # deliver the raw file into video/ so the entry has an artifact
+            raw.replace(dirs["video"] / name)
+            entry.file = name
+            entry.compress = "pending"  # retry when the segment appears later
+            entry.compress_error = f"no audio segment for {episode}"
+            log.warning(
+                "episode=%s: %s (retry once the segment exists)", episode, entry.compress_error
+            )
+        else:
+            entry.compress = "failed"
+            entry.compress_error = f"no audio segment and no raw file for {episode}"
+            log.error("%s: %s", episode, entry.compress_error)
+        return
+    muxed = dirs["video"] / name
+    if not raw.is_file():
+        # the raw file may already have been delivered into video/ (the
+        # segment-missing branch moves it there) or pruned by a disk cleanup:
+        # the video/ artifact is the compress source now, so a pending/failed
+        # compress completes instead of sticking forever on "raw missing"
+        if not muxed.is_file():
+            entry.compress = "failed"
+            entry.compress_error = f"raw file missing for {episode}: {raw.name}"
+            log.error('episode=%s raw="%s" missing', episode, entry.compress_error)
+            return
+        entry.file = name
+        if no_compress:
+            entry.compress = "skipped"
+            return
+        if video_tools.is_final(muxed):
+            entry.compress = "done"  # a compress already finished earlier
+            entry.compress_error = ""
+            return
+        log.info(
+            'episode=%s raw="%s" pruned; continuing from the delivered file',
+            episode,
+            raw.name,
+        )
+        # re-mux is idempotent: the same song segment replaces the audio track
+        try:
+            remux_tmp = dirs[video_tools.RAW_DIR] / (name + ".remux.mp4")
+            ffmpeg_tools.mux_audio(muxed, segment_audio, remux_tmp)
+            remux_tmp.replace(muxed)
+        except ffmpeg_tools.FfmpegError as exc:
+            entry.compress = "failed"
+            entry.compress_error = str(exc)
+            log.error("%s: audio re-mux failed: %s", episode, exc)
+            return
+    else:
+        try:
+            ffmpeg_tools.mux_audio(raw, segment_audio, muxed)
+            entry.file = name
+        except ffmpeg_tools.FfmpegError as exc:
+            entry.compress = "failed"
+            entry.compress_error = str(exc)
+            log.error("%s: audio mux failed: %s", episode, exc)
+            return
+    if no_compress:
+        entry.compress = "skipped"
+        return
+    final_tmp = dirs[video_tools.RAW_DIR] / (name + ".compressed.mp4")
+    try:
+        ffmpeg_tools.compress(muxed, final_tmp)
+        final_tmp.replace(muxed)
+        entry.compress = "done"
+        entry.compress_error = ""
+    except ffmpeg_tools.FfmpegError as exc:
+        entry.compress = "failed"
+        entry.compress_error = str(exc)
+        log.error("%s: compression failed: %s", episode, exc)
+
+
+def finalize(
+    root: Path,
+    account: str,
+    season: str,
+    force: bool,
+    episodes_filter: str,
+    no_compress: bool,
+) -> int:
+    """Mux/compress every generated episode, then concatenate the season (7d)."""
+    cfg = load_season_config(root, account, config.validate_season(season))
+    # project-level ffmpeg path + codec settings apply process-wide (7c)
+    project_cfg = config.load_project_config(root)
+    ffmpeg_tools.set_tool_path(project_cfg.ffmpeg_path)
+    ffmpeg_tools.set_codecs(project_cfg.codecs)
+    video_tools.set_codec(project_cfg.codecs.codec)
+    dirs = season_dirs(root, account, cfg.season)
+    episodes_path = dirs["analysis"] / "episodes.json"
+    if not episodes_path.is_file():
+        msg = f"{episodes_path}: not found (run analyze first)"
+        raise ConfigError(msg)
+    episodes = json.loads(episodes_path.read_text(encoding="utf-8"))["episodes"]
+
+    selected = video_tools.parse_episodes_filter(episodes_filter) if episodes_filter else []
+    ids = [str(entry.get("id")) for entry in episodes]
+    targets = selected or ids
+    unknown = [ep for ep in targets if ep not in ids]
+    if unknown:
+        msg = f"episodes {', '.join(unknown)} not in episodes.json"
+        raise ConfigError(msg)
+
+    manifest = video_tools.load_manifest(dirs)
+    todo: list[tuple[str, video_tools.EpisodeEntry]] = []
+    for episode in targets:
+        entry = manifest.entries.get(episode)
+        if entry is None or entry.status != "completed":
+            log.warning("%s: not generated yet (run video first); skipping", episode)
+            continue
+        finished = (
+            dirs["video"] / entry.file
+            if entry.file
+            else dirs["video"] / video_tools.video_name(cfg, episode)
+        )
+        if not needs_finalize(entry, finished, force):
+            log.info("%s: already finalized (skip; --force to redo)", episode)
+            continue
+        todo.append((episode, entry))
+
+    # one step per episode plus the full-video concat; up-to-date entries and
+    # failures advance the bar too, so the run always reaches its total
+    steps = len(todo) + 1
+    progress.begin(steps, "finalize")
+    run_id = progress.current()
+    failures = 0
+    for done, (episode, entry) in enumerate(todo, start=1):
+        if run_id is not None and progress.cancelled(run_id):
+            log.info("finalize run cancelled; stopping before the full-video step")
+            return 0
+        try:
+            finalize_episode(cfg, dirs, entry, episode, episodes, no_compress)
+        # one bad episode must not abort the season: an unexpected error
+        # counts as a per-episode failure like the mux/compress error paths
+        # pylint: disable-next=broad-exception-caught
+        except Exception as exc:
+            entry.compress = "failed"
+            entry.compress_error = str(exc)
+            log.error("%s: unexpected failure: %s", episode, exc, exc_info=True)
+        video_tools.save_manifest(dirs, manifest)
+        ok = not needs_compress(entry)
+        if not ok:
+            failures += 1
+        progress.report(done, steps, f"{episode} {'done' if ok else 'failed'}")
+    if failures:
+        log.error(
+            "%d of %d episode(s) failed; skipping the full-video step",
+            failures,
+            len(todo),
+        )
+        return 1
+    video_tools.maybe_concat_full(cfg, dirs, manifest, episodes, preview=False, force=force)
+    progress.report(steps, steps, "full video")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="socials finalize",
+        description="Re-mux, compress and concatenate the finished episode videos",
+    )
+    parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
+    parser.add_argument("--account", required=True)
+    parser.add_argument("--season", required=True)
+    parser.add_argument("--episodes", default="", help="comma-separated episode filter (e01,e03)")
+    parser.add_argument("--force", action="store_true", help="redo finalized entries")
+    parser.add_argument("--no-compress", action="store_true", help="re-mux only; skip compression")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return finalize(
+            Path(args.project_root),
+            args.account,
+            args.season,
+            bool(args.force),
+            str(args.episodes),
+            bool(args.no_compress),
+        )
+    except (ConfigError, ffmpeg_tools.FfmpegError, ValueError) as exc:
+        log.error("%s", exc)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

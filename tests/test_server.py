@@ -146,6 +146,65 @@ class TestEndpoints:
         assert response.status_code == 200
         assert response.json()["status"] == "ok"
 
+    def test_settings_round_trip(self, project: Path, client: TestClient):
+        # defaults reflect stored state (the fixture has an empty llm block)
+        response = client.get("/api/v1/settings")
+        assert response.status_code == 200
+        assert response.json()["model"] == config.DEFAULT_LLM_MODEL
+        assert response.json()["api_key"] == ""
+        assert response.json()["codec"] == config.DEFAULT_CODEC_NAME
+        assert response.json()["codec_hw"] is config.DEFAULT_CODEC_HW
+        assert response.json()["codec_quality"] == config.DEFAULT_CODEC_QUALITY
+        # a pre-redesign codecs block (encoder/crf) reads as the defaults
+        (project / "config.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "llm": {},
+                    "codecs": {"encoder": "av1_nvenc", "crf": 35},
+                }
+            ),
+            encoding="utf-8",
+        )
+        legacy = client.get("/api/v1/settings").json()
+        assert legacy["codec"] == config.DEFAULT_CODEC_NAME
+        assert legacy["codec_quality"] == config.DEFAULT_CODEC_QUALITY
+        # put persists llm key fallback + codec block and get reads them back
+        response = client.put(
+            "/api/v1/settings",
+            json={
+                "model": "m1",
+                "base_url": "http://localhost:9999",
+                "api_key": "stored-key",
+                "asr_device": "cpu",
+                "ffmpeg_path": "/usr/bin/ffmpeg",
+                "codec": "x265",
+                "codec_hw": False,
+                "codec_quality": 8,
+            },
+        )
+        assert response.status_code == 200
+        body = client.get("/api/v1/settings").json()
+        assert body["model"] == "m1"
+        assert body["api_key"] == "stored-key"
+        assert body["codec"] == "x265"
+        assert body["codec_hw"] is False
+        assert body["codec_quality"] == 8
+        saved = json.loads((project / "config.json").read_text(encoding="utf-8"))
+        assert saved["llm"]["api_key_fallback"] == "stored-key"
+        assert saved["codecs"] == {"codec": "x265", "hw": False, "quality": 8}
+
+    def test_settings_rejects_bad_codec_values(self, client: TestClient):
+        base = {"model": "m", "base_url": "http://localhost:8080"}
+        for patch in (
+            {"codec": "x266"},
+            {"codec_quality": 11},
+            {"codec_quality": -1},
+            {"codec_quality": "eight"},
+        ):
+            response = client.put("/api/v1/settings", json={**base, **patch})
+            assert response.status_code == 422, patch
+
     def test_season_status(self, client: TestClient):
         response = client.get("/api/v1/projects/acc/seasons/s01/status")
         assert response.status_code == 200
@@ -224,7 +283,7 @@ class TestRunTrigger:
         seen: list[str] = []
 
         def fake_captions(
-            root: Path, account: str, season: str, force: bool, tags: str = ""
+            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
         ) -> int:
             seen.append(f"{account}/{season}:{force}")
             return 0
@@ -245,7 +304,9 @@ class TestRunTrigger:
     ):
         from app import caption
 
-        def boom(root: Path, account: str, season: str, force: bool, tags: str = "") -> int:
+        def boom(
+            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
+        ) -> int:
             msg = "deliberate failure"
             raise RuntimeError(msg)
 
@@ -284,7 +345,9 @@ class TestRunTrigger:
         release = threading.Event()
         seen_cancelled: list[bool] = []
 
-        def blocking(root: Path, account: str, season: str, force: bool, tags: str = "") -> int:
+        def blocking(
+            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
+        ) -> int:
             # like the real workflows: poll the cancellation token at
             # checkpoints instead of blocking on one long wait
             started = time.monotonic()
@@ -341,7 +404,7 @@ class TestRunTrigger:
         deadline = time.monotonic() + 5.0
 
         def fake_captions(
-            root: Path, account: str, season: str, force: bool, tags: str = ""
+            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
         ) -> int:
             while not gate.is_set() and time.monotonic() < deadline:
                 time.sleep(0.02)
@@ -388,7 +451,9 @@ class TestPhase7Endpoints:
         from app import caption
         from app.logger import log
 
-        def noisy(root: Path, account: str, season: str, force: bool, tags: str = "") -> int:
+        def noisy(
+            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
+        ) -> int:
             log.warning("hello from run %s", season)
             time.sleep(0.05)
             return 0
@@ -426,6 +491,56 @@ class TestPhase7Endpoints:
                 "failed_runs": 0,
             }
         ]
+
+    def test_delete_video_resets_manifest_entry(self, project: Path, client: TestClient):
+        from app import video as video_tools
+
+        dirs = config.season_dirs(project, "acc", "s01")
+        (dirs["video"] / "s01-e01.mp4").write_bytes(b"x")
+        (dirs[video_tools.RAW_DIR] / "s01-e01.mp4").write_bytes(b"x")
+        manifest = video_tools.Manifest()
+        entry = manifest.entry("e01")
+        entry.status = "completed"
+        entry.file = "s01-e01.mp4"
+        entry.compress = "done"
+        video_tools.save_manifest(dirs, manifest)
+
+        response = client.delete("/api/v1/projects/acc/seasons/s01/videos/s01-e01.mp4")
+        assert response.status_code == 200, response.text
+        assert not (dirs["video"] / "s01-e01.mp4").exists()
+        assert not (dirs[video_tools.RAW_DIR] / "s01-e01.mp4").exists()
+        # the manifest entry reset to ungenerated so a video run re-renders it
+        saved = video_tools.load_manifest(dirs)
+        line = saved.entries["e01"]
+        assert line.status == "pending"
+        assert line.file == ""
+        assert line.compress == "pending"
+
+    def test_delete_video_missing_is_404(self, project: Path, client: TestClient):
+        response = client.delete("/api/v1/projects/acc/seasons/s01/videos/nope.mp4")
+        assert response.status_code == 404
+
+    def test_delete_prompt_removes_caption_and_sha(self, project: Path, client: TestClient):
+        dirs = config.season_dirs(project, "acc", "s01")
+        (dirs["prompt"] / "s01-e01.txt").write_text("prompt", encoding="utf-8")
+        (dirs["prompt"] / "s01-e01.caption.txt").write_text("cap", encoding="utf-8")
+        (dirs["prompt"] / "s01-e01.caption.sha").write_text("abc\n", encoding="utf-8")
+
+        response = client.delete("/api/v1/projects/acc/seasons/s01/prompts/e01")
+        assert response.status_code == 200, response.text
+        assert not (dirs["prompt"] / "s01-e01.txt").exists()
+        assert not (dirs["prompt"] / "s01-e01.caption.txt").exists()
+        assert not (dirs["prompt"] / "s01-e01.caption.sha").exists()
+
+    def test_delete_prompt_missing_is_404(self, project: Path, client: TestClient):
+        response = client.delete("/api/v1/projects/acc/seasons/s01/prompts/e09")
+        assert response.status_code == 404
+        # a caption without a prompt still counts as an artifact to remove
+        dirs = config.season_dirs(project, "acc", "s01")
+        (dirs["prompt"] / "s01-e02.caption.txt").write_text("cap", encoding="utf-8")
+        again = client.delete("/api/v1/projects/acc/seasons/s01/prompts/e02")
+        assert again.status_code == 200
+        assert not (dirs["prompt"] / "s01-e02.caption.txt").exists()
 
     def test_copy_season(self, project: Path, client: TestClient):
         dirs = config.season_dirs(project, "acc", "s01")

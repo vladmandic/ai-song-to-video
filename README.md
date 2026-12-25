@@ -15,6 +15,8 @@ A CLI, REST API and Web client manage the whole pipeline.
   character/style images to the season directories
 - Episode count is explicit (`--episodes N`) or derived from the song length
   and target episode duration (`--episodes auto`)
+- Sets the per-episode tweak ranges (text frequency, camera cuts, character
+  presence) that the `guides` workflow samples and bakes into each episode
 
 ### Audio
 
@@ -42,8 +44,8 @@ A CLI, REST API and Web client manage the whole pipeline.
   analysis artifacts
 - Optional step: `audio` merges its beats into the cut-point pool and
   snaps episode starts onto bar boundaries when the grid looks plausible;
-  `prompts` merges bpm/bar-length/drop telemetry into the LLM insights.
-  Without the artifact both steps behave exactly as before
+  `guides`/`prompts` merge bpm/bar-length/drop telemetry into the LLM
+  insights. Without the artifact both steps behave exactly as before
 
 ### ASR
 
@@ -56,13 +58,23 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Analyzes character and style images to create a "series bible" for the
   season
 
+### Guides
+
+- Generates the season series bible and per-episode guidelines (story arc,
+  synopsis/visual-direction/motifs, per-episode summary + beats)
+- Samples each episode's tweak values once (on-screen-text share, camera
+  cuts, character presence within the season's config ranges) and bakes
+  them into the episode guideline; `--force` re-rolls and regenerates
+- The guidelines are reviewable and editable before prompts run (web UI or
+  direct JSON edits)
+
 ### Prompts
 
-- Uses hints, audio, lyrics, and image analysis to inform prompt generation
-- Generates season and episode summaries
+- Consumes the guides (season bible + per-episode guidelines) plus hints,
+  audio, lyrics, and image analysis to generate the final prompts
 - Generates per-episode video prompts with clip-relative timecodes; lyric
   cues serve as imagery clues, lip-sync moments (`@character`), and diegetic
-  on-screen text
+  on-screen text, within the baked per-episode text/cuts/character values
 - Optional `@sound` token guidance so prompts steer the model with the episode's
   original song segment
 
@@ -78,9 +90,16 @@ A CLI, REST API and Web client manage the whole pipeline.
   episode
 - Optionally sends each episode's song segment as a
   reference audio (`@sound`)
+- Tracks progress in the video manifest; the raw renders stay in
+  `video/raw/` until the finalize step delivers them
+
+### Finalize
+
 - Re-muxes the original audio segment onto each generated video
-- Compresses the result to AV1 (nvenc when available, else SVT-AV1) and
-  tracks progress in the video manifest
+- Compresses the result with the configured codec (AV1 by default: nvenc
+  when available, else SVT-AV1) at the configured quality, and tracks
+  progress in the video manifest; failed/unfinalized episodes retry without
+  re-spending provider credits (`--force` to redo)
 - Concatenates all finished episode videos into a single `<season>-full.mp4`
   carrying the original song track aligned from t=0 (rebuilt automatically
   when any episode or the song changes)
@@ -131,12 +150,15 @@ uv run socials audio       --account myacc --season s01  # segments from the son
 uv run socials madmom      --account myacc --season s01  # optional beat/drop analysis
 uv run socials asr --align --account myacc --season s01  # optional vocal/lyric extraction
 uv run socials image       --account myacc --season s01  # character/style bible
+uv run socials guides      --account myacc --season s01  # season bible + episode guidelines
 uv run socials prompts     --account myacc --season s01 --ref-audio  # video prompts (+ @sound steering)
 uv run socials caption     --account myacc --season s01  # social post captions
 uv run socials video       --account myacc --season s01 --ref-audio  # generate the episodes
+uv run socials finalize    --account myacc --season s01  # re-mux, compress, concat
 
 # preview first (only episode e01, 480p) before spending on everything:
 uv run socials video --account myacc --season s01 --preview
+uv run socials finalize --account myacc --season s01 --episodes e01
 ```
 
 ## Commands
@@ -148,9 +170,11 @@ uv run socials video --account myacc --season s01 --preview
 | `madmom` | beat/downbeat + drop analysis (deterministic timing telemetry) |
 | `asr` | voice separation + transcription (vocals + lyrics) |
 | `image` | character "series bible" + style analysis from images |
-| `prompts` | per-episode video prompts (sha-verified, `--force` to redo, `--ref-audio` for @sound) |
+| `guides` | season bible + per-episode guidelines with baked tweak values (`--force` to re-roll + regenerate) |
+| `prompts` | per-episode video prompts from the guides (sha-verified, `--force` to redo, `--ref-audio` for @sound) |
 | `caption` | platform-ready post captions per episode |
-| `video` | provider video generation (`--ref-audio`), audio re-mux, AV1 compression, full-season concat |
+| `video` | provider video generation (`--ref-audio`); raw renders in `video/raw/` |
+| `finalize` | audio re-mux, compression, full-season concat (`--no-compress` to re-mux only) |
 | `serve` | REST API + web UI |
 
 `socials <command> --help` lists per-command options. Every step is also
@@ -170,18 +194,23 @@ For development, run `npm run dev` in `web/` alongside `socials serve`
 (the dev server proxies `/api` to port 8000).
 
 The UI shows every artifact's state per season, triggers each workflow with
-options (force, preview, episode filter), inspects prompts/captions per
-episode — including the exact JSON request sent to the video provider — and
-plays finished videos.
+options (force, preview, episode filter), edits the season series bible and
+the per-episode guidelines (and the tweak ranges they bake in) on the
+"guides" tab, inspects prompts/captions per episode — including the exact
+JSON request sent to the video provider — and plays finished videos.
 
 ## Configuration
 
-- Project settings live in `project/<account>/config.json` and
+- Project settings live in `project/config.json` (llm endpoint/model +
+  stored api-key fallback, asr device, ffmpeg path, 7c codec family +
+  hardware acceleration + quality) and
+  `project/<account>/config.json` +
   `project/<account>/<season>/config.json` (provider, model, episodes,
   `ref_audio`...). The `--ref-audio` / `--no-ref-audio` flags on `prompts`
   and `video` override the per-season `ref_audio` setting for one run.
 - LLM endpoint resolution: project config first, then env overrides:
-  `SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY`, `SOCIALS_LLM_MODEL`.
+  `SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY` (wins over the stored
+  fallback), `SOCIALS_LLM_MODEL`.
 - Provider keys via environment (e.g. `PIXVERSE_API_KEY`).
 - API auth is off by default; set `SOCIALS_API_KEY` to require a bearer
   token on all endpoints except `/health`.
@@ -192,14 +221,16 @@ plays finished videos.
 project/
   <account>/<season>/
     audio/    source song, analysis (incl. madmom.json), episode segments
-    prompt/   per-episode prompts + captions
+    prompt/   season bible + per-episode guidelines, prompts + captions
     image/    character/style images
     video/    finished <season>-<episode>.mp4, <season>-full.mp4 + manifest.json
 ```
 
 The full song is never uploaded to the video provider: the original mp3
 segment is re-muxed onto the generated video afterward, and the output is
-compressed to AV1 (nvidia nvenc when available, otherwise SVT-AV1). With
+compressed with the configured codec (AV1 by default - nvidia nvenc when
+available, otherwise SVT-AV1; x265 and x264 also available, hardware
+acceleration optional) at the configured quality. With
 `--ref-audio`, the per-episode segment is additionally uploaded once (via
 `POST /media/upload`, cached per file) and sent as a pixverse v7 reference
 audio - uploads are free, only generated output seconds are billed.

@@ -22,9 +22,11 @@ commands:
   madmom         beat/downbeat analysis (deterministic timing telemetry)
   asr            extract vocals + lyrics
   image          analyze character/style images
+  guides         season bible + per-episode guidelines
   prompts        generate per-episode video prompts
   caption        generate per-episode post captions
-  video          generate episode videos + manifest
+  video          generate episode videos with the provider
+  finalize       re-mux, compress + concatenate the finished videos
   rename         rename a season and remap its artifact pointers
   serve          run the REST API server
 
@@ -38,6 +40,8 @@ def _dispatch() -> dict[str, Callable[[list[str] | None], int]]:
         analyze_image,
         asr,
         caption,
+        finalize,
+        guides,
         init,
         madmom,
         prompts,
@@ -52,9 +56,11 @@ def _dispatch() -> dict[str, Callable[[list[str] | None], int]]:
         "madmom": madmom.main,
         "image": analyze_image.main,
         "asr": asr.main,
+        "guides": guides.main,
         "prompts": prompts.main,
         "caption": caption.main,
         "video": video.main,
+        "finalize": finalize.main,
         "rename": rename.main,
         "serve": server.main,
     }

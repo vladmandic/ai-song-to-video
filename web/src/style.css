@@ -856,6 +856,49 @@ input[type="range"] {
   cursor: pointer;
 }
 
+/* range slider row: label and slider on a single line */
+.range-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.range-field label {
+  flex: 0 0 190px;
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+
+.range-field input[type="range"] {
+  flex: 1;
+  width: auto;
+}
+
+/* tweaks rows: "name | min slider | max slider" - a group label plus two
+   sliders on one line, the label column sized to fit the widest group name */
+.tweak-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.tweak-row > b {
+  flex: 0 0 130px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.tweak-row .range-field {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.tweak-row .range-field label {
+  flex: 0 0 auto;
+}
+
 input[type="range"]:focus {
   box-shadow: none;
   outline: 2px solid var(--ring);
@@ -951,6 +994,22 @@ label {
 
 .field-row > * {
   flex: 1;
+}
+
+/* settings page: heading above the llm/compute/codecs cards, one shared form */
+.settings-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-view .view-heading {
+  margin: 0;
+  font-size: 17px;
+}
+
+.settings-view .muted {
+  margin: -8px 0 0;
 }
 
 .checkbox {
@@ -1472,6 +1531,16 @@ tbody tr:nth-child(odd) {
   white-space: nowrap;
   color: var(--bad);
   font-size: 12.5px;
+}
+
+/* per-row action buttons (redo/delete); the row click selects, the buttons
+   stop propagation and act on their own episode */
+.video-table .row-actions {
+  white-space: nowrap;
+}
+
+.video-table .row-actions .ico-btn + .ico-btn {
+  margin-left: 6px;
 }
 
 .mono {

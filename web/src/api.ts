@@ -12,10 +12,18 @@ export interface HealthResponse {
 export interface Settings {
   model: string;
   base_url: string;
+  /** stored llm key fallback; the api_key_env var wins at read time */
+  api_key: string;
   api_key_env: string;
   asr_device: string;
   /** manual ffmpeg/ffprobe path override; empty = resolve from PATH */
   ffmpeg_path: string;
+  /** 7c codec family: av1, x265 or x264 */
+  codec: string;
+  /** hardware encoder first, software fallback */
+  codec_hw: boolean;
+  /** 0-10; higher is better quality, larger files */
+  codec_quality: number;
 }
 
 export interface SeasonConfig {
@@ -30,6 +38,13 @@ export interface SeasonConfig {
   system_instructions: string;
   /** prompts workflow: appended to every user prompt */
   prompt_instructions: string;
+  /** guides workflow: per-episode ranges sampled at guide-generation time */
+  text_share_min: number;
+  text_share_max: number;
+  cuts_min: number;
+  cuts_max: number;
+  character_min: number;
+  character_max: number;
   song: string;
   song_file: string;
 }
@@ -92,9 +107,27 @@ export interface InitRequest {
   system_instructions?: string;
   prompt_instructions?: string;
   character_name?: string;
+  /** per-episode on-screen-text share range sampled at run time */
+  text_share_min?: number;
+  text_share_max?: number;
+  /** per-episode camera-cuts range sampled at run time */
+  cuts_min?: number;
+  cuts_max?: number;
+  /** per-episode character-presence range sampled at run time */
+  character_min?: number;
+  character_max?: number;
 }
 
-export type Workflow = "madmom" | "audio" | "image" | "asr" | "prompts" | "caption" | "video";
+export type Workflow =
+  | "madmom"
+  | "audio"
+  | "image"
+  | "asr"
+  | "guides"
+  | "prompts"
+  | "caption"
+  | "video"
+  | "finalize";
 
 export interface RunRequest {
   workflow: Workflow;
@@ -110,8 +143,6 @@ export interface RunRequest {
   use_lyrics?: boolean;
   /** prompts/video: vocals stem as a second reference audio for lip-sync */
   ref_vocals?: boolean;
-  /** prompts: percent (0-100) of lyric cues that may become on-screen text */
-  text_share?: number;
   /** caption: hashtags used verbatim instead of auto-generated ones */
   tags?: string;
 }
@@ -172,6 +203,8 @@ export interface SeasonStatus {
   image_analysis: Record<string, boolean>;
   images: { name: string; size: number }[];
   captions_exist: boolean;
+  /** season bible + every episode guideline exist */
+  guides_exist: boolean;
   prompts_exist: boolean;
   videos: { name: string; size: number; state: string }[];
   runs: RunStatus[];
@@ -274,11 +307,38 @@ export const api = {
     return (await res.json()) as MessageResponse;
   },
 
+  /** Remove an episode's prompt (+ caption); a later prompts run recreates it. */
+  deletePrompt: (
+    account: string,
+    season: string,
+    episode: string
+  ): Promise<MessageResponse> =>
+    request(`/projects/${account}/seasons/${season}/prompts/${episode}`, { method: "DELETE" }),
+
   putPrompt: (account: string, season: string, episode: string, text: string) =>
     api.putText(`/projects/${account}/seasons/${season}/prompts/${episode}`, text),
 
   putCaption: (account: string, season: string, episode: string, text: string) =>
     api.putText(`/projects/${account}/seasons/${season}/captions/${episode}`, text),
+
+  /** Save a hand-edited season bible (server validates the JSON schema). */
+  putSeasonGuide: (account: string, season: string, guide: string): Promise<MessageResponse> =>
+    request(`/projects/${account}/seasons/${season}/guides`, {
+      method: "PUT",
+      body: guide,
+    }),
+
+  /** Save a hand-edited episode guideline (server validates the JSON schema). */
+  putEpisodeGuide: (
+    account: string,
+    season: string,
+    episode: string,
+    guide: string
+  ): Promise<MessageResponse> =>
+    request(`/projects/${account}/seasons/${season}/guides/${episode}`, {
+      method: "PUT",
+      body: guide,
+    }),
 
   /** Captured provider wire request (exact payload sent for the episode). */
   requestJson: (account: string, season: string, episode: string): Promise<string> =>
@@ -302,6 +362,12 @@ export const api = {
   /** Embedded cover image url (404 when the song carries none). */
   artworkUrl: (account: string, season: string): string =>
     `${API_PREFIX}/projects/${account}/seasons/${season}/song/artwork`,
+
+  /** Remove a video file; its manifest entry resets to ungenerated. */
+  deleteVideo: (account: string, season: string, name: string): Promise<MessageResponse> =>
+    request(`/projects/${account}/seasons/${season}/videos/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
 
   getSeasonConfig: (account: string, season: string): Promise<SeasonConfig> =>
     request(`/projects/${account}/seasons/${season}/config`),
@@ -348,8 +414,12 @@ export const api = {
   putSettings: (body: {
     model: string;
     base_url: string;
+    api_key?: string;
     asr_device?: string;
     ffmpeg_path?: string;
+    codec?: string;
+    codec_hw?: boolean;
+    codec_quality?: number;
   }): Promise<MessageResponse> =>
     request("/settings", { method: "PUT", body: JSON.stringify(body) }),
 

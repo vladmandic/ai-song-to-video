@@ -19,6 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from app import timing
+from app.config import (
+    DEFAULT_CODEC_HW,
+    DEFAULT_CODEC_NAME,
+    DEFAULT_CODEC_QUALITY,
+    CodecConfig,
+)
 from app.logger import log
 
 
@@ -74,22 +80,22 @@ def set_tool_path(path: str) -> None:
 
     Clears the resolved-tool caches so the next invocation re-resolves.
     """
-    global _FFMPEG_PATH, _FFPROBE_PATH, _AV1_ENCODER, _TOOL_OVERRIDE  # pylint: disable=global-statement
+    global _FFMPEG_PATH, _FFPROBE_PATH, _TOOL_OVERRIDE  # pylint: disable=global-statement
     if path == _TOOL_OVERRIDE:
         return
     _TOOL_OVERRIDE = path.strip()
     _FFMPEG_PATH = None
     _FFPROBE_PATH = None
-    _AV1_ENCODER = None
+    _ENCODER_CACHE.clear()  # the new binary may carry different encoders
     log.info("ffmpeg override: %s", _TOOL_OVERRIDE or "(none, PATH lookup)")
 
 
 def reset_tool_cache() -> None:
     """Drop the resolved binary caches; re-reads the override + PATH lazily."""
-    global _FFMPEG_PATH, _FFPROBE_PATH, _AV1_ENCODER  # pylint: disable=global-statement
+    global _FFMPEG_PATH, _FFPROBE_PATH  # pylint: disable=global-statement
     _FFMPEG_PATH = None
     _FFPROBE_PATH = None
-    _AV1_ENCODER = None
+    _ENCODER_CACHE.clear()
 
 
 def _ffmpeg() -> str:
@@ -1068,22 +1074,65 @@ def concat_videos(paths: list[Path], out: Path) -> Path:
     return out
 
 
-def av1_encoder() -> str:
-    """Best available AV1 encoder: av1_nvenc when present, else libsvtav1.
+# codec family -> (hardware encoder, software encoder, ffprobe codec name)
+_CODECS: dict[str, tuple[str, str, str]] = {
+    "av1": ("av1_nvenc", "libsvtav1", "av1"),
+    "x265": ("hevc_nvenc", "libx265", "hevc"),
+    "x264": ("h264_nvenc", "libx264", "h264"),
+}
 
-    Probed once per process; raises FfmpegError when neither exists.
+# output pixel format per encoder: 10-bit where the family carries it
+_PIX_FMT: dict[str, str] = {
+    "av1_nvenc": "p010le",
+    "libsvtav1": "yuv420p10le",
+    "hevc_nvenc": "p010le",
+    "libx265": "yuv420p10le",
+    "h264_nvenc": "yuv420p",
+    "libx264": "yuv420p",
+}
+
+# the 0-10 quality slider mapped onto encoder rates; lower is better, and the
+# middle step (index 5) is the pre-slider default for every encoder
+_QUALITY: dict[str, list[int]] = {
+    "av1_nvenc": [51, 46, 42, 39, 35, 32, 29, 25, 21, 17, 13],
+    "libsvtav1": [54, 49, 44, 40, 36, 32, 28, 24, 20, 16, 12],
+    "hevc_nvenc": [51, 46, 42, 39, 35, 33, 30, 27, 23, 19, 15],
+    "libx265": [45, 41, 37, 34, 31, 28, 25, 22, 19, 16, 13],
+    "h264_nvenc": [51, 46, 42, 39, 35, 32, 29, 26, 22, 18, 14],
+    "libx264": [34, 31, 28, 26, 24, 22, 20, 18, 15, 12, 9],
+}
+
+_ENCODER_CACHE: dict[str, str] = {}
+
+
+def final_codec_name(codec: str) -> str:
+    """ffprobe codec name a finished file of this family carries."""
+    return _CODECS[codec][2]
+
+
+def encoder_for(codec: str) -> str:
+    """Resolve the encoder for a codec family under the hw preference.
+
+    Hardware first (falling back to the software encoder when NVENC is absent)
+    unless hardware acceleration is off. Probed once per process per setting.
     """
-    global _AV1_ENCODER
-    if _AV1_ENCODER is not None:
-        return _AV1_ENCODER
+    if codec not in _CODECS:
+        msg = f"unsupported codec {codec!r}"
+        raise FfmpegError(msg)
+    hw_encoder, sw_encoder, _ = _CODECS[codec]
+    candidates = (hw_encoder, sw_encoder) if _CODEC_HW else (sw_encoder,)
+    cache_key = f"{codec}:{_CODEC_HW}"
+    cached = _ENCODER_CACHE.get(cache_key)
+    if cached:
+        return cached
     ensure_available()
-    encoders = run(["ffmpeg", "-hide_banner", "-nostdin", "-encoders"], summary="list encoders")
-    for candidate in ("av1_nvenc", "libsvtav1"):
-        if re.search(rf"^ V[^ ]* {candidate}", encoders, re.MULTILINE):
-            _AV1_ENCODER = candidate
-            log.info("av1 encoder=%s", candidate)
+    listing = run(["ffmpeg", "-hide_banner", "-nostdin", "-encoders"], summary="list encoders")
+    for candidate in candidates:
+        if re.search(rf"^ V[^ ]* {candidate}", listing, re.MULTILINE):
+            _ENCODER_CACHE[cache_key] = candidate
+            log.info("encoder=%s (%s)", candidate, "hw" if candidate == hw_encoder else "software")
             return candidate
-    msg = "no AV1 encoder found (neither av1_nvenc nor libsvtav1)"
+    msg = f"no encoder found for {codec} (tried {', '.join(candidates)})"
     raise FfmpegError(msg)
 
 
@@ -1119,29 +1168,45 @@ def mux_audio(video: Path, audio: Path, out: Path) -> Path:
     return out
 
 
-_AV1_ENCODER: str | None = None
+# project codec settings (set_codecs)
+_CODEC_NAME = DEFAULT_CODEC_NAME
+_CODEC_HW = DEFAULT_CODEC_HW
+_CODEC_QUALITY = DEFAULT_CODEC_QUALITY
 
 
-def compress_args(src: Path, out: Path, encoder: str) -> list[str]:
-    """AV1 re-encode command (TASK.md 7c defaults; audio stream copied)."""
-    if encoder == "av1_nvenc":
-        codec = [
+def set_codecs(cfg: CodecConfig) -> None:
+    """Apply the project 7c codec settings for later compress runs."""
+    global _CODEC_NAME, _CODEC_HW, _CODEC_QUALITY
+    cfg.validate()
+    _CODEC_NAME = cfg.codec
+    _CODEC_HW = cfg.hw
+    _CODEC_QUALITY = cfg.quality
+
+
+def compress_args(src: Path, out: Path, encoder: str, quality: int | None = None) -> list[str]:
+    """7c re-encode command: encoder flags + the quality slider's rate value."""
+    if encoder not in _QUALITY:
+        msg = f"unsupported encoder {encoder!r}"
+        raise FfmpegError(msg)
+    step = _CODEC_QUALITY if quality is None else quality
+    rate = str(_QUALITY[encoder][step])
+    pix_fmt = _PIX_FMT[encoder]
+    if encoder.endswith("_nvenc"):
+        flags = [
             "-c:v",
-            "av1_nvenc",
+            encoder,
             "-preset",
             "p7",
             "-tune",
             "hq",
-            "-multipass",
-            "fullres",
             "-rc",
             "vbr",
             "-cq",
-            "35",
+            rate,
             "-b:v",
             "0",
             "-pix_fmt",
-            "p010le",
+            pix_fmt,
             "-spatial-aq",
             "1",
             "-temporal-aq",
@@ -1151,20 +1216,23 @@ def compress_args(src: Path, out: Path, encoder: str) -> list[str]:
             "-rc-lookahead",
             "32",
         ]
+        if encoder == "av1_nvenc":
+            flags += ["-multipass", "fullres"]
     elif encoder == "libsvtav1":
-        codec = ["-c:v", "libsvtav1", "-preset", "6", "-crf", "32", "-pix_fmt", "yuv420p10le"]
-    else:
-        msg = f"unsupported AV1 encoder {encoder!r}"
-        raise FfmpegError(msg)
-    return ["ffmpeg", *BASE_FLAGS, "-y", "-i", str(src), *codec, "-c:a", "copy", str(out)]
+        flags = ["-c:v", encoder, "-preset", "6", "-crf", rate, "-pix_fmt", pix_fmt]
+    elif encoder == "libx265":
+        flags = ["-c:v", encoder, "-preset", "medium", "-crf", rate, "-pix_fmt", pix_fmt]
+    else:  # libx264
+        flags = ["-c:v", encoder, "-preset", "medium", "-crf", rate, "-pix_fmt", pix_fmt]
+    return ["ffmpeg", *BASE_FLAGS, "-y", "-i", str(src), *flags, "-c:a", "copy", str(out)]
 
 
-def compress_av1(src: Path, out: Path, encoder: str = "") -> Path:
-    """Workflow 7c: re-encode to AV1 (defaults from TASK.md 7c)."""
+def compress(src: Path, out: Path, codec: str = "") -> Path:
+    """Workflow 7c: re-encode under the configured codec family."""
     ensure_available()
-    enc = encoder or av1_encoder()
+    enc = encoder_for(codec or _CODEC_NAME)
     run(
         compress_args(src, out, enc),
-        summary=f'compress AV1: encoder={enc} video="{out.name}"',
+        summary=(f'compress: encoder={enc} quality={_CODEC_QUALITY}/10 video="{out.name}"'),
     )
     return out
