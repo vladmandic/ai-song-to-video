@@ -174,7 +174,7 @@ class TestBurnArgv:
         filter_complex = fake_run.calls[0]
         filter_complex = filter_complex[filter_complex.index("-filter_complex") + 1]
         # scale is the width fraction itself: 0.25 -> iw*0.25, never /100
-        assert "scale=iw*0.25:-2" in filter_complex
+        assert "scale2ref=w='iw*0.25':h=-2" in filter_complex
 
     def test_random_position_uses_seeded_percent(self, tmp_path: Path, fake_run: FakeRun):
         src, dst, image = tmp_path / "s.mp4", tmp_path / "d.mp4", tmp_path / "w.png"
@@ -184,8 +184,46 @@ class TestBurnArgv:
         wm.burn_watermark(src, dst, image, options, seed="e01")
         argv = fake_run.calls[0]
         filter_complex = argv[argv.index("-filter_complex") + 1]
-        # the random variant keeps the mark inside the frame via the min() width
-        assert "min(iw" in filter_complex
+        # the random variant keeps the mark inside the frame via the min()
+        # width; scale2ref is the only filter that accepts the main_w var here
+        assert "scale2ref=w='min(iw,main_w*0.1)':h=-2" in filter_complex
+
+    def test_scaled_mark_and_render_pads_feed_the_overlay(self, tmp_path: Path, fake_run: FakeRun):
+        src, dst, image = tmp_path / "s.mp4", tmp_path / "d.mp4", tmp_path / "w.png"
+        src.write_bytes(b"x")
+        image.write_bytes(b"y")
+        options = {"scale": 0.1, "position": "center"}
+        wm.burn_watermark(src, dst, image, options, seed="e01")
+        filter_complex = fake_run.calls[0]
+        filter_complex = filter_complex[filter_complex.index("-filter_complex") + 1]
+        # scale2ref pad 0 is the scaled mark, pad 1 the untouched render;
+        # BOTH pads must be consumed, main first into the overlay
+        assert "[0:v]scale2ref=" in filter_complex
+        assert "[wm][mv];" in filter_complex
+        assert "[mv][wm]overlay=" in filter_complex
+
+    def test_opacity_applies_an_alpha_step(self, tmp_path: Path, fake_run: FakeRun):
+        src, dst, image = tmp_path / "s.mp4", tmp_path / "d.mp4", tmp_path / "w.png"
+        src.write_bytes(b"x")
+        image.write_bytes(b"y")
+        options = {"scale": 0.1, "opacity": 0.3, "position": "center"}
+        wm.burn_watermark(src, dst, image, options, seed="e01")
+        filter_complex = fake_run.calls[0]
+        filter_complex = filter_complex[filter_complex.index("-filter_complex") + 1]
+        # below full opacity the mark carries an explicit alpha step
+        assert "format=rgba,colorchannelmixer=aa=0.3[wm0];" in filter_complex
+        assert "[wm0][0:v]scale2ref=" in filter_complex
+
+    def test_full_opacity_omits_the_alpha_step(self, tmp_path: Path, fake_run: FakeRun):
+        src, dst, image = tmp_path / "s.mp4", tmp_path / "d.mp4", tmp_path / "w.png"
+        src.write_bytes(b"x")
+        image.write_bytes(b"y")
+        options = {"scale": 0.1, "opacity": 1.0, "position": "center"}
+        wm.burn_watermark(src, dst, image, options, seed="e01")
+        filter_complex = fake_run.calls[0]
+        filter_complex = filter_complex[filter_complex.index("-filter_complex") + 1]
+        assert "colorchannelmixer" not in filter_complex
+        assert "[1:v][0:v]scale2ref=" in filter_complex
 
 
 class TestEpisodeWatermarked:
@@ -329,6 +367,35 @@ class TestBurnSource:
         # the new render is the untouched original now and the burn source
         assert provider_path(dirs).read_bytes() == b"second-render"
         assert burn_source(fake_run.calls[-1]) == raw
+
+    def test_missing_backup_restored_from_premark(self, tmp_path: Path, fake_run: FakeRun):
+        dirs = make_dirs(tmp_path)
+        image_path(dirs)
+        provider_path(dirs).write_bytes(b"provider-original")
+        raw = raw_path(dirs)
+        raw.write_bytes(b"enhanced-render")
+        self.write_dlss_record(dirs)
+        wm.watermark_episode(Cfg(), dirs, "e01", force=False)
+        # a manual cleanup removed the provider backup while the raw already
+        # carries the mark: the surviving premark is the untouched source, so
+        # it must be restored as the backup instead of baking the mark into
+        # the "original" by copying the marked raw
+        provider_path(dirs).unlink()
+        wm.watermark_episode(Cfg(), dirs, "e01", force=True)
+        assert provider_path(dirs).read_bytes() == b"enhanced-render"
+        assert burn_source(fake_run.calls[-1]) == self.premark_path(dirs)
+
+    def test_missing_backup_without_premark_copies_the_raw(self, tmp_path: Path, fake_run: FakeRun):
+        dirs = make_dirs(tmp_path)
+        image_path(dirs)
+        raw = raw_path(dirs)
+        raw.write_bytes(b"provider-render")
+        wm.watermark_episode(Cfg(), dirs, "e01", force=False)
+        provider_path(dirs).unlink()
+        # no premark survives, so the only available copy is the (marked) raw
+        wm.watermark_episode(Cfg(), dirs, "e01", force=True)
+        assert provider_path(dirs).is_file()
+        assert provider_path(dirs).read_bytes() == b"burned"
 
     def test_plain_render_burns_from_provider_backup(self, tmp_path: Path, fake_run: FakeRun):
         dirs = make_dirs(tmp_path)

@@ -48,7 +48,15 @@ def load_insight_genre(analysis_dir: Path) -> str:
     if not path.is_file():
         log.info('no insights.json in dir="%s"; using genre "auto"', analysis_dir)
         return "auto"
-    insights = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        insights = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        # a corrupt/unreadable insights file must not abort the ASR workflow
+        log.warning('%s: invalid JSON (%s); using genre "auto"', path.name, exc)
+        return "auto"
+    if not isinstance(insights, dict):
+        log.warning('%s: not a JSON object; using genre "auto"', path.name)
+        return "auto"
     genre = str(insights.get("genre", "") or "auto")
     return genre
 

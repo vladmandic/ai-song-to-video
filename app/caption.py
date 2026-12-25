@@ -121,6 +121,13 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
                 capture=dirs["prompt"],
             )
             text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
+            # the caption + its sha sidecar are part of the same per-episode
+            # failure envelope: an unwritable prompt dir fails this episode
+            # only, never the whole season loop
+            out.write_text(text + "\n", encoding="utf-8")
+            caption_sha_path(dirs["prompt"], cfg.season, episode_id).write_text(
+                prompt_sha256(prompt_file) + "\n", encoding="utf-8"
+            )
         # a malformed prompt file or an unwritable directory fails this
         # episode only; the season continues like the other per-episode paths
         except (llm_tools.LlmError, ValueError, OSError) as exc:
@@ -129,10 +136,6 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
             done += 1
             progress.report(done, steps, f"{episode_id} failed")
             continue
-        out.write_text(text + "\n", encoding="utf-8")
-        caption_sha_path(dirs["prompt"], cfg.season, episode_id).write_text(
-            prompt_sha256(prompt_file) + "\n", encoding="utf-8"
-        )
         log.info("caption %s -> %s: '%s'", episode_id, out.name, text)
         done += 1
         progress.report(done, steps, f"{episode_id} caption")

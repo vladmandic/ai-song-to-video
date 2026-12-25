@@ -79,6 +79,14 @@ class TestValidateResult:
         with pytest.raises(ValueError, match="beats"):
             validate_madmom_result(_grid(beats=[]))
 
+    def test_mixed_type_beats_rejected(self):
+        # the old filter-based check let a mixed grid through and crashed
+        # float() downstream when consumers parsed the beats
+        with pytest.raises(ValueError, match="beats"):
+            validate_madmom_result(_grid(beats=[0.5, "1.0"]))
+        with pytest.raises(ValueError, match="downbeats"):
+            validate_madmom_result(_grid(downbeats=[0.5, True]))
+
     def test_bad_bar_length(self):
         with pytest.raises(ValueError, match="bar_length_sec"):
             validate_madmom_result(_grid(bar_length_sec=0.0))
@@ -189,3 +197,55 @@ class TestLoadBeats:
         (analysis_dir / "madmom.json").write_text(json.dumps(_grid()), encoding="utf-8")
         assert song_sha(song) != "stale-sha"
         assert load_madmom_beats({"analysis": analysis_dir}, song) == {}
+
+
+class TestLoadFreshArtifact:
+    """The prompt-stage merge gate: only trust an artifact whose recorded
+    song sha still matches the season's song."""
+
+    def _write(self, tmp_path, song_bytes: bytes, sha: str | None):
+        import json
+
+        analysis = tmp_path / "analysis"
+        analysis.mkdir()
+        song = tmp_path / "song.mp3"
+        song.write_bytes(song_bytes)
+        (analysis / "madmom.json").write_text(json.dumps(_grid()), encoding="utf-8")
+        if sha is not None:
+            (analysis / SONG_SHA_NAME).write_text(sha + "\n", encoding="utf-8")
+        return analysis / "madmom.json", song
+
+    def test_fresh_when_sha_matches(self, tmp_path):
+        from app.madmom import load_fresh_artifact, song_sha
+
+        path, song = self._write(tmp_path, b"audio", None)
+        (path.parent / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
+        data = load_fresh_artifact(path, song)
+        assert data is not None and data["bpm"] == 120.0
+
+    def test_stale_song_ignored(self, tmp_path):
+        from app.madmom import load_fresh_artifact
+
+        path, song = self._write(tmp_path, b"audio", "older-song-sha")
+        assert load_fresh_artifact(path, song) is None
+
+    def test_missing_sha_sidecar_ignored(self, tmp_path):
+        from app.madmom import load_fresh_artifact
+
+        path, song = self._write(tmp_path, b"audio", None)
+        assert load_fresh_artifact(path, song) is None
+
+    def test_missing_song_ignored(self, tmp_path):
+        from app.madmom import load_fresh_artifact
+
+        path, song = self._write(tmp_path, b"audio", "some-sha")
+        song.unlink()
+        assert load_fresh_artifact(path, song) is None
+
+    def test_corrupt_artifact_ignored(self, tmp_path):
+        from app.madmom import load_fresh_artifact, song_sha
+
+        path, song = self._write(tmp_path, b"audio", None)
+        (path.parent / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
+        path.write_text("{not json", encoding="utf-8")
+        assert load_fresh_artifact(path, song) is None

@@ -10,6 +10,7 @@ from app.prompts import (
     BODY_SEP,
     extract_lyric_hints,
     parse_timecode_seconds,
+    prompt_is_stale,
     render_prompt,
     split_prompt,
     validate_sequences,
@@ -678,3 +679,51 @@ class TestSeasonInstructions:
             {"summary": "x", "beats": ["b"]},
         )
         assert "Prompt hints: (none given)" in prompt
+
+
+class TestPromptStale:
+    """Reuse skips must verify the existing file describes the current episode.
+
+    A song swap moves every cut while the old prompt files stay behind; the
+    run must regenerate them instead of staying coherently stale.
+    """
+
+    def _entry(self, **overrides):
+        entry = {"id": "e01", "file": "e01-x.mp3", "start": 0.0, "end": 15.0}
+        entry.update(overrides)
+        return entry
+
+    def _write(self, tmp_path, entry):
+        path = tmp_path / "s01-e01.txt"
+        path.write_text(
+            render_prompt(
+                "acc",
+                "s01",
+                str(entry["id"]),
+                str(entry["file"]),
+                float(entry["start"]),
+                float(entry["end"]),
+                FakeCfg(),
+                [_seq(0.0, 5.0), _seq(5.0, 10.0), _seq(10.0, 15.0)],
+                [],
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    def test_matching_file_not_stale(self, tmp_path):
+        entry = self._entry()
+        assert not prompt_is_stale(self._write(tmp_path, entry), entry)
+
+    def test_moved_span_is_stale(self, tmp_path):
+        entry = self._entry(start=1.0, end=16.0)
+        assert prompt_is_stale(self._write(tmp_path, self._entry()), entry)
+
+    def test_swapped_source_is_stale(self, tmp_path):
+        entry = self._entry(file="new-song-e01.mp3")
+        assert prompt_is_stale(self._write(tmp_path, self._entry()), entry)
+
+    def test_corrupt_file_is_stale(self, tmp_path):
+        path = tmp_path / "s01-e01.txt"
+        path.write_text("no header separator anywhere", encoding="utf-8")
+        assert prompt_is_stale(path, self._entry())

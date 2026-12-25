@@ -113,14 +113,17 @@ def validate_madmom_result(data: Any) -> dict[str, Any]:
     if not 1 <= beats_per_bar <= 12:
         msg = f"madmom beats_per_bar {beats_per_bar!r} outside 1..12"
         raise ValueError(msg)
-    if not isinstance(data["beats"], list) or not _as_float_list(data["beats"]):
+
+    # every element must be numeric: a hand-edited or foreign artifact with
+    # stringified values passed the old filter-based check but crashed
+    # float() downstream (downbeats always had the all-elements check)
+    def _all_numeric(seq: Any) -> bool:
+        return all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in seq)
+
+    if not isinstance(data["beats"], list) or not data["beats"] or not _all_numeric(data["beats"]):
         msg = "madmom beats must be a non-empty numeric array"
         raise ValueError(msg)
-    # every element must be numeric: a hand-edited or foreign artifact with
-    # stringified values passed this check but crashed float() downstream
-    if not isinstance(data["downbeats"], list) or not all(
-        isinstance(value, (int, float)) and not isinstance(value, bool) for value in data["downbeats"]
-    ):
+    if not isinstance(data["downbeats"], list) or not _all_numeric(data["downbeats"]):
         msg = "madmom downbeats must be a numeric array"
         raise ValueError(msg)
     bar_length = data["bar_length_sec"]
@@ -204,6 +207,31 @@ def load_artifact(path: Path) -> dict[str, Any] | None:
         return validate_madmom_result(data)
     except (json.JSONDecodeError, OSError, ValueError):
         return None
+
+
+def load_fresh_artifact(path: Path, song: Path) -> dict[str, Any] | None:
+    """Consumer helper: artifact dict, or None when missing/corrupt/STALE.
+
+    Unlike `load_artifact` this only trusts the artifact when the recorded
+    song sha matches *song*, so a season pointing at a different song never
+    silently merges telemetry from the previous one.
+    """
+    if not path.is_file() or not song.is_file():
+        return None
+    sha_path = path.parent / SONG_SHA_NAME
+    try:
+        expected = sha_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not expected:
+        return None
+    try:
+        if song_sha(song) != expected:
+            log.info('madmom artifact stale for "%s" (song sha differs); ignoring', path.name)
+            return None
+    except OSError:
+        return None
+    return load_artifact(path)
 
 
 def madmom(root: Path, account: str, season: str, force: bool) -> int:

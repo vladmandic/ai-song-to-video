@@ -345,19 +345,18 @@ def create_app(project_root: Path) -> FastAPI:
             except OSError:  # deleted between glob and stat: sort it last
                 return 0.0
 
-        # season dirs are any named subdirectory carrying a config.json
-        for season_dir in sorted((d for d in base.iterdir() if (d / "config.json").is_file()), reverse=True):
+        # season dirs are any named subdirectory carrying a config.json; pool
+        # the candidates across ALL of them first - the account-level image is
+        # the newest char-* anywhere, not merely the first season's newest
+        candidates: list[Path] = []
+        for season_dir in (d for d in base.iterdir() if (d / "config.json").is_file()):
             image_dir = season_dirs(root, account, season_dir.name)["image"]
             # images only: ARTIFACT_SUFFIXES also covers .json/.txt, and a
             # stray char-notes.txt must not be served as the character image
-            candidates = sorted(
-                (p for p in image_dir.glob("char-*") if p.suffix.lower() in IMAGE_SUFFIXES),
-                key=_mtime,
-                reverse=True,
-            )
-            for path in candidates:
-                if path.is_file():
-                    return FileResponse(path)
+            candidates.extend(p for p in image_dir.glob("char-*") if p.suffix.lower() in IMAGE_SUFFIXES)
+        for path in sorted(candidates, key=_mtime, reverse=True):
+            if path.is_file():
+                return FileResponse(path)
         raise HTTPException(status_code=404, detail="no character image for this account")
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons")
@@ -760,8 +759,9 @@ def create_app(project_root: Path) -> FastAPI:
             data = config.load_json(path)
         except ConfigError as exc:
             raise HTTPException(status_code=400, detail=f"unreadable season config: {exc}") from exc
-        # absent optional keys (episode plan) stay untouched on disk
-        updates = {k: v for k, v in body.model_dump().items() if v is not None}
+        # only fields the caller actually sent are updated on disk: a partial
+        # PUT must not reset the omitted ones to their model defaults
+        updates = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
         # pylint: disable=protected-access
         try:
             config._validate_season_fields(path, updates)
@@ -779,6 +779,14 @@ def create_app(project_root: Path) -> FastAPI:
         llm = llm if isinstance(llm, dict) else {}
         codecs = data.get("codecs")
         codecs = codecs if isinstance(codecs, dict) else {}
+
+        def _as_int(value: Any, fallback: int) -> int:
+            # a hand-edited or corrupt stored value must not 500 the page
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return fallback
+
         return {
             "model": str(llm.get("model", config.DEFAULT_LLM_MODEL)),
             "base_url": str(llm.get("base_url", config.DEFAULT_LLM_BASE_URL)),
@@ -788,7 +796,7 @@ def create_app(project_root: Path) -> FastAPI:
             "ffmpeg_path": str(data.get("ffmpeg_path", config.DEFAULT_FFMPEG_PATH)),
             "codec": str(codecs.get("codec", config.DEFAULT_CODEC_NAME)),
             "codec_hw": bool(codecs.get("hw", config.DEFAULT_CODEC_HW)),
-            "codec_quality": int(codecs.get("quality", config.DEFAULT_CODEC_QUALITY)),
+            "codec_quality": _as_int(codecs.get("quality"), config.DEFAULT_CODEC_QUALITY),
         }
 
     @app.put(f"{API_PREFIX}/settings", response_model=models.MessageResponse)
@@ -800,26 +808,49 @@ def create_app(project_root: Path) -> FastAPI:
         if data.get("version") != config.CONFIG_VERSION:
             data["version"] = config.CONFIG_VERSION
         llm = data.get("llm")
-        data["llm"] = {
-            **(llm if isinstance(llm, dict) else {}),
-            "model": body.model,
-            "base_url": body.base_url,
-            "api_key_fallback": body.api_key,
-        }
-        # device: rename of asr_device; the legacy key is migrated on save
-        data.pop("asr_device", None)
-        data["device"] = body.device
-        data["ffmpeg_path"] = body.ffmpeg_path
-        data["codecs"] = {
-            "codec": body.codec,
-            "hw": body.codec_hw,
-            "quality": body.codec_quality,
-        }
-        # apply immediately (and drop the cached encoder probe) so the new
-        # tool path / codec settings affect workflows without a server restart
-        ffmpeg_tools.set_tool_path(body.ffmpeg_path)
-        ffmpeg_tools.set_codecs(config.CodecConfig(codec=body.codec, hw=body.codec_hw, quality=body.codec_quality))
+        codecs = data.get("codecs")
+        llm = dict(llm) if isinstance(llm, dict) else {}
+        codecs = dict(codecs) if isinstance(codecs, dict) else {}
+        # partial updates: every omitted field keeps the stored value
+        updates = body.model_dump(exclude_unset=True)
+        for key in ("model", "base_url"):
+            if key in updates:
+                llm[key] = updates[key]
+        if "api_key" in updates:
+            llm["api_key_fallback"] = updates["api_key"]
+        if "device" in updates:
+            # rename of asr_device; the legacy key is migrated on save
+            data.pop("asr_device", None)
+            data["device"] = updates["device"]
+        if "ffmpeg_path" in updates:
+            data["ffmpeg_path"] = updates["ffmpeg_path"]
+        # codecs: canonical 3-key block; a supplied codec field rewrites the
+        # whole block (dropping legacy encoder/crf keys), omitted codec fields
+        # keep their stored values, and an untouched block stays as-is
+        codec_fields = {"codec": "codec", "codec_hw": "hw", "codec_quality": "quality"}
+        supplied = {stored: updates[body_key] for body_key, stored in codec_fields.items() if body_key in updates}
+        if supplied:
+            codecs = {
+                "codec": supplied.get("codec", codecs.get("codec") or config.DEFAULT_CODEC_NAME),
+                "hw": supplied.get("hw", codecs.get("hw", config.DEFAULT_CODEC_HW)),
+                "quality": supplied.get("quality", codecs.get("quality", config.DEFAULT_CODEC_QUALITY)),
+            }
+        data["llm"] = llm
+        data["codecs"] = codecs
+        # save FIRST: a failed write must not leave the live tool path/codecs
+        # applied while the config on disk still says otherwise
         await asyncio.to_thread(config.save_config, path, data)
+        # apply immediately (and drop the cached encoder probe) so the new
+        # settings affect workflows without a server restart; env still wins
+        # over the stored ffmpeg override, matching the startup resolution
+        ffmpeg_tools.set_tool_path(os.environ.get("SOCIALS_FFMPEG_PATH") or str(data.get("ffmpeg_path") or ""))
+        ffmpeg_tools.set_codecs(
+            config.CodecConfig(
+                codec=str(codecs.get("codec") or config.DEFAULT_CODEC_NAME),
+                hw=bool(codecs.get("hw", config.DEFAULT_CODEC_HW)),
+                quality=int(codecs.get("quality", config.DEFAULT_CODEC_QUALITY)),
+            )
+        )
         return models.MessageResponse(message="saved settings (env overrides still win): llm + compute + codecs")
 
     @app.get(

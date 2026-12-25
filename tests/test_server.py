@@ -106,6 +106,19 @@ class TestRunRegistry:
         assert len(registry.list_for("acc")) == 2
         assert len(registry.list_for("acc", "s02")) == 1
 
+    def test_lost_run_survives_the_worker_unwind(self, tmp_path: Path):
+        registry = RunRegistry(tmp_path)
+        run = registry.create("caption", "acc", "s01")
+        registry.update(run.id, "running")
+        assert registry.abort_all() == 1
+        assert registry.runs[run.id].status == "lost"
+        # the unwinding worker reports its (meaningless) late outcomes: they
+        # must not overwrite the "lost" status a re-trigger resumes from
+        registry.update(run.id, "failed", "cancelled by user")
+        registry.update(run.id, "succeeded")
+        assert registry.runs[run.id].status == "lost"
+        assert "server shut down" in registry.runs[run.id].error
+
     def test_malformed_run_records_dropped_on_load(self, tmp_path: Path):
         (tmp_path / "runs.json").write_text(
             json.dumps(
@@ -209,6 +222,65 @@ class TestEndpoints:
             response = client.put("/api/v1/settings", json={**base, **patch})
             assert response.status_code == 422, patch
 
+    def test_settings_partial_put_keeps_the_other_fields(self, client: TestClient):
+        client.put(
+            "/api/v1/settings",
+            json={
+                "model": "m1",
+                "base_url": "http://localhost:8080",
+                "api_key": "stored",
+                "device": "cpu",
+                "ffmpeg_path": "/stored/ffmpeg",
+                "codec": "x265",
+                "codec_hw": True,
+                "codec_quality": 7,
+            },
+        )
+        response = client.put("/api/v1/settings", json={"model": "m2"})
+        assert response.status_code == 200
+        body = client.get("/api/v1/settings").json()
+        assert body["model"] == "m2"
+        assert body["api_key"] == "stored"
+        assert body["device"] == "cpu"
+        assert body["ffmpeg_path"] == "/stored/ffmpeg"
+        assert body["codec"] == "x265"
+        assert body["codec_quality"] == 7
+
+    def test_settings_env_wins_over_stored_ffmpeg_path(self, project: Path, client: TestClient, monkeypatch):
+        from app import ffmpeg as ffmpeg_tools
+
+        monkeypatch.setenv("SOCIALS_FFMPEG_PATH", "/env/ffmpeg")
+        response = client.put("/api/v1/settings", json={"ffmpeg_path": "/stored/ffmpeg"})
+        assert response.status_code == 200
+        # the live tool path honours the env override, the disk keeps the stored one
+        assert ffmpeg_tools._TOOL_OVERRIDE == "/env/ffmpeg"  # pylint: disable=protected-access
+        saved = json.loads((project / "config.json").read_text(encoding="utf-8"))
+        assert saved["ffmpeg_path"] == "/stored/ffmpeg"
+
+    def test_settings_corrupt_stored_quality_degrades(self, project: Path, client: TestClient):
+        (project / "config.json").write_text(
+            json.dumps({"version": 1, "llm": {}, "codecs": {"quality": "eight"}}),
+            encoding="utf-8",
+        )
+        body = client.get("/api/v1/settings").json()
+        assert body["codec_quality"] == config.DEFAULT_CODEC_QUALITY
+
+    def test_season_config_partial_put_keeps_omitted_fields(self, project: Path, client: TestClient):
+        path = project / "acc" / "s01" / "config.json"
+        path.write_text(
+            json.dumps({"version": 1, "prompt_hints": "keep me", "text_share_max": 90}),
+            encoding="utf-8",
+        )
+        response = client.put(
+            "/api/v1/projects/acc/seasons/s01/config",
+            json={"provider": "pixverse", "provider_model": "v7", "resolution": "1080p", "aspect_ratio": "9:16"},
+        )
+        assert response.status_code == 200
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["prompt_hints"] == "keep me"  # omitted fields survive the PUT
+        assert saved["text_share_max"] == 90
+        assert saved["provider"] == "pixverse"
+
     def test_season_status(self, client: TestClient):
         response = client.get("/api/v1/projects/acc/seasons/s01/status")
         assert response.status_code == 200
@@ -251,6 +323,23 @@ class TestEndpoints:
         assert response.json() == ["s01"]
         missing = client.get("/api/v1/projects/nope/seasons")
         assert missing.status_code == 404
+
+    def test_character_image_pooled_across_seasons(self, project: Path, client: TestClient):
+        import os
+
+        first = config.season_dirs(project, "acc", "s01")["image"]
+        second = config.season_dirs(project, "acc", "s02")
+        second["base"].mkdir(parents=True)
+        (second["base"] / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+        old = first / "char-old.png"
+        old.write_bytes(b"old")
+        os.utime(old, (0, 0))  # strictly older than anything created below
+        new = second["image"] / "char-new.png"
+        new.parent.mkdir(parents=True)
+        new.write_bytes(b"new")
+        response = client.get("/api/v1/projects/acc/character")
+        assert response.status_code == 200
+        assert response.content == b"new"  # the newest image wins account-wide
 
     def test_unknown_season_404(self, client: TestClient):
         response = client.get("/api/v1/projects/acc/seasons/s09/status")
@@ -637,3 +726,17 @@ class TestApiModels:
 
         with pytest.raises(ValidationError):
             InitRequest(account="BAD NAME!", season="s01", audio="a", image="b")
+
+    def test_episode_duration_matches_the_config_range(self):
+        from app.api_models import InitRequest, SeasonConfigRequest
+        from pydantic import ValidationError
+
+        # (0, 600] like config._validate_season_fields: the UI must be able to
+        # PUT what the config itself accepts
+        assert InitRequest(season="s01", audio="a", image="b", episode_duration=120).episode_duration == 120
+        season = SeasonConfigRequest(
+            provider="p", provider_model="m", resolution="1080p", aspect_ratio="9:16", episode_duration=600
+        )
+        assert season.episode_duration == 600
+        with pytest.raises(ValidationError):
+            InitRequest(season="s01", audio="a", image="b", episode_duration=601)

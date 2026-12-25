@@ -163,18 +163,33 @@ def finalize(
     # BEFORE the mux/compress plan, so a re-burn re-runs finalize and a
     # disabled watermark leaves untouched raws alone
     if cfg.watermark_enabled:
+        wm_options = watermark_tools.watermark_options(cfg)
         for episode, entry in manifest.entries.items():
             if episode not in targets or entry.status != "completed" or not entry.file:
                 continue
-            raw_path = dirs[video_tools.RAW_DIR] / entry.file
-            if not raw_path.is_file():
-                continue
-            was_final = entry.compress == "done"
-            if watermark_tools.watermark_episode(cfg, dirs, episode, force) and was_final and not force:
-                # the raw just changed under delivered entries: re-mux and
-                # re-compress them on this run
-                entry.compress = "pending"
-                entry.compress_error = ""
+            try:
+                raw_path = dirs[video_tools.RAW_DIR] / entry.file
+                if not raw_path.is_file():
+                    continue
+                # the sidecar check BEFORE the pass separates "the raw carries
+                # this watermark already" from "the pass just burned it": only
+                # an actual change under a delivered entry re-arms compress,
+                # so unchanged runs never rewrite every final video
+                was_final = entry.compress == "done"
+                was_watermarked = watermark_tools.episode_watermarked(dirs, wm_options, entry.file)
+                if (
+                    watermark_tools.watermark_episode(cfg, dirs, episode, force)
+                    and was_final
+                    and not was_watermarked
+                    and not force
+                ):
+                    entry.compress = "pending"
+                    entry.compress_error = ""
+            # one bad episode must not abort the season here either: the
+            # entry keeps its current state and the finalize plan below
+            # decides what (if anything) to redo
+            except OSError as exc:
+                log.error("%s: watermark step failed: %s", episode, exc)
     todo: list[tuple[str, video_tools.EpisodeEntry]] = []
     for episode in targets:
         entry = manifest.entries.get(episode)

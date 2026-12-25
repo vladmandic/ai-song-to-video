@@ -145,9 +145,10 @@ class RunRegistry:
             run = self.runs.get(run_id)
             if run is None:
                 return
-            # a cancelled run already recorded "cancelled by user": the worker
-            # unwinding afterwards must not overwrite its reason
-            if run.status == "failed" and run.error == "cancelled by user":
+            # a cancelled or lost run already recorded its terminal reason:
+            # the worker unwinding afterwards must not overwrite it (a re-
+            # trigger resumes lost runs, so their late outcome is meaningless)
+            if run.status == "lost" or (run.status == "failed" and run.error == "cancelled by user"):
                 return
             run.status = status
             run.error = error

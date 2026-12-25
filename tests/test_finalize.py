@@ -6,6 +6,9 @@ post-processing split out of the video workflow."""
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 from app import finalize as finalize_module
 from app import video as video_module
 from app.video import EpisodeEntry
@@ -146,3 +149,99 @@ class TestFinalizeEpisode:
         finalize_module.finalize_episode(self.Cfg(), dirs, entry, "e01", episodes, True)
         assert entry.compress == "skipped"
         assert (tmp_path / "s01-e01.mp4").is_file()
+
+
+class TestWatermarkPass:
+    """finalize()'s 7a pre-burn: compress re-arms only on an actual change,
+    and one failing episode never aborts the season."""
+
+    class Cfg:
+        season = "s01"
+        watermark_enabled = True
+
+    def _setup(self, tmp_path, episodes: list[str]) -> dict[str, Any]:
+        cfg_mod = finalize_module.config
+        (tmp_path / "config.json").write_text(json.dumps({"version": cfg_mod.CONFIG_VERSION}), encoding="utf-8")
+        season_dir = tmp_path / "acct" / "s01"
+        season_dir.mkdir(parents=True)
+        (season_dir / "config.json").write_text(json.dumps({"version": cfg_mod.CONFIG_VERSION}), encoding="utf-8")
+        dirs = cfg_mod.season_dirs(tmp_path, "acct", "s01")
+        dirs["analysis"].mkdir(parents=True)
+        (dirs["analysis"] / "episodes.json").write_text(
+            json.dumps({"episodes": [{"id": ep} for ep in episodes]}), encoding="utf-8"
+        )
+        dirs["video"].mkdir(parents=True)
+        dirs["raw"].mkdir(parents=True)
+        manifest = video_module.Manifest()
+        for episode in episodes:
+            entry = manifest.entry(episode)
+            entry.status = "completed"
+            entry.file = f"s01-{episode}.mp4"
+            entry.compress = "done"
+            (dirs[video_module.RAW_DIR] / entry.file).write_bytes(b"render")
+            (dirs["video"] / entry.file).write_bytes(b"final")
+        video_module.save_manifest(dirs, manifest)
+        return dirs
+
+    def _arm(self, tmp_path, monkeypatch, watermarked: dict[str, bool], burn) -> None:
+        monkeypatch.setattr(finalize_module, "load_season_config", lambda root, account, season: self.Cfg())
+        monkeypatch.setattr(finalize_module, "finalize_episode", lambda *a, **k: None)
+        wm_tools = finalize_module.watermark_tools
+        monkeypatch.setattr(wm_tools, "watermark_options", lambda cfg: {"position": "bottom/right", "scale": 0.1})
+        monkeypatch.setattr(wm_tools, "episode_watermarked", lambda dirs, options, file: watermarked[file])
+        monkeypatch.setattr(wm_tools, "watermark_episode", lambda cfg, dirs, episode, force: burn(episode))
+        # the mux/compress plan below: every entry is already up to date
+        monkeypatch.setattr(video_module, "is_final", lambda _p: True)
+        monkeypatch.setattr(video_module, "maybe_concat_full", lambda *a, **k: None)
+        prog = finalize_module.progress
+        monkeypatch.setattr(prog, "begin", lambda *a, **k: None)
+        monkeypatch.setattr(prog, "current", lambda: None)
+        monkeypatch.setattr(prog, "report", lambda *a, **k: None)
+
+    def _finalize(self, tmp_path, force: bool = False) -> int:
+        monkey = finalize_module
+        return monkey.finalize(tmp_path, "acct", "s01", force, "", False)
+
+    def test_already_watermarked_keeps_compress_done(self, tmp_path, monkeypatch) -> None:
+        self._setup(tmp_path, ["e01"])
+        self._arm(tmp_path, monkeypatch, {"s01-e01.mp4": True}, lambda episode: True)
+        assert self._finalize(tmp_path) == 0
+        dirs = finalize_module.config.season_dirs(tmp_path, "acct", "s01")
+        entry = video_module.load_manifest(dirs).entries["e01"]
+        assert entry.compress == "done"  # the burn changed nothing that matters
+
+    def test_reburn_under_sidecar_mismatch_re_arms_compress(self, tmp_path, monkeypatch) -> None:
+        self._setup(tmp_path, ["e01"])
+        self._arm(tmp_path, monkeypatch, {"s01-e01.mp4": False}, lambda episode: True)
+        # returns 1 because the re-armed entry is still pending (the no-op
+        # finalize_episode above leaves it that way)
+        assert self._finalize(tmp_path) == 1
+        dirs = finalize_module.config.season_dirs(tmp_path, "acct", "s01")
+        entry = video_module.load_manifest(dirs).entries["e01"]
+        assert entry.compress == "pending"  # a real change must re-run 7b/7c
+        assert entry.compress_error == ""
+
+    def test_force_run_does_not_re_arm(self, tmp_path, monkeypatch) -> None:
+        self._setup(tmp_path, ["e01"])
+        self._arm(tmp_path, monkeypatch, {"s01-e01.mp4": False}, lambda episode: True)
+        assert self._finalize(tmp_path, force=True) == 0
+        dirs = finalize_module.config.season_dirs(tmp_path, "acct", "s01")
+        entry = video_module.load_manifest(dirs).entries["e01"]
+        assert entry.compress == "done"  # --force redoes everything anyway
+
+    def test_failing_episode_does_not_abort_the_season(self, tmp_path, monkeypatch) -> None:
+        self._setup(tmp_path, ["e01", "e02"])
+        watermarked = {"s01-e01.mp4": True, "s01-e02.mp4": True}
+
+        def burn(episode: str) -> bool:
+            if episode == "e01":
+                msg = "disk full"
+                raise OSError(msg)
+            return False
+
+        self._arm(tmp_path, monkeypatch, watermarked, burn)
+        assert self._finalize(tmp_path) == 0
+        dirs = finalize_module.config.season_dirs(tmp_path, "acct", "s01")
+        entries = video_module.load_manifest(dirs).entries
+        assert entries["e01"].compress == "done"  # untouched by the failure
+        assert entries["e02"].compress == "done"

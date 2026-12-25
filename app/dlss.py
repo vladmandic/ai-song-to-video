@@ -35,6 +35,10 @@ from app.logger import log
 PROVIDER_SUFFIX = ".provider.mp4"
 SIDECAR_SUFFIX = ".dlss.json"
 TMP_SUFFIX = ".dlss-tmp.mp4"
+# the sidecar app.watermark writes next to the raw render (mirrors that
+# module's SIDECAR_SUFFIX; a top-level import would be circular here): it
+# explains why a watermarked raw differs from this module's record
+WATERMARK_SIDECAR_SUFFIX = ".watermark.json"
 
 
 def file_sha256(path: Path) -> str:
@@ -192,6 +196,16 @@ def dlss_episode(
     # a render that changed under a record was replaced by a provider
     # re-render: the new bytes are the provider original now
     replaced = bool(record) and raw_sha != record.get("output_sha256")
+    if replaced:
+        wm_record = _read_sidecar(dirs[video_tools.RAW_DIR] / (name + WATERMARK_SIDECAR_SUFFIX))
+        if wm_record.get("output_sha256") == raw_sha:
+            # the watermark module explains the difference: the raw is a marked
+            # copy of the untouched .provider.mp4 backup. Replacing the backup
+            # with the marked raw would bake the mark into the enhancement and
+            # the later finalize re-burn would double-mark the result, so the
+            # backup stays the source and the mark simply gets re-burned after.
+            log.info("%s: raw carries the watermark; enhancing the untouched backup", episode)
+            replaced = False
     if not provider.is_file():
         if record:
             log.warning(

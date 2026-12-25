@@ -34,7 +34,8 @@ class InitRequest(BaseModel):
     image: str  # path to the character image
     style_image: str = ""
     episodes: Annotated[int, Field(ge=1, le=99)] | Literal["auto"] = Field(default=8)
-    episode_duration: float = Field(default=15.0, gt=0, le=60)
+    # (0, 600] matches config._validate_season_fields for every entry point
+    episode_duration: float = Field(default=15.0, gt=0, le=600)
     provider: str = "pixverse"
     provider_model: str = "v7"
     resolution: str = "1080p"
@@ -153,7 +154,7 @@ class SeasonConfigRequest(BaseModel):
     # episode plan is set once in the new-project workflow; the config edits
     # may omit them (absent keys stay untouched on disk)
     episode_count: Annotated[int, Field(ge=1, le=99)] | None = None
-    episode_duration: Annotated[float, Field(gt=0, le=60)] | None = None
+    episode_duration: Annotated[float, Field(gt=0, le=600)] | None = None
     prompt_hints: str = Field(default="", max_length=500)
     system_instructions: str = Field(default="", max_length=4000)
     prompt_instructions: str = Field(default="", max_length=4000)
@@ -187,16 +188,20 @@ class SeasonConfigRequest(BaseModel):
 
 
 class SettingsRequest(BaseModel):
-    """Project-level settings edit: llm + compute + codecs (PLAN-UI phase 2)."""
+    """Project-level settings edit: llm + compute + codecs (PLAN-UI phase 2).
 
-    model: str = Field(min_length=1, max_length=200)
-    base_url: str = Field(min_length=1, max_length=500, pattern=r"^https?://")
-    api_key: str = Field(default="", max_length=500)  # stored fallback; env still wins
-    device: str = Field(default="", max_length=20)  # shared torch device: "" auto, cuda, cpu
-    ffmpeg_path: str = Field(default="", max_length=500)  # "" = resolve from PATH
-    codec: str = Field(default="av1", pattern=r"^(av1|x265|x264)$")
-    codec_hw: bool = True
-    codec_quality: Annotated[int, Field(ge=0, le=10)] = 5  # config.DEFAULT_CODEC_QUALITY
+    Every field is optional: an omitted field keeps the stored value, so a
+    partial PUT never resets fields the caller did not mention.
+    """
+
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    base_url: str | None = Field(default=None, min_length=1, max_length=500, pattern=r"^https?://")
+    api_key: str | None = Field(default=None, max_length=500)  # stored fallback; env still wins
+    device: str | None = Field(default=None, max_length=20)  # shared torch device: "" auto, cuda, cpu
+    ffmpeg_path: str | None = Field(default=None, max_length=500)  # "" = resolve from PATH
+    codec: str | None = Field(default=None, pattern=r"^(av1|x265|x264)$")
+    codec_hw: bool | None = None
+    codec_quality: Annotated[int, Field(ge=0, le=10)] | None = None  # config.DEFAULT_CODEC_QUALITY
 
 
 class UploadResponse(BaseModel):

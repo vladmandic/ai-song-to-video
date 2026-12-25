@@ -117,12 +117,13 @@ def burn_watermark(
     """One ffmpeg pass: scale the watermark to the render and overlay it."""
     scale = float(options["scale"])
     pad = float(options.get("padding", 0.0))
+    opacity = float(options.get("opacity", 1.0))
     pos = options["position"]
     if pos == "random":
         # the mark keeps its aspect and fits the frame width share; the spot
         # is a stable pseudo-random placement inside the frame
         x_pct, y_pct = _random_position(seed)
-        width = f"min(iw, main_w*{scale})"
+        width = f"min(iw,main_w*{scale})"
         x, y = f"(W-w)*{x_pct}/100", f"(H-h)*{y_pct}/100"
     else:
         # padding insets the mark from its anchored frame edge(s)
@@ -140,7 +141,22 @@ def burn_watermark(
             y = f"main_h*{pad}" if pad > 0 else "0"
         else:
             y = f"H-h-main_h*{pad}" if pad > 0 else "H-h"
-    vf = f"[1:v]scale={width}:-2:flags=lanczos[wm];[0:v][wm]overlay={x}:{y}"
+    # the mark scales against the render frame via scale2ref: a plain `scale`
+    # filter cannot evaluate the scale2ref variables (main_w is rejected with
+    # EINVAL), so the random-position width expression only parses here.
+    # scale2ref takes the mark as the first input and the render as the
+    # reference, emitting the scaled mark (pad 0) and the untouched render
+    # (pad 1); both must be consumed. The alpha step keeps the configured
+    # opacity honest - the overlay chain otherwise burns an opaque mark - and
+    # its alpha survives the scale2ref format conversion.
+    alpha = ""
+    if opacity < 1.0:
+        alpha = f"[1:v]format=rgba,colorchannelmixer=aa={opacity}[wm0];"
+    vf = (
+        f"{alpha}{'[wm0]' if alpha else '[1:v]'}[0:v]"
+        f"scale2ref=w='{width}':h=-2:flags=lanczos[wm][mv];"
+        f"[mv][wm]overlay={x}:{y}"
+    )
     encoder, _ = ffmpeg_tools.dlss_encode()
     ffmpeg_tools.run(
         [
@@ -192,15 +208,22 @@ def watermark_episode(
     options = watermark_options(cfg)
     if not force and episode_watermarked(dirs, options, name):
         return True
-    provider = dirs[video_tools.RAW_DIR] / (name + PROVIDER_SUFFIX)
-    if not provider.is_file():
-        # keep an untouched copy of whatever the render was before this module
-        # ever touched it; a dlss run has usually already made this backup
-        shutil.copyfile(raw, provider)
     raw_sha = file_sha256(raw)
     record = _read_sidecar(dirs[video_tools.RAW_DIR] / (name + SIDECAR_SUFFIX))
-    dlss_record = _read_sidecar(dirs[video_tools.RAW_DIR] / (name + dlss_tools.SIDECAR_SUFFIX))
+    provider = dirs[video_tools.RAW_DIR] / (name + PROVIDER_SUFFIX)
     premark = dirs[video_tools.RAW_DIR] / (name + PREMARK_SUFFIX)
+    if not provider.is_file():
+        # keep an untouched copy of whatever the render was before this module
+        # ever touched it; a dlss run has usually already made this backup.
+        # when the raw itself already carries the mark and the premark backup
+        # survives, the backup is the untouched source - copying the marked
+        # raw would bake the current mark into the "original"
+        if record and raw_sha == record.get("output_sha256") and premark.is_file():
+            log.warning("%s: provider backup missing; restoring it from the premark", episode)
+            shutil.copyfile(premark, provider)
+        else:
+            shutil.copyfile(raw, provider)
+    dlss_record = _read_sidecar(dirs[video_tools.RAW_DIR] / (name + dlss_tools.SIDECAR_SUFFIX))
     # burn source: never the watermarked raw itself
     dlss_output = str(dlss_record.get("output_sha256") or "")
     recorded_output = str(record.get("output_sha256") or "")

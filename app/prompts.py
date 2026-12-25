@@ -31,7 +31,7 @@ from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, season_dirs, timecode
 from app.logger import log
 from app.madmom import MADMOM_PATH
-from app.madmom import load_artifact as _madmom_load
+from app.madmom import load_fresh_artifact as _madmom_load
 from app.video import parse_episodes_filter
 
 PROMPT_SYSTEM = (
@@ -586,6 +586,31 @@ def verify_prompt(text: str) -> dict[str, str]:
     return header
 
 
+def prompt_is_stale(path: Path, episode: dict[str, Any]) -> bool:
+    """True when an existing prompt file no longer describes *episode*.
+
+    A song swap (re-analyze) moves every cut while the old prompt files stay
+    behind; their recorded source/span then disagree with the episode entry,
+    and the run must regenerate instead of silently reusing them.
+    """
+    try:
+        header, _ = split_prompt(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    if header.get("episode", "") != str(episode.get("id", "")):
+        return True
+    source = str(episode.get("file", ""))
+    if source and header.get("source", "") != source:
+        return True
+    start, end = episode.get("start"), episode.get("end")
+    return (
+        isinstance(start, (int, float))
+        and not isinstance(start, bool)
+        and isinstance(end, (int, float))
+        and header.get("span", "") != f"{timecode(float(start))}-{timecode(float(end))}"
+    )
+
+
 def _load_optional_json(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -865,8 +890,10 @@ def load_season_context(root: Path, account: str, season: str, use_lyrics: bool 
         "mood": "unknown",
     }
     # merge deterministic beat/drop telemetry from the `socials madmom`
-    # artifact when it exists; without it the LLM-only insights stand
-    madmom_data = _madmom_load(dirs["analysis"] / MADMOM_PATH)
+    # artifact when it exists AND its recorded song sha matches the current
+    # song; otherwise the LLM-only insights stand
+    madmom_song = dirs["audio"] / cfg.song_file if cfg.song_file else None
+    madmom_data = _madmom_load(dirs["analysis"] / MADMOM_PATH, madmom_song) if madmom_song else None
     if madmom_data:
         insights["beat_grid"] = {
             "bpm": madmom_data.get("bpm"),
@@ -1040,10 +1067,15 @@ def prompts(
                 continue
             out = prompt_dir / f"{cfg.season}-{episode_id}.txt"
             if out.is_file() and not force and not dry_run:
-                log.info('skip existing file="%s" (--force to redo)', out.name)
-                done += 1
-                progress.report(done, steps, f"{episode_id} skipped")
-                continue
+                if prompt_is_stale(out, episode):
+                    # the file exists but describes an older cut of the song:
+                    # regenerate so the prompts never stay coherently stale
+                    log.info('regenerating stale prompt file="%s" (episode moved)', out.name)
+                else:
+                    log.info('skip existing file="%s" (--force to redo)', out.name)
+                    done += 1
+                    progress.report(done, steps, f"{episode_id} skipped")
+                    continue
             position = format_arc(episode_id, ctx.episodes)
             prior_lines = format_prior_arc(prior[:-1]) or None
             text_share, cuts, character_pct = baked_tweaks(guide, episode_id, tweak_ranges)

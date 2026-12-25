@@ -167,6 +167,40 @@ class TestEpisodeStateMachine:
         assert len(fake_pipeline.calls) == 2
         assert provider_path(dirs).read_bytes() == b"re-rendered"
 
+    def test_watermarked_raw_keeps_the_backup_untouched(self, tmp_path: Path, fake_pipeline: FakePipeline):
+        dirs = make_dirs(tmp_path)
+        raw = raw_path(dirs)
+        raw.write_bytes(b"provider-render")
+        dlss_module.dlss_episode(Cfg(), dirs, "e01", "cpu", False)
+        # the watermark burn replaced the enhanced raw with a marked copy and
+        # wrote its sidecar; the dlss record now looks stale against it
+        raw.write_bytes(b"burned-over-render")
+        (dirs["raw"] / f"s01-e01.mp4{dlss_module.WATERMARK_SIDECAR_SUFFIX}").write_text(
+            json.dumps({"output_sha256": dlss_module.file_sha256(raw)}),
+            encoding="utf-8",
+        )
+        assert dlss_module.dlss_episode(Cfg(), dirs, "e01", "cpu", False)
+        assert len(fake_pipeline.calls) == 2
+        src, _ = fake_pipeline.calls[1]
+        # the watermark module explains the difference: the untouched backup
+        # stays the source and is NOT overwritten by the marked raw
+        assert src == provider_path(dirs)
+        assert src.read_bytes() == b"provider-render"
+
+    def test_genuine_rerender_still_replaces_the_backup(self, tmp_path: Path, fake_pipeline: FakePipeline):
+        dirs = make_dirs(tmp_path)
+        raw = raw_path(dirs)
+        raw.write_bytes(b"provider-render")
+        dlss_module.dlss_episode(Cfg(), dirs, "e01", "cpu", False)
+        raw.write_bytes(b"re-rendered")
+        # a watermark sidecar for an unrelated older sha must not confuse this
+        (dirs["raw"] / f"s01-e01.mp4{dlss_module.WATERMARK_SIDECAR_SUFFIX}").write_text(
+            json.dumps({"output_sha256": "stale-sha"}),
+            encoding="utf-8",
+        )
+        assert dlss_module.dlss_episode(Cfg(), dirs, "e01", "cpu", False)
+        assert provider_path(dirs).read_bytes() == b"re-rendered"
+
     def test_force_redoes(self, tmp_path: Path, fake_pipeline: FakePipeline):
         dirs = make_dirs(tmp_path)
         raw_path(dirs).write_bytes(b"provider-render")
