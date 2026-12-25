@@ -48,6 +48,35 @@ describe("api client", () => {
     });
   });
 
+  it("falls back to the status when the error body is not JSON", async () => {
+    // an HTTP/2 gateway error with an HTML body and empty statusText must
+    // still produce a usable message (the old fallback rendered as "")
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        status: 502,
+        statusText: "",
+        headers: { get: () => "text/html" },
+        json: async () => {
+          throw new SyntaxError("Unexpected token <");
+        },
+        text: async () => "<html>bad gateway</html>",
+      }))
+    );
+    await expect(api.health()).rejects.toMatchObject({ status: 502, message: "HTTP 502" });
+  });
+
+  it("request treats only string bodies as JSON", async () => {
+    mockFetch({ uploads: [{ field: "audio", path: "p" }] });
+    setApiKey("secret");
+    await api.uploadFile("a", "s01", "audio", new File(["x"], "x.mp3"));
+    const [, init] = vi.mocked(fetch).mock.calls[0] ?? [];
+    const headers = (init as RequestInit | undefined)?.headers as Record<string, string>;
+    // a multipart body must keep its own content-type (the boundary)
+    expect(headers["content-type"]).toBeUndefined();
+  });
+
   it("classifies terminal run states", () => {
     const base = { id: "x", workflow: "video", account: "a", season: "s01" };
     expect(isTerminal({ ...base, status: "succeeded", started_at: "", finished_at: "", error: "" })).toBe(true);

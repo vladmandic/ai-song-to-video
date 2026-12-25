@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 
-import { api, type Settings } from "../api";
+import { apiKeySignal, api, type Settings } from "../api";
 import {
   Badge,
   Card,
@@ -37,6 +37,9 @@ function SelectField(props: {
 }
 
 export function SettingsView() {
+  // reading the signal in render subscribes this component: fixing the API
+  // key after a 401 re-fetches the settings in place (projects view contract)
+  const apiKey = apiKeySignal.value;
   const [settings, setSettings] = useState<Settings | null>(null);
   const [model, setModel] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
@@ -52,10 +55,14 @@ export function SettingsView() {
   const [testing, setTesting] = useState(false);
   const [llmOk, setLlmOk] = useState<boolean | null>(null);
 
+  // also refetch when the bearer token changes: a 401 on first load only
+  // recovers in place once the user fixes the key (matches projects view)
   useEffect(() => {
+    let cancelled = false;
     api
       .getSettings()
       .then((s) => {
+        if (cancelled) return;
         setSettings(s);
         setModel(s.model);
         setBaseUrl(s.base_url);
@@ -66,8 +73,13 @@ export function SettingsView() {
         setHw(s.codec_hw ?? true);
         setQuality(s.codec_quality ?? 5);
       })
-      .catch((err: Error) => setError(err.message));
-  }, []);
+      .catch((err: Error) => {
+        if (!cancelled) setError(err.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiKey]);
 
   async function save(e: Event) {
     e.preventDefault();
@@ -81,9 +93,12 @@ export function SettingsView() {
     setError("");
     setMessage("");
     try {
+      // model/base_url have min_length/pattern constraints: sending "" would
+      // 422 the whole save, so a blanked field is omitted (partial PUT keeps
+      // the stored value) instead of failing the request
       const res = await api.putSettings({
-        model,
-        base_url: baseUrl,
+        ...(model.trim() ? { model } : {}),
+        ...(baseUrl.trim() ? { base_url: baseUrl } : {}),
         api_key: llmKey,
         device,
         ffmpeg_path: ffmpegPath,

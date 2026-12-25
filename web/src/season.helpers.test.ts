@@ -45,6 +45,9 @@ describe("stepDone", () => {
     expect(
       stepDone(status({ image_analysis: { character: true } }), "image")
     ).toBe(true);
+    // the character bible is the required artifact: a style-only analysis is
+    // NOT done (the image workflow still owes the character pass)
+    expect(stepDone(status({ image_analysis: { style: true } }), "image")).toBe(false);
   });
 
   it("video needs every episode generated; empty episode list is never done", () => {
@@ -94,6 +97,23 @@ describe("stepDone", () => {
         "finalize"
       )
     ).toBe(false);
+  });
+
+  it("finalize counts a no-compress (skipped) delivery as done", () => {
+    // finalize with the compress checkbox off re-muxes and delivers without
+    // encoding: compress "skipped" + the on-disk file is a completed step
+    const file = "s01-e01.mp4";
+    const s = {
+      ...status({ episodes: [episode("e01", { status: "completed", compress: "skipped", file })] }),
+      videos: [{ name: file, size: 1, state: "done" }],
+    };
+    expect(stepDone(s, "finalize")).toBe(true);
+    // a pending compress with the file delivered from raw is NOT finalized
+    const pending = {
+      ...status({ episodes: [episode("e01", { status: "completed", compress: "pending", file })] }),
+      videos: [{ name: file, size: 1, state: "done" }],
+    };
+    expect(stepDone(pending, "finalize")).toBe(false);
   });
 });
 

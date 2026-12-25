@@ -1,3 +1,5 @@
+import type { ComponentChildren } from "preact";
+import { Component } from "preact";
 import { useComputed } from "@preact/signals";
 import { useCallback, useEffect, useState } from "preact/hooks";
 
@@ -11,6 +13,30 @@ import { SeasonView } from "./views/season";
 import { SettingsView } from "./views/settings";
 
 const TOKEN_KEY = "socials_api_key";
+
+/** Render-time fault containment: one throwing view (a malformed payload
+ *  reaching the 4800-line season component) must not blank the whole app —
+ *  the topbar stays usable and the error offers a reload. */
+class ErrorBoundary extends Component<{ children?: ComponentChildren }, { error: Error | null }> {
+  componentDidCatch(error: Error) {
+    this.setState({ error });
+  }
+
+  render(props: { children?: ComponentChildren }, state: { error: Error | null }) {
+    if (!state.error) return props.children;
+    return (
+      <div class="card">
+        <div class="card-head">
+          <h3>view failed</h3>
+        </div>
+        <div class="error">{state.error.message}</div>
+        <button type="button" class="iconbtn" onClick={() => this.setState({ error: null })}>
+          retry
+        </button>
+      </div>
+    );
+  }
+}
 
 export function App() {
   const [llmOk, setLlmOk] = useState<boolean | null>(null);
@@ -110,6 +136,7 @@ export function App() {
         </div>
       </header>
       <div class="app">
+      <ErrorBoundary>
       {nav.value.view === "projects" ? <ProjectsView /> : null}
       {nav.value.view === "season" && nav.value.account ? (
         <SeasonView
@@ -119,6 +146,7 @@ export function App() {
         />
       ) : null}
       {nav.value.view === "settings" ? <SettingsView /> : null}
+      </ErrorBoundary>
       </div>
     </>
   );

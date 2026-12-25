@@ -49,6 +49,9 @@ export function ProjectsView() {
   // the creation panel is opt-in: opened by the hero CTA (or shown by default
   // when there is nothing else to do) so the homepage stays uncluttered
   const [showCreate, setShowCreate] = useState(false);
+  // dismissing the auto-opened empty-list card must stick until a project
+  // is created again (see the render condition below)
+  const [createDismissed, setCreateDismissed] = useState(false);
   const reload = useCallback(() => setReloadTick((t) => t + 1), []);
 
   const openCreate = useCallback(() => {
@@ -214,12 +217,20 @@ export function ProjectsView() {
       )}
       <ErrorText error={error} />
       {/* never auto-open the create form next to a fetch error — the
-          empty-looking list may just be a failed load */}
-      {showCreate || (!loading && !error && accounts.length === 0) ? (
+          empty-looking list may just be a failed load. Closing the
+          auto-opened card must actually dismiss it: track the dismissal
+          instead of only clearing the explicit CTA flag */}
+      {showCreate || (!loading && !error && accounts.length === 0 && !createDismissed) ? (
         <CreateProjectCard
           // closing the form always returns to the project list
-          onClose={() => setShowCreate(false)}
-          onCreated={reload}
+          onClose={() => {
+            setShowCreate(false);
+            setCreateDismissed(true);
+          }}
+          onCreated={() => {
+            setCreateDismissed(false);
+            reload();
+          }}
         />
       ) : null}
     </>
@@ -321,12 +332,20 @@ export function CreateProjectCard(props: {
     // the wrong directory and still fail the init call
     const acc = form.account.trim();
     const sea = form.season.trim();
-    if (!acc) {
-      setError("account is required");
+    if (!/^[a-z0-9_-]+$/.test(acc)) {
+      setError("account must be lowercase letters/digits/-/_ only (e.g. bryce-vine)");
       return;
     }
     if (!/^[a-z0-9_-]+$/.test(sea)) {
       setError("season must be lowercase letters/digits/-/_ only (e.g. s01, full)");
+      return;
+    }
+    if (!form.audio.trim() && !audioFile) {
+      setError("song audio is required");
+      return;
+    }
+    if (!form.image.trim() && !imageFile) {
+      setError("character image is required");
       return;
     }
     const episodesTrimmed = form.episodes.trim().toLowerCase();
@@ -336,6 +355,12 @@ export function CreateProjectCard(props: {
     } else if (form.episodes.trim() === "") {
       episodes = 8;
     } else {
+      // Number() would accept "0x10"/"1e2": only plain decimal digits mean
+      // an episode count here
+      if (!/^\d+$/.test(form.episodes.trim())) {
+        setError("episodes must be an integer between 1 and 99, or \"auto\"");
+        return;
+      }
       const n = Number(form.episodes);
       if (!Number.isInteger(n) || n < 1 || n > 99) {
         setError("episodes must be an integer between 1 and 99, or \"auto\"");
@@ -348,9 +373,13 @@ export function CreateProjectCard(props: {
     if (durationTrimmed === "") {
       duration = 15;
     } else {
+      if (!/^\d+(\.\d+)?$/.test(durationTrimmed)) {
+        setError("episode duration must be a number between 0 and 600 seconds");
+        return;
+      }
       const n = Number(durationTrimmed);
-      if (!Number.isFinite(n) || n <= 0 || n > 60) {
-        setError("episode duration must be a number between 0 and 60 seconds");
+      if (!Number.isFinite(n) || n <= 0 || n > 600) {
+        setError("episode duration must be a number between 0 and 600 seconds");
         return;
       }
       duration = n;

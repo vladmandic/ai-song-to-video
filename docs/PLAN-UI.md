@@ -262,3 +262,68 @@ Full end-to-end frontend audit (all views + api client + store + css). Fixes:
 - new tests `web/src/season.helpers.test.ts` (8) cover `stepDone` (incl. the
   empty-dlss-chain case) and `stagesFor`; all web checks + the six backend
   checks pass (lint clean, 22 vitest, build; 315 pytest).
+
+## deviations (frontend audit round 2, 2026-12-25)
+
+full end-to-end re-audit of every frontend workflow after the backend
+audit round 4 churn; fixes:
+
+contract drift from the backend fixes:
+- web/src/views/projects.tsx: local episode-duration validation was still
+  capped at (0, 60] while the API moved to (0, 600] — raised to match, and
+  app/init.py's own CLI check was raised too (it was the half-migrated
+  half: pydantic accepted 120s but init_main rejected it)
+- web/src/views/settings.tsx: blanked model/base_url fields were sent as ""
+  and 422'd the whole save; with the partial-PUT backend they are now
+  omitted (the stored value survives); blank device/ffmpeg_path/api_key
+  stay legal and are still sent
+
+logic faults:
+- web/src/views/projects.tsx: the auto-opened create card (empty account
+  list) could never be dismissed — onClose only cleared the CTA flag while
+  the empty-list clause kept it mounted; a `createDismissed` state now
+  sticks until a project is created again
+- web/src/views/season.tsx: module-scope live-run signals leaked the
+  previous season's finished-run pane into a season with no runs
+  (setLiveState only adopts, never clears); the view now resets the pane on
+  mount (App keys by account/season, so the status load re-adopts in-flight
+  runs)
+- web/src/views/season.tsx: stepDone("finalize") ignored compress
+  "skipped" — a no-compress finalize (compress checkbox off) left the step
+  stuck not-done forever; skipped deliveries now count
+- web/src/views/season.tsx: stepDone("image") treated a style-only
+  analysis as done; the character bible is the required artifact
+- web/src/views/season.tsx: whole-season guides/prompts regeneration
+  swallowed run failures (busy just cleared); failed runs now surface the
+  server error like the per-episode flows already did
+- web/src/views/season.tsx: the ArtifactViewer text branch had no
+  stale-response guard (fast artifact switches could paint the older
+  fetch); ASR stem blob URLs leaked when the stem set changed (revoke +
+  prune dropped)
+- web/src/App.tsx: added an ErrorBoundary around the view area — one
+  throwing view no longer blanks the whole app
+- web/src/api.ts: errorDetail fell back to statusText which is EMPTY for
+  every HTTP/2 response (blank error lines) — now `HTTP <status>`;
+  request() force-set content-type: application/json for any body (a
+  future FormData caller would clobber the boundary) — string bodies only;
+  putText/uploadFile had no non-JSON guard (raw SyntaxError on a proxy
+  mishap)
+- web/src/views/settings.tsx: the settings load did not refetch on API-key
+  change (a 401 only recovered via remount) — follows the projects-view
+  apiKeySignal contract
+- web/src/views/projects.tsx: account name had no local pattern check,
+  episodes accepted "0x10" via Number(), and required audio/image never
+  gated the submit before uploads — all validated locally now
+
+tests: api.test.ts (+2: HTTP/2 error fallback, multipart content-type),
+season.helpers.test.ts (+2: style-only image not done, skipped compress
+finalizes). web: lint clean, 25 vitest, build green; backend 343 pytest +
+five linters green.
+
+verified clean (do not re-audit): URL construction vs server routes,
+partial-PUT full-body round-trips (all save() send whole configs),
+settleRun live-signal chain, poll races (loadSeq guards), audio transport
+master/slave sync, lyric word grouping/seek, watermark+dlss range bounds
+vs backend, delete confirm flows, video-fit localStorage, export/copy blob
+downloads, JsonPanel guards, style.css balance + load-bearing classes,
+vite/eslint/tsconfig aliases.

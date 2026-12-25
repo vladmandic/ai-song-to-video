@@ -154,9 +154,10 @@ def initialize(args: argparse.Namespace) -> Path:
         raise ConfigError(msg)
     episode_spec = _parse_episodes(str(args.episodes))
     # fail before any media is placed: a 0/negative duration divided by the
-    # song length below would otherwise traceback after the copy work
-    if not 0 < args.episode_duration <= 60:
-        msg = f"--episode-duration must be in (0, 60], got {args.episode_duration}"
+    # song length below would otherwise traceback after the copy work. The
+    # range matches config._validate_season_fields / the API models (0, 600]
+    if not 0 < args.episode_duration <= 600:
+        msg = f"--episode-duration must be in (0, 600], got {args.episode_duration}"
         raise ConfigError(msg)
     ffmpeg_tools.ensure_available()
 

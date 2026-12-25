@@ -256,7 +256,9 @@ export function setApiKey(key: string): void {
 
 /** Extract a usable message from a FastAPI error body (string or 422 array). */
 async function errorDetail(res: Response): Promise<string> {
-  let detail = res.statusText;
+  // statusText is empty for every HTTP/2 response: the status fallback must
+  // never render as a blank error line
+  let detail = res.statusText || `HTTP ${res.status}`;
   try {
     const data = (await res.json()) as { detail?: unknown };
     if (typeof data.detail === "string" && data.detail) detail = data.detail;
@@ -265,7 +267,7 @@ async function errorDetail(res: Response): Promise<string> {
       detail = first?.msg ?? JSON.stringify(data.detail);
     }
   } catch {
-    // non-json error body; keep statusText
+    // non-json error body; keep the statusText/status fallback
   }
   return detail;
 }
@@ -273,7 +275,9 @@ async function errorDetail(res: Response): Promise<string> {
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = { ...(init?.headers as Record<string, string>) };
   if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
-  if (init?.body !== undefined) headers["content-type"] = "application/json";
+  // only string bodies are assumed JSON: FormData/URLSearchParams carry their
+  // own content-type (the multipart boundary must not be clobbered)
+  if (typeof init?.body === "string") headers["content-type"] = "application/json";
   const res = await fetch(`${API_PREFIX}${path}`, { ...init, headers });
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
   if (res.status === 204) return undefined as T;
@@ -330,6 +334,9 @@ export const api = {
       body: text,
     });
     if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
+    // same contract as request(): a non-JSON 2xx (proxy mishap) must not
+    // throw a raw SyntaxError past the uniform error handling
+    if (!res.headers.get("content-type")?.includes("json")) return undefined as unknown as MessageResponse;
     return (await res.json()) as MessageResponse;
   },
 
@@ -438,8 +445,8 @@ export const api = {
   getSettings: (): Promise<Settings> => request("/settings"),
 
   putSettings: (body: {
-    model: string;
-    base_url: string;
+    model?: string;
+    base_url?: string;
     api_key?: string;
     device?: string;
     ffmpeg_path?: string;
@@ -465,6 +472,11 @@ export const api = {
       { method: "POST", headers, body: form }
     );
     if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
+    // same contract as request(): a non-JSON 2xx must not throw a raw
+    // SyntaxError past the uniform error handling
+    if (!res.headers.get("content-type")?.includes("json")) {
+      throw new ApiError(res.status, "upload failed (no path returned)");
+    }
     const data = (await res.json()) as { uploads: { field: string; path: string }[] };
     if (!data.uploads?.length) throw new ApiError(res.status, "upload failed (no path returned)");
     return data.uploads[0].path;

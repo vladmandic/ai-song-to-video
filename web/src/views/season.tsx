@@ -139,10 +139,19 @@ export function SeasonView(props: SeasonViewProps) {
   }, [props.account, props.season, status, statusError, setLiveState]);
 
   // App keys this view by account/season, so switching always remounts with
-  // fresh signals; the effect only needs to load.
+  // fresh signals; but the live pane signals live at module scope and would
+  // otherwise leak the PREVIOUS season's finished-run pane into a season with
+  // no runs (setLiveState never clears, it only adopts). Reset on mount;
+  // the reload below re-adopts any run actually in flight here.
   useEffect(() => {
+    liveRun.value = null;
+    liveRunId.value = "";
+    liveLog.value = "";
+    liveTruncated.value = false;
+    logFetchSeq.value += 1; // supersede any in-flight log fetch
     reload();
-  }, [reload]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // while a run is in flight the season status (progress bar, finished
   // videos) keeps refreshing; after it ends the pane stays for its log.
@@ -934,13 +943,16 @@ function videoGenerated(
   return v.status === "completed";
 }
 
-/** Generation finished AND the finalized (compressed) file exists. */
+/** Generation finished AND the finalized (compressed) file exists.
+ *  compress "skipped" counts too: a no-compress finalize re-muxes the song
+ *  audio and delivers the file without re-encoding it. */
 function videoFinalized(
   s: SeasonStatus,
   ep: SeasonStatus["episodes"][number],
 ): boolean {
   const v = (ep.video ?? {}) as Record<string, unknown>;
-  if (v.status !== "completed" || v.compress !== "done") return false;
+  if (v.status !== "completed") return false;
+  if (v.compress !== "done" && v.compress !== "skipped") return false;
   const file = typeof v.file === "string" ? v.file : "";
   return Boolean(file) && s.videos.some((candidate) => candidate.name === file);
 }
@@ -955,7 +967,9 @@ export function stepDone(s: SeasonStatus, step: Workflow): boolean {
     case "asr":
       return s.asr_exists;
     case "image":
-      return Boolean(s.image_analysis.character || s.image_analysis.style);
+      // the character bible is the required artifact (prompts fail without
+      // it); the style bible is optional (skipped when no style image)
+      return Boolean(s.image_analysis.character);
     case "guides":
       return s.guides_exist;
     case "prompts":
@@ -2111,7 +2125,17 @@ function AsrTab(props: { status: SeasonStatus }) {
         }),
       );
       if (cancelled) created.forEach((url) => URL.revokeObjectURL(url));
-      else setStemSrc((prev) => ({ ...prev, ...urls }));
+      else
+        setStemSrc((prev) => {
+          const keys = new Set(stems);
+          const merged: Record<string, string> = { ...prev, ...urls };
+          // drop (and revoke) URLs for stems no longer in the list — an asr
+          // rerun replaces the stem set and the old blobs must not leak
+          Object.entries(merged).forEach(([key, url]) => {
+            if (!keys.has(key)) URL.revokeObjectURL(url);
+          });
+          return Object.fromEntries(Object.entries(merged).filter(([key]) => keys.has(key)));
+        });
     })();
     return () => {
       cancelled = true;
@@ -2826,7 +2850,10 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
     try {
       if (cfg) await api.putSeasonConfig(s.account, s.season, cfg);
       const run0 = await api.startRun(s.account, s.season, { workflow: "guides", force: true });
-      await pollRun(run0.id, undefined, 1500);
+      const final = await pollRun(run0.id, undefined, 1500);
+      // a failed run must surface here too: silently clearing "busy" would
+      // look like success and hide the LLM error
+      if (final.status !== "succeeded") throw new Error(final.error || `guides run ${final.status}`);
       loadSummary();
       load(selected);
       if (cfg) setLastSaved({ ...cfg });
@@ -3271,7 +3298,9 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
     setError("");
     try {
       const run0 = await api.startRun(s.account, s.season, { workflow: kind, force: true });
-      await pollRun(run0.id, undefined, 1500);
+      const final = await pollRun(run0.id, undefined, 1500);
+      // a failed run must surface here too (same contract as regenerateGuides)
+      if (final.status !== "succeeded") throw new Error(final.error || `${kind} run ${final.status}`);
       load(selected);
       props.reload();
     } catch (err) {
@@ -4785,17 +4814,25 @@ function ArtifactViewer(props: { account: string; season: string; path: string }
     setSrc("");
     setError("");
     if (TEXT_EXT.test(props.path)) {
+      // stale-response guard like the blob branch below: a fast switch
+      // between two text artifacts must not paint the older fetch later
+      let cancelled = false;
       api
         .artifactText(props.account, props.season, props.path)
         .then((t) => {
+          if (cancelled) return;
           try {
             setText(JSON.stringify(JSON.parse(t), null, 2));
           } catch {
             setText(t);
           }
         })
-        .catch((err: Error) => setError(err.message));
-      return;
+        .catch((err: Error) => {
+          if (!cancelled) setError(err.message);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
     let objectUrl = "";
     let cancelled = false;
