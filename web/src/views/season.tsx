@@ -3496,6 +3496,56 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
   );
 }
 
+/** Standalone table for videos that do not belong to an episode row: the
+ *  full concat, raw provider renders, and files no manifest entry claims.
+ *  Rows behave like the episode table's: click selects and plays the file. */
+function ExtraVideoTable(props: {
+  title: string;
+  icon: IcoGlyph;
+  rows: SeasonStatus["videos"];
+  selected: string;
+  onPick: (name: string) => void;
+}) {
+  if (props.rows.length === 0) return null;
+  return (
+    <Card title={props.title} icon={<Icon glyph={props.icon} />}>
+      <table class="video-table">
+        <thead>
+          <tr>
+            <th>file</th>
+            <th>state</th>
+            <th>size</th>
+          </tr>
+        </thead>
+        <tbody>
+          {props.rows.map((v) => (
+            <tr
+              key={v.name}
+              class={v.name === props.selected ? "active" : ""}
+              tabIndex={0}
+              role="button"
+              aria-pressed={v.name === props.selected}
+              onClick={() => props.onPick(v.name)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  props.onPick(v.name);
+                }
+              }}
+            >
+              <td class="mono">{v.name}</td>
+              <td>
+                <Badge state={v.state} />
+              </td>
+              <td class="mono">{Math.round(v.size / 1024 / 1024)} MB</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
 function VideosTab(props: {
   status: SeasonStatus;
   reload: () => void;
@@ -3772,6 +3822,15 @@ function VideosTab(props: {
   // episode videos show up here as soon as each one finishes
   const liveProgress = props.liveRun?.progress;
 
+  // the season's videos split by type: per-episode finals stay in the
+  // episode table; everything else (the full concat, raw provider renders,
+  // files no manifest entry claims) gets its own table below
+  const episodeFiles = new Set(s.episodes.map((ep) => videoFile(ep.id)).filter(Boolean));
+  const extraVideos = s.videos.filter((v) => !episodeFiles.has(v.name));
+  const fullVideos = extraVideos.filter((v) => v.where === "full");
+  const rawRenders = extraVideos.filter((v) => v.where === "raw");
+  const untrackedVideos = extraVideos.filter((v) => v.where !== "full" && v.where !== "raw");
+
   return (
     <>
       {props.liveRun && !isTerminal(props.liveRun) ? (
@@ -3785,7 +3844,7 @@ function VideosTab(props: {
       ) : null}
       <ConfigCard account={s.account} season={s.season} />
       <Card title="videos" icon={<Icon glyph={Ico.video} />}>
-        {s.episodes.length === 0 && s.videos.length === 0 ? (
+        {s.episodes.length === 0 ? (
           <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
         ) : (
           <table class="video-table">
@@ -3880,37 +3939,13 @@ function VideosTab(props: {
                   </tr>
                 );
               })}
-              {s.videos
-                .filter((v) => !s.episodes.some((ep) => videoFile(ep.id) === v.name))
-                .map((v) => (
-                  <tr
-                    key={v.name}
-                    class={v.name === selected ? "active" : ""}
-                    tabIndex={0}
-                    role="button"
-                    aria-pressed={v.name === selected}
-                    onClick={() => selectFile(v.name)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        selectFile(v.name);
-                      }
-                    }}
-                  >
-                    <td colspan={4}>—</td>
-                    <td>
-                      <Badge state={v.state} />
-                    </td>
-                    <td class="mono">{Math.round(v.size / 1024 / 1024)} MB</td>
-                    <td class="mono">{v.name}</td>
-                    <td class="error-cell" />
-                    <td class="row-actions" />
-                  </tr>
-                ))}
             </tbody>
           </table>
         )}
       </Card>
+          <ExtraVideoTable title="full video" icon={Ico.film} rows={fullVideos} selected={selected} onPick={selectFile} />
+          <ExtraVideoTable title="provider renders" icon={Ico.video} rows={rawRenders} selected={selected} onPick={selectFile} />
+          <ExtraVideoTable title="untracked files" icon={Ico.fileVideo} rows={untrackedVideos} selected={selected} onPick={selectFile} />
           {selEp ? (
             <Card title="provider details" icon={<Icon glyph={Ico.network} />}>
               <table class="kv">

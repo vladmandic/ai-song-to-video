@@ -677,10 +677,13 @@ html.dark body::before {
   color: var(--text-dim);
 }
 
+/* season chips sit at the bottom edge of the card body regardless of how
+   much text sits above them (margin-top:auto pushes the block down) */
 .chips {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  margin-top: auto;
 }
 
 .chip {

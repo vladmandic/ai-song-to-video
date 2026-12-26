@@ -651,27 +651,20 @@ def normalize_song(src: Path, dst: Path) -> Path:
 
 
 def normalize_image(src: Path, dst: Path) -> Path:
-    """Convert src to an RGB jpeg regardless of its current format."""
+    """Convert src to an RGB jpeg; keep the png encoding when the destination
+    asks for it (alpha-bearing images: jpeg has no alpha channel, so a
+    transparent watermark flattened to yuvj420p would burn an opaque
+    rectangle). The destination extension picks the encoder.
+    """
     ensure_available()
-    run(
-        [
-            "ffmpeg",
-            *BASE_FLAGS,
-            "-y",
-            "-i",
-            str(src),
-            "-vf",
-            "format=rgb24",
-            "-pix_fmt",
-            "yuvj420p",
-            "-update",
-            "1",
-            "-q:v",
-            "2",
-            str(dst),
-        ],
-        summary=f'normalize image -> image="{dst.name}" (rgb jpeg)',
-    )
+    args = ["ffmpeg", *BASE_FLAGS, "-y", "-i", str(src), "-vf"]
+    if dst.suffix.lower() == ".png":
+        args += ["format=rgba", str(dst)]
+        summary = f'normalize image -> image="{dst.name}" (png, alpha kept)'
+    else:
+        args += ["format=rgb24", "-pix_fmt", "yuvj420p", "-update", "1", "-q:v", "2", str(dst)]
+        summary = f'normalize image -> image="{dst.name}" (rgb jpeg)'
+    run(args, summary=summary)
     return dst
 
 

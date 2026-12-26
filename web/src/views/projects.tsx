@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
-import { apiKeySignal, api, type AccountSummary, type InitRequest, type Project } from "../api";
+import { apiKeySignal, api, type InitRequest, type Project } from "../api";
 import {
-  Badge,
   Card,
   ErrorText,
   Icon,
@@ -42,7 +41,6 @@ export function ProjectsView() {
   const [deleting, setDeleting] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
   const [accountSeasons, setAccountSeasons] = useState<Record<string, string[]>>({});
-  const [summary, setSummary] = useState<AccountSummary[]>([]);
   // accounts whose character thumbnail is missing/failed: renders the card
   // without the thumb column so content can stretch
   const [thumbMissing, setThumbMissing] = useState<Record<string, boolean>>({});
@@ -62,21 +60,6 @@ export function ProjectsView() {
       50,
     );
   }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .dashboard()
-      .then((rows) => {
-        if (!cancelled) setSummary(rows);
-      })
-      .catch(() => {
-        if (!cancelled) setSummary([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [reloadTick, apiKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -128,7 +111,6 @@ export function ProjectsView() {
           <div class="accounts-grid">
             <NewProjectCard onCreate={openCreate} />
             {accounts.map((p) => {
-              const sum = summary.find((row) => row.account === p.account);
               return (
                 <div
                   class={`account-card ${thumbMissing[p.account] ? "no-thumb" : ""}`.trim()}
@@ -143,7 +125,7 @@ export function ProjectsView() {
                   <div class="account-body">
                     <div class="account-head">
                       <strong>
-                        <Icon glyph={Ico.account} /> {p.account}
+                        <Icon glyph={Ico.account} /> {p.character || p.account}
                       </strong>
                       {deleting === p.account ? (
                           <button class="subtle small ico-btn" onClick={() => setDeleting("")}>
@@ -162,18 +144,8 @@ export function ProjectsView() {
                       )}
                     </div>
                     <div class="muted account-path" title={p.path}>
-                      {p.path}
+                      <Icon glyph={Ico.folder} /> {p.path}
                     </div>
-                    {sum ? (
-                      <div class="statline">
-                        <span>
-                          {sum.videos_done}/{sum.episodes_total} videos
-                        </span>
-                        {sum.failed_runs > 0 ? (
-                          <Badge state={`${sum.failed_runs} failed run${sum.failed_runs > 1 ? "s" : ""}`} ok={false} />
-                        ) : null}
-                      </div>
-                    ) : null}
                     {deleting === p.account ? (
                       <TypedConfirm
                         expected={p.account}

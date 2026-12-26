@@ -110,6 +110,8 @@ export interface MessageResponse {
 export interface Project {
   account: string;
   path: string;
+  /** the account's character name (empty when none is set yet) */
+  character: string;
 }
 
 export interface InitRequest {
@@ -230,7 +232,9 @@ export interface SeasonStatus {
   /** season bible + every episode guideline exist */
   guides_exist: boolean;
   prompts_exist: boolean;
-  /** where: "final" = delivered into video/, "raw" = not-yet-finalized render */
+  /** where: "final" = delivered into video/, "full" = the season concat,
+   *  "raw" = not-yet-finalized provider render; state "untracked" = no
+   *  manifest entry claims the file (copied in by hand or left over) */
   videos: { name: string; size: number; state: string; where?: string }[];
   runs: RunStatus[];
   /** the season's dlss operation chain (n/f/s in run order; "" disables) */

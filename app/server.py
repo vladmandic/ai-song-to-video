@@ -277,6 +277,29 @@ def _optional_json(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _account_character(account_base: Path) -> str:
+    """The account's character name for the homepage card.
+
+    Scans the account's seasons: the season config's character_name wins,
+    else the name analyzed into image/analysis/character.json. Empty when
+    no season carries one.
+    """
+    fallback = ""
+    for season_dir in sorted(account_base.iterdir() if account_base.is_dir() else []):
+        if not (season_dir / "config.json").is_file():
+            continue
+        try:
+            cfg = _optional_json(season_dir / "config.json")
+        except OSError:
+            continue
+        name = str(cfg.get("character_name") or "").strip()
+        if name:
+            return name
+        analysis = _optional_json(season_dir / "image" / "analysis" / "character.json")
+        fallback = fallback or str(analysis.get("name") or "").strip()
+    return fallback
+
+
 def create_app(project_root: Path) -> FastAPI:
 
     @asynccontextmanager
@@ -331,7 +354,8 @@ def create_app(project_root: Path) -> FastAPI:
     async def list_projects() -> list[dict[str, Any]]:
         projects = []
         for entry in sorted(Path(app.state.project_root).glob("*/config.json")):
-            projects.append({"account": entry.parent.name, "path": str(entry.parent)})
+            base = entry.parent
+            projects.append({"account": base.name, "path": str(base), "character": _account_character(base)})
         return projects
 
     @app.post(f"{API_PREFIX}/projects", response_model=models.MessageResponse)
@@ -929,35 +953,31 @@ def create_app(project_root: Path) -> FastAPI:
             if name:
                 manifest_by_file[name] = value
 
+        def _final_state(p: Path) -> tuple[str, str]:
+            """[state, kind] for an mp4 in video/: the 7d concat is pipeline
+            output; an unclaimed file is untracked; else its compress state."""
+            if p.name == f"{season}-full.mp4":
+                return "done", "full"
+            entry = manifest_by_file.get(p.name)
+            if entry is None:
+                return "untracked", "final"  # copied in by hand or left over
+            return str(entry.get("compress", "")) or "pending", "final"
+
         delivered = {p.name for p in dirs["video"].glob("*.mp4")}
-        videos: list[dict[str, Any]] = [
-            {"name": p.name, "size": p.stat().st_size, "state": "manual", "where": "final"}
-            for p in sorted(dirs["video"].glob("*.mp4"))
-        ]
+        videos: list[dict[str, Any]] = []
+        for p in sorted(dirs["video"].glob("*.mp4")):
+            st, wh = _final_state(p)
+            videos.append({"name": p.name, "size": p.stat().st_size, "state": st, "where": wh})
         raw_dir = dirs.get("raw")
         if raw_dir is not None and raw_dir.is_dir():
-            # generated-but-not-finalized renders are playable as soon as they
-            # land: surface them with their real state (raw = awaiting dlss /
-            # finalize), so the videos tab shows them before the finals exist
+            # unfinalized provider renders are playable as soon as they land:
+            # "raw" = awaiting dlss/finalize, "untracked" = no manifest entry
             for p in sorted(raw_dir.glob("*.mp4")):
                 entry = manifest_by_file.get(p.name)
-                if entry is None:
-                    state = "manual"  # render without a claiming manifest entry
-                    where = "raw"
-                elif entry.get("status") != "completed":
-                    continue  # failed/pending entry without a render: skip
-                elif p.name in delivered:
-                    # delivered already: the manifest states this episode
-                    state = str(entry.get("compress", "") or "done")
-                    if state in ("", "pending"):
-                        state = "manual"
-                    where = "raw"
-                else:
-                    # completed with the render still in raw/: playable, but
-                    # only a raw render until dlss/finalize delivers it
-                    state = "raw"
-                    where = "raw"
-                videos.append({"name": p.name, "size": p.stat().st_size, "state": state, "where": where})
+                if entry is not None and (entry.get("status") != "completed" or p.name in delivered):
+                    continue  # entry not completed, or the final supersedes it
+                state = "untracked" if entry is None else "raw"
+                videos.append({"name": p.name, "size": p.stat().st_size, "state": state, "where": "raw"})
         image_analysis = {
             "character": (dirs["image_analysis"] / "character.json").is_file(),
             "style": (dirs["image_analysis"] / "style.json").is_file(),

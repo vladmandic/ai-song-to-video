@@ -123,28 +123,48 @@ def _place_media(src: Path, dst: Path, convert: Callable[[Path, Path], Path]) ->
     return dst
 
 
-def _normalized_media_name(src: Path, prefix: str) -> str:
-    """Canonical media name `<prefix>-<stem>.jpg`.
+def _normalized_media_name(src: Path, prefix: str, keep_png: bool = False) -> str:
+    """Canonical media name `<prefix>-<stem><ext>`.
 
     Idempotent when the source already carries the prefix: web uploads are
-    stored as `char-<stem>.jpg` and init receives that path back, so blindly
-    re-prefixing would produce `char-char-<stem>.jpg` duplicates.
+    stored as `char-<stem>.*` and init receives that path back, so blindly
+    re-prefixing would produce `char-char-<stem>.*` duplicates.
+    keep_png forces png: jpeg has no alpha channel, so the watermark (or any
+    transparent mark) must not be flattened into an opaque jpeg.
+    Non-png sources with no alpha are normalized to jpeg either way.
     """
     stem = src.stem
-    if stem.startswith(f"{prefix}-"):
-        return f"{stem}.jpg"
-    return f"{prefix}-{stem}.jpg"
+    base = stem[len(prefix) + 1 :] if prefix and stem.startswith(f"{prefix}-") else stem
+    suffix = src.suffix.lower()
+    ext = suffix if keep_png and suffix == ".png" else ".jpg"
+    return f"{prefix}-{base}{ext}"
 
 
-def _place_and_clean(src: Path, image_dir: Path, prefix: str, convert: Callable[[Path, Path], Path]) -> Path:
-    """Place src into image_dir under its canonical name, then drop the source
-    when it was already a managed upload inside image_dir (e.g. a raw
-    `char-x.png` converted to `char-x.jpg`) so it cannot linger as a second
-    image for the same character. Sources from elsewhere are left untouched."""
-    placed = _place_media(src, image_dir / _normalized_media_name(src, prefix), convert)
-    if placed != src and src.parent.resolve() == image_dir.resolve():
-        log.info('removing superseded upload file="%s"', src)
-        src.unlink()
+def _place_and_clean(
+    src: Path, image_dir: Path, prefix: str, convert: Callable[[Path, Path], Path], keep_png: bool = False
+) -> Path:
+    """Place src into image_dir under its canonical name, then drop a left-behind
+    duplicate of the SAME artwork under the old extension convention (e.g. a
+    `char-x.jpg` superseded by `char-x.png`) so one artwork never lingers as two
+    images. Sources from elsewhere are left untouched."""
+    dst = image_dir / _normalized_media_name(src, prefix, keep_png)
+    placed = _place_media(src, dst, convert)
+    if src.parent.resolve() != image_dir.resolve():
+        return placed
+    # stale duplicate of the placed artwork under another extension (e.g. a
+    # left-behind watermark.jpg when the watermark is a watermark.png): same
+    # stem, different extension. Files with other stems (char-old.jpg vs
+    # char-new.png) are different artworks and stay.
+    keep = {src.resolve(), placed.resolve()}
+    for stale in image_dir.iterdir():
+        if stale.stem != placed.stem or stale.suffix.lower() == placed.suffix.lower():
+            continue
+        if stale.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
+            continue
+        if stale.resolve() in keep:
+            continue
+        log.info('removing superseded upload file="%s"', stale)
+        stale.unlink()
     return placed
 
 

@@ -455,6 +455,32 @@ def test_normalized_media_name_idempotent() -> None:
     # back: re-prefixing would create the char-char-<stem>.jpg duplicate
     assert _normalized_media_name(Path("char-pink.jpg"), "char") == "char-pink.jpg"
     assert _normalized_media_name(Path("style-mood.png"), "style") == "style-mood.jpg"
+    # keep_png preserves the watermark's alpha channel (jpeg has none)
+    assert _normalized_media_name(Path("mark.png"), "wm", keep_png=True) == "wm-mark.png"
+    assert _normalized_media_name(Path("wm-mark.png"), "wm", keep_png=True) == "wm-mark.png"
+    assert _normalized_media_name(Path("mark.jpg"), "wm", keep_png=True) == "wm-mark.jpg"
+
+
+def test_place_and_clean_removes_superseded_extension(tmp_path) -> None:
+    """Re-placing an artwork under a new extension drops the stale copy."""
+    from app.init import _place_and_clean
+
+    image_dir = tmp_path / "image"
+    image_dir.mkdir()
+    # the old jpg copy of the watermark, already living in image/
+    (image_dir / "wm-mark.jpg").write_bytes(b"old-jpeg")
+    src = image_dir / "wm-mark.png"
+    src.write_bytes(b"new-png")
+
+    def passthrough(source, dst):  # no-op convert: the name choice is what matters
+        dst.write_bytes(source.read_bytes())
+        return dst
+
+    # keep_png re-places the png under its own name; the stale jpg is removed
+    placed = _place_and_clean(src, image_dir, "wm", passthrough, keep_png=True)
+    assert placed.name == "wm-mark.png"
+    assert (image_dir / "wm-mark.jpg").exists() is False  # superseded copy removed
+    assert placed.exists()
 
 
 def test_init_request_episodes_auto() -> None:
