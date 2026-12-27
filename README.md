@@ -227,6 +227,9 @@ cd web && npm install && npm run build && cd ..
 uv run socials serve          # open http://127.0.0.1:8000
 ```
 
+Accounts (project directories) whose name starts with `_` are hidden from the
+UI; start the server with `uv run socials serve --all` to show them too.
+
 For development, run `npm run dev` in `web/` alongside `socials serve`
 (the dev server proxies `/api` to port 8000).
 

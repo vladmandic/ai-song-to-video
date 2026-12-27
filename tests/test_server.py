@@ -317,6 +317,15 @@ class TestEndpoints:
         assert client.get("/api/v1/projects", headers={"authorization": "Bearer secret"}).status_code == 200
         assert client.get("/").status_code != 401  # SPA is never blocked
 
+    def test_underscore_accounts_hidden_unless_all(self, project: Path):
+        hidden = project / "_perfect"
+        hidden.mkdir()
+        (hidden / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+        visible = TestClient(create_app(project)).get("/api/v1/projects").json()
+        assert [p["account"] for p in visible] == ["acc"]
+        shown = TestClient(create_app(project, show_hidden=True)).get("/api/v1/projects").json()
+        assert [p["account"] for p in shown] == ["_perfect", "acc"]
+
     def test_list_seasons(self, project: Path, client: TestClient):
         response = client.get("/api/v1/projects/acc/seasons")
         assert response.status_code == 200

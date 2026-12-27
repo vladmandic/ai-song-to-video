@@ -19,7 +19,7 @@ from app import config, progress
 from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
-from app.prompts import BODY_SEP
+from app.prompts import BODY_SEP, hints_directive
 from app.video import parse_episodes_filter, prompt_sha256
 
 CAPTION_SYSTEM = (
@@ -52,7 +52,7 @@ def prompt_body(prompt_file: Path) -> str:
 
 def build_prompt(cfg: Any, character: dict[str, Any], body: str, tags: str = "") -> str:
     parts = [
-        f"Prompt hints: {cfg.prompt_hints or '(none given)'}",
+        *hints_directive(cfg),
         f"Song: {cfg.song}. Character: {character.get('name', 'the main character')}.",
         f"Episode narrative:\n{body}",
         "Write the post for this episode.",

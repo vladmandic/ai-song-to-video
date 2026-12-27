@@ -636,7 +636,7 @@ class TestSeasonInstructions:
             season: str = "s01"
             provider: str = "pixverse"
             provider_model: str = "v7"
-            prompt_hints: str = ""
+            prompt_hints: str = fields.get("prompt_hints", "")
             song: str = "test-song"
             system_instructions: str = fields.get("system_instructions", "")
             prompt_instructions: str = fields.get("prompt_instructions", "")
@@ -678,7 +678,96 @@ class TestSeasonInstructions:
             {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
             {"summary": "x", "beats": ["b"]},
         )
-        assert "Prompt hints: (none given)" in prompt
+        # no hints: the directive block is omitted entirely
+        assert "binding" not in prompt
+        assert "Prompt hints" not in prompt
+
+    def test_user_prompt_frames_hints_as_binding(self):
+        from app.prompts import HINTS_DIRECTIVE, _build_user_prompt
+
+        prompt = _build_user_prompt(
+            self._cfg(prompt_hints="neon noir"),
+            {"genre": "pop"},
+            {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"},
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+        )
+        assert HINTS_DIRECTIVE in prompt
+        assert "Prompt hints: neon noir" in prompt
+
+    def test_episode_guideline_receives_prompt_hints(self, tmp_path):
+        # the guideline call frames the hints as binding direction too:
+        # beats must be hint-aware, not only via the season bible
+        from app import prompts
+
+        captured: list[str] = []
+        cfg = self._cfg(prompt_hints="neon noir")
+
+        def fake_chat_json(_llm, _system, user, validate, capture=None):  # pylint: disable=unused-argument
+            captured.append(user)
+            return validate({"summary": "s", "beats": ["b"]})
+
+        original = prompts.llm_tools.chat_json
+        prompts.llm_tools.chat_json = fake_chat_json
+        try:
+            out = prompts.generate_episode_summary(
+                cfg,
+                None,
+                {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+                {"genre": "pop"},
+                {"name": "dancer"},
+                {"id": "e01", "start": 0.0, "end": 15.0},
+                [],
+                tmp_path,
+                False,
+            )
+        finally:
+            prompts.llm_tools.chat_json = original
+        assert out["summary"] == "s"
+        assert prompts.HINTS_DIRECTIVE in captured[0]
+        assert "Prompt hints: neon noir" in captured[0]
+
+    def test_episode_guideline_beats_are_clip_relative(self, tmp_path):
+        # beats are written on the episode's own 0-based timeline, and the
+        # aligned lyric cues are shifted onto the same clock
+        from app import prompts
+
+        captured: list[str] = []
+        systems: list[str] = []
+
+        def fake_chat_json(_llm, system, user, validate, capture=None):  # pylint: disable=unused-argument
+            systems.append(system)
+            captured.append(user)
+            return validate({"summary": "s", "beats": ["b"]})
+
+        original = prompts.llm_tools.chat_json
+        prompts.llm_tools.chat_json = fake_chat_json
+        try:
+            prompts.generate_episode_summary(
+                self._cfg(),
+                None,
+                {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+                {"genre": "pop"},
+                {"name": "dancer"},
+                {"id": "e02", "start": 12.0, "end": 30.0},
+                [(15.5, 16.0, "burn it down"), (20.0, 21.0, "run away")],
+                tmp_path,
+                False,
+            )
+        finally:
+            prompts.llm_tools.chat_json = original
+        user = captured[0]
+        # the clip duration (0..18s) is stated for the beat timings
+        assert "timeline runs 0 to 18.00 seconds" in user
+        # lyric cues shifted by the episode start: 15.5 -> 3.5, 20.0 -> 8.0
+        assert "(3.5s) burn it down" in user
+        assert "(8.0s) run away" in user
+        assert "(15.5s) burn it down" not in user
+        # system prompt forbids the handoff-preamble openers
+        assert "handoff preamble" in systems[0]
 
 
 class TestPromptStale:

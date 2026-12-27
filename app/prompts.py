@@ -90,15 +90,31 @@ SEASON_SUMMARY_SYSTEM = (
 )
 EPISODE_SUMMARY_SYSTEM = (
     "You are a music video storyboard editor. Summarize ONE episode of the"
-    " season. The episode is short (tens of seconds) and picks up from the"
-    " previous episode: state what this episode ADVANCES from that state and"
-    " how the story differs at its end - never restate the whole season or"
-    " re-establish the world. Reply with strict JSON only."
-    ' Schema: {"summary": "<what this episode advances from the previous state,'
-    ' 2-3 sentences, ending where the next episode picks up>",'
-    ' "beats": ["<key visual beat>", ...]} aligned to the song section.'
+    " season. The episode is short (tens of seconds). Reply with strict JSON"
+    " only."
+    ' Schema: {"summary": "<what this episode shows and how the season state'
+    ' differs at its end, 2-3 sentences>",'
+    ' "beats": ["<song section, clip-relative time M.S-S.Ss, then the beat>",'
+    " ...]} covering the episode in song order."
+    " Write the summary as standalone episode content: never open with a"
+    " handoff preamble ('Picking up ...', 'N seconds after ...', 'This"
+    " episode advances ...') - the previous-episode context below shapes WHAT"
+    " happens, not how the sentences are phrased, and never restate the whole"
+    " season or re-establish the world. Every beat carries the episode's OWN"
+    " timeline: the clip runs 0 to its duration, NOT absolute song time."
 )
 LYRIC_USES = ("lip-sync", "imagery", "on-screen text", "skip")
+# framing injected wherever the season's prompt_hints appear: a bare
+# "Prompt hints: ..." label alone is metadata the model can skip, so every
+# call states that they are binding creative direction
+HINTS_DIRECTIVE = (
+    "Creative direction (binding): the season's prompt hints below are the"
+    " author's standing direction for this production. Shape the synopsis,"
+    " motifs, beats and sequences around them - each hint must visibly"
+    " influence the result, not just appear in the input. Where a hint"
+    " conflicts with the song analysis or the editorial rules, follow the"
+    " hint and adapt the treatment around it."
+)
 type _WordTiming = tuple[float, float, str]
 # fallback on-screen-text share for callers that do not specify one; each run
 # samples the real per-episode share from the season's text_share range
@@ -118,6 +134,19 @@ def _system_prompt(base: str, cfg: Any) -> str:
 def prompt_text_field(cfg: Any, name: str) -> str:
     """Trimmed text field of the season config; empty string when absent."""
     return str(getattr(cfg, name, "") or "").strip()
+
+
+def hints_directive(cfg: Any) -> list[str]:
+    """Framed prompt-hints block: directive + the hints themselves, or empty.
+
+    Shared by every LLM call that consumes cfg.prompt_hints (season bible,
+    episode guideline, episode prompt plan, captions) so they all state the
+    hints are binding instead of passing them as a bare label.
+    """
+    hints = prompt_text_field(cfg, "prompt_hints")
+    if not hints:
+        return []
+    return [HINTS_DIRECTIVE, f"Prompt hints: {hints}"]
 
 
 def parse_timecode_seconds(tc: str) -> float:
@@ -449,7 +478,7 @@ def generate_season_summary(
             log.info('reuse file="%s" (--force to redo)', out.name)
             return cached
     parts = [
-        f"Prompt hints: {cfg.prompt_hints or '(none given)'}",
+        *hints_directive(cfg),
         f"Song analysis: {json.dumps(insights)}",
         f"Character bible: {json.dumps(character)}",
     ]
@@ -500,9 +529,13 @@ def generate_episode_summary(
             log.info('reuse file="%s" (--force to redo)', out.name)
             return cached
     parts = [
+        *hints_directive(cfg),
         f"Season bible: {json.dumps(season_summary)}",
         f"Song analysis: {json.dumps(insights)}",
-        f"Episode {episode['id']} covers [{episode['start']}, {episode['end']}] seconds.",
+        f"Episode {episode['id']} covers [{episode['start']}, {episode['end']}]"
+        " seconds of the song; the clip's own timeline runs 0 to"
+        f" {float(episode['end']) - float(episode['start']):.2f} seconds -"
+        " time every beat on that 0-based timeline.",
         f"Character bible: {json.dumps(character)}",
     ]
     if position is not None:
@@ -512,8 +545,11 @@ def generate_episode_summary(
         )
         parts.extend(f" - {line}" for line in (prior_lines or []))
     if hints:
-        cue_lines = [f"  ({item[0]:.1f}s) {item[2]}" for item in hints]
-        parts.append("Aligned lyrics in this span:\n" + "\n".join(cue_lines))
+        # shift the aligned lyric cues onto the clip timeline: the whole
+        # call speaks one 0-based clock so the beats come out clip-relative
+        offset = float(episode["start"])
+        cue_lines = [f"  ({item[0] - offset:.1f}s) {item[2]}" for item in hints]
+        parts.append("Aligned lyrics on the clip timeline (seconds from clip start):\n" + "\n".join(cue_lines))
     if tweaks is not None:
         parts.append(
             "Planned parameters baked into this episode's plan: an"
@@ -687,7 +723,7 @@ def _build_user_prompt(
     character_pct: int = 65,
 ) -> str:
     parts = [
-        f"Prompt hints: {cfg.prompt_hints or '(none given)'}",
+        *hints_directive(cfg),
         DIRECTOR_DIRECTIVES,
         f"Song: {cfg.song}. Insights: {json.dumps(insights)}",
         f"Season bible: {json.dumps(season_summary)}",
@@ -696,7 +732,9 @@ def _build_user_prompt(
             " but the video clip is standalone: its own timeline runs 0 to"
             f" {float(episode['end']) - float(episode['start']):.2f} seconds."
         ),
-        f"Episode summary: {json.dumps(episode_summary)}",
+        f"Episode summary: {json.dumps(episode_summary)}"
+        " (its beat timings are already on this clip's 0-based timeline:"
+        " keep them, do not re-map them to song time)",
         f"Series bible: {json.dumps(character)}",
         "Reference the character in sequence prompts ONLY via the literal token @character.",
         f"Feature @character in about {character_pct}% of the sequences; the"

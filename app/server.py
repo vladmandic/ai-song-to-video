@@ -300,7 +300,7 @@ def _account_character(account_base: Path) -> str:
     return fallback
 
 
-def create_app(project_root: Path) -> FastAPI:
+def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -355,6 +355,8 @@ def create_app(project_root: Path) -> FastAPI:
         projects = []
         for entry in sorted(Path(app.state.project_root).glob("*/config.json")):
             base = entry.parent
+            if base.name.startswith("_") and not show_hidden:
+                continue  # underscore-prefixed accounts are hidden unless serve --all
             projects.append({"account": base.name, "path": str(base), "character": _account_character(base)})
         return projects
 
@@ -1553,11 +1555,17 @@ def main(argv: list[str] | None = None) -> int:
         help="skip the web client rebuild (serve existing web/dist)",
     )
     parser.add_argument("--reload", action="store_true", help="auto-reload on code changes (dev)")
+    parser.add_argument(
+        "-a",
+        "--all",
+        action="store_true",
+        help="show underscore-prefixed projects in the UI",
+    )
     args = parser.parse_args(argv)
     ffmpeg_tools.ensure_available()
     if not args.no_build:
         build_web(Path(__file__).resolve().parent.parent / "web" / "dist")
-    app = create_app(Path(args.project_root))
+    app = create_app(Path(args.project_root), show_hidden=args.all)
     _install_access_log()
     # log_config=None makes uvicorn skip its default LOGGING_CONFIG, which
     # would otherwise re-add its own plain-format handlers on top of ours
