@@ -31,8 +31,8 @@ A CLI, REST API and Web client manage the whole pipeline.
   `audio/analysis/episodes.json` and `init` (`socials init`, the workspace
   re-tile pill, or the server endpoint) stays deterministic and re-runnable:
   it only refreshes the folder tree and the episode timeline
-- A character image is still required; the season style image is required for
-  the web create form in story mode
+- A character image is still required; the style image stays optional in
+  story mode (style analysis is skipped without it, like every mode)
 - Season config additions: `story_tone` (any mode) shapes the guides and
   prompts; story-only `sound_direction` guides provider-generated sound and
   `arc_style` (`episodic` | `serialized`) tells the LLM whether every episode

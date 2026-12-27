@@ -26,6 +26,14 @@ RUN_WORKFLOWS = (
 RUN_STATUSES = ("queued", "running", "succeeded", "failed", "lost")
 
 
+class CharacterItem(BaseModel):
+    """One reusable character artwork found on the server."""
+
+    name: str  # display name (season character_name or the char-<stem> identity)
+    account: str  # the account the character belongs to
+    image: str  # project-root-relative path of the character image
+
+
 class InitRequest(BaseModel):
     """Workflow 1: create project + season (files referenced server-side)."""
 

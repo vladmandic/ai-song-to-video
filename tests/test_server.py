@@ -56,6 +56,63 @@ def test_projects_report_character_tint(project: Path, client: TestClient):
     assert tinted[0]["tint"] == "#e60000"
 
 
+def test_list_characters(project: Path, client: TestClient):
+    import os
+
+    dirs = config.season_dirs(project, "acc", "s01")
+    (dirs["image"] / "char-a.png").write_bytes(b"a")
+    (dirs["image"] / "char-b.png").write_bytes(b"b")
+    (dirs["image"] / "style.png").write_bytes(b"s")  # not a character
+    # the season analysis names the character: both artworks resolve to it,
+    # so they collapse to the newest one under that name
+    dirs["image_analysis"].mkdir(parents=True, exist_ok=True)
+    (dirs["image_analysis"] / "character.json").write_text(json.dumps({"name": "Ann"}), encoding="utf-8")
+    for name, when in (
+        ("char-a.png", 1_700_000_000),
+        ("char-b.png", 1_700_000_100),
+        ("style.png", 1_700_000_200),  # newest overall, but still filtered out
+    ):
+        os.utime(dirs["image"] / name, (when, when))
+    # a second account contributes its own character; hidden accounts excluded
+    # (characters live in season dirs, so each account needs one)
+    other = project / "zed" / "s01"
+    (other / "image").mkdir(parents=True)
+    (other / "config.json").write_text(json.dumps({"version": 1, "character_name": "Zed"}), encoding="utf-8")
+    (project / "zed" / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+    (other / "image" / "char-z.png").write_bytes(b"z")
+    os.utime(other / "image" / "char-z.png", (1_700_000_300, 1_700_000_300))
+    hidden = project / "_secret" / "s01"
+    (hidden / "image").mkdir(parents=True)
+    (hidden / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+    (project / "_secret" / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+    (hidden / "image" / "char-h.png").write_bytes(b"h")
+
+    listed = client.get("/api/v1/characters").json()
+    assert listed == [
+        {"name": "Zed", "account": "zed", "image": "zed/s01/image/char-z.png"},
+        {"name": "Ann", "account": "acc", "image": "acc/s01/image/char-b.png"},
+    ]  # season character_name wins, else the analysis name; same (account, name)
+    # collapses to the newest artwork (char-b is newer than char-a)
+    shown = TestClient(create_app(project, show_hidden=True)).get("/api/v1/characters").json()
+    assert any(item["account"] == "_secret" for item in shown)  # show_hidden includes it
+
+
+def test_list_characters_dedupes_by_name(project: Path, client: TestClient):
+    import os
+
+    first = config.season_dirs(project, "acc", "s01")
+    second = config.season_dirs(project, "acc", "s02")
+    second["image"].mkdir(parents=True)
+    (second["base"] / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+    (first["image"] / "char-buddy.png").write_bytes(b"old")
+    (second["image"] / "char-buddy.png").write_bytes(b"new")
+    os.utime(first["image"] / "char-buddy.png", (1_700_000_000, 1_700_000_000))
+    os.utime(second["image"] / "char-buddy.png", (1_700_000_100, 1_700_000_100))
+
+    listed = client.get("/api/v1/characters").json()
+    assert listed == [{"name": "buddy", "account": "acc", "image": "acc/s02/image/char-buddy.png"}]
+
+
 class TestRunRegistry:
     def test_state_transitions_and_persistence(self, tmp_path: Path):
         registry = RunRegistry(tmp_path)

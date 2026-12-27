@@ -492,7 +492,7 @@ html.dark body::before {
 }
 
 .card h3 {
-  margin: 0 0 10px;
+  margin: 0 0 14px;
   font-size: 12px;
   color: var(--text-dim);
   text-transform: uppercase;
@@ -1058,7 +1058,7 @@ input[type="range"] {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 10px;
+  margin-bottom: 16px;
 }
 
 .tweak-row > b {
@@ -1117,7 +1117,7 @@ label {
   display: block;
   font-size: 12px;
   color: var(--text-dim);
-  margin-bottom: 4px;
+  margin-bottom: 8px;
   font-weight: 600;
 }
 
@@ -1151,7 +1151,7 @@ label {
 }
 
 .field {
-  margin-bottom: 14px;
+  margin-bottom: 22px;
 }
 
 .row {
@@ -1185,7 +1185,7 @@ label {
 .settings-view {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 20px;
 }
 
 .settings-view .view-heading {
@@ -1250,14 +1250,14 @@ label {
 }
 
 .hint {
-  margin: 4px 0 0;
+  margin: 8px 0 0;
   font-size: 12px;
   color: var(--text-dim);
 }
 
 /* Collapsible advanced settings on the create form. */
 details.advanced {
-  margin: 4px 0 14px;
+  margin: 10px 0 22px;
 }
 
 details.advanced > summary {

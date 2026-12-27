@@ -447,19 +447,20 @@ function WorkspaceTab(props: {
   return (
     <>
       <Card title="pipeline" class="pipeline">
-        {/* the steps never sit comfortably on one line: they wrap into rows of
-            five, connector lines kept inside rows only (see the
-            .step-wrap-odd rule). Step count depends on the season mode. */}
+        {/* the steps never sit comfortably on one line: they wrap into at most
+            two BALANCED rows (8 steps -> 4+4, 9 -> 5+4), connector lines kept
+            inside rows only (see the .step-wrap-odd rule). Step count depends
+            on the season mode. */}
         {(() => {
+          const per = Math.ceil(pipes.length / 2);
           const rows: Workflow[][] = [];
-          for (let i = 0; i < pipes.length; i += 5) rows.push(pipes.slice(i, i + 5));
-          return rows;
-        })().map((row, rowIndex) => (
-          <ol
-            class="stepper"
-            aria-label={`pipeline steps ${rowIndex * 5 + 1}-${rowIndex * 5 + row.length} — click a step to include it in the next run`}
-            key={rowIndex}
-          >
+          for (let i = 0; i < pipes.length; i += per) rows.push(pipes.slice(i, i + per));
+          return rows.map((row, rowIndex) => (
+            <ol
+              class="stepper"
+              aria-label={`pipeline steps ${rowIndex * per + 1}-${rowIndex * per + row.length} — click a step to include it in the next run`}
+              key={rowIndex}
+            >
             {row.map((step) => {
               const done = stepDone(s, step);
               const sel = Boolean(include[step]);
@@ -498,7 +499,8 @@ function WorkspaceTab(props: {
                 );
               })}
             </ol>
-        ))}
+          ));
+        })()}
       </Card>
       <Card title="run" icon={<Icon glyph={Ico.play} />}>
         <div class="field-row" style={{ marginTop: "8px" }}>
@@ -3239,29 +3241,61 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
               onInput={(v) => setConfigField("prompt_instructions", v)}
               placeholder="appended to every prompts-workflow user prompt (optional)"
             />
+            {s.mode === "story" ? (
+              <>
+                <TextArea
+                  label="story tone"
+                  value={cfg.story_tone}
+                  onInput={(v) => setConfigField("story_tone", v)}
+                  placeholder="dark sci-fi with a hopeful undertone"
+                />
+                <TextArea
+                  label="sound direction"
+                  value={cfg.sound_direction}
+                  onInput={(v) => setConfigField("sound_direction", v)}
+                  placeholder="ambient synth score, no vocals"
+                />
+                <div class="field">
+                  <label>arc style</label>
+                  <select
+                    aria-label="arc style"
+                    value={cfg.arc_style}
+                    onChange={(e) => setConfigField("arc_style", e.currentTarget.value)}
+                  >
+                    <option value="episodic">episodic</option>
+                    <option value="serialized">serialized</option>
+                  </select>
+                  <p class="hint">
+                    episodic: each episode self-contained · serialized: one arc resumed across episodes
+                  </p>
+                </div>
+              </>
+            ) : null}
           </>
         ) : null}
         {cfg
           ? [
-              <div class="tweak-row" key="ts">
-                <b>text frequency</b>
-                <RangeField
-                  label="min"
-                  min={0}
-                  max={100}
-                  value={String(cfg.text_share_min)}
-                  title="lower bound of the per-episode on-screen-text budget"
-                  onInput={(v) => setRange("text_share_min", Number(v))}
-                />
-                <RangeField
-                  label="max"
-                  min={0}
-                  max={100}
-                  value={String(cfg.text_share_max)}
-                  title="upper bound of the per-episode on-screen-text budget"
-                  onInput={(v) => setRange("text_share_max", Number(v))}
-                />
-              </div>,
+              s.mode === "story" ? null : (
+                <div class="tweak-row" key="ts">
+                  <b>text frequency</b>
+                  <RangeField
+                    label="min"
+                    min={0}
+                    max={100}
+                    value={String(cfg.text_share_min)}
+                    title="lower bound of the per-episode on-screen-text budget"
+                    onInput={(v) => setRange("text_share_min", Number(v))}
+                  />
+                  <RangeField
+                    label="max"
+                    min={0}
+                    max={100}
+                    value={String(cfg.text_share_max)}
+                    title="upper bound of the per-episode on-screen-text budget"
+                    onInput={(v) => setRange("text_share_max", Number(v))}
+                  />
+                </div>
+              ),
               <div class="tweak-row" key="cuts">
                 <b>camera cuts</b>
                 <RangeField
@@ -3452,7 +3486,7 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
               </ul>
               {episodeDoc.tweaks ? (
                 <p class="muted">
-                  planned: text budget {episodeDoc.tweaks.text_share ?? "?"}% · ~
+                  planned:{s.mode === "story" ? " ~" : ` text budget ${episodeDoc.tweaks.text_share ?? "?"}% · ~`}
                   {episodeDoc.tweaks.cuts ?? "?"} camera cuts ·{" "}
                   {episodeDoc.tweaks.character_pct ?? "?"}% character presence
                 </p>

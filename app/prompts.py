@@ -612,12 +612,19 @@ def generate_episode_summary(
         cue_lines = [f"  ({item[0] - offset:.1f}s) {item[2]}" for item in hints]
         parts.append("Aligned lyrics on the clip timeline (seconds from clip start):\n" + "\n".join(cue_lines))
     if tweaks is not None:
-        parts.append(
-            "Planned parameters baked into this episode's plan: an"
-            f" on-screen-text budget of {tweaks['text_share']}%, about"
+        # story seasons have no lyric cues: the text-share budget does not
+        # exist there, and stating one floods the guideline with typed text
+        planned = (
+            f"an on-screen-text budget of {tweaks['text_share']}%, about"
             f" {tweaks['cuts']} camera cuts, and the character in about"
-            f" {tweaks['character_pct']}% of the sequences - write the"
-            " beats so these settings make sense."
+            f" {tweaks['character_pct']}% of the sequences"
+            if not is_story(cfg)
+            else f"about {tweaks['cuts']} camera cuts and the character in"
+            f" about {tweaks['character_pct']}% of the sequences"
+        )
+        parts.append(
+            f"Planned parameters baked into this episode's plan: {planned} -"
+            " write the beats so these settings make sense."
         )
     order = "episode order" if is_story(cfg) else "song order"
     parts.append(
@@ -1082,7 +1089,10 @@ def baked_tweaks(
     raw = guide.get("tweaks")
     if isinstance(raw, dict):
         try:
-            return (int(raw["text_share"]), int(raw["cuts"]), int(raw["character_pct"]))
+            # story guidelines carry no text_share (story seasons have no
+            # lyric cues); the default never reaches a prompt there
+            share = int(raw["text_share"]) if "text_share" in raw else DEFAULT_TEXT_SHARE_PCT
+            return (share, int(raw["cuts"]), int(raw["character_pct"]))
         except (KeyError, TypeError, ValueError):
             log.warning("%s guideline tweaks are malformed; resampling within ranges", episode_id)
     text, cuts, character = ranges
@@ -1192,13 +1202,21 @@ def prompts(
             position = format_arc(episode_id, ctx.episodes)
             prior_lines = format_prior_arc(prior[:-1]) or None
             text_share, cuts, character_pct = baked_tweaks(guide, episode_id, tweak_ranges)
-            log.info(
-                "%s tweaks: text share %d%%, ~%d camera cuts, %d%% character presence",
-                episode_id,
-                text_share,
-                cuts,
-                character_pct,
-            )
+            if is_story(cfg):
+                log.info(
+                    "%s tweaks: ~%d camera cuts, %d%% character presence",
+                    episode_id,
+                    cuts,
+                    character_pct,
+                )
+            else:
+                log.info(
+                    "%s tweaks: text share %d%%, ~%d camera cuts, %d%% character presence",
+                    episode_id,
+                    text_share,
+                    cuts,
+                    character_pct,
+                )
             text = _prompt_for_episode(
                 cfg,
                 ctx.project.llm,

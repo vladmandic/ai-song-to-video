@@ -132,6 +132,14 @@ export interface SeasonSummary {
   mode: string;
 }
 
+/** One reusable character artwork server-side (create-form "existing" picker). */
+export interface Character {
+  name: string;
+  account: string;
+  /** project-root-relative path of the character image */
+  image: string;
+}
+
 export interface InitRequest {
   account: string;
   season: string;
@@ -349,6 +357,19 @@ export const api = {
   projects: (): Promise<Project[]> => request("/projects"),
 
   seasons: (account: string): Promise<SeasonSummary[]> => request(`/projects/${account}/seasons`),
+
+  /** every character across all accounts (newest first). Tolerates an older
+   * server shape (plain root-relative paths) by deriving name/account from
+   * the path so the picker never renders blank entries. */
+  characters: async (): Promise<Character[]> => {
+    const raw = (await request<string[] | Character[]>("/characters")) ?? [];
+    return raw.map((entry) => {
+      if (typeof entry !== "string") return entry;
+      const parts = entry.split("/");
+      const file = (parts.at(-1) ?? entry).replace(/^char-/, "").replace(/\.[^.]+$/, "");
+      return { name: file, account: parts[0] ?? "", image: entry };
+    });
+  },
 
   initSeason: (account: string, body: InitRequest): Promise<MessageResponse> =>
     request(`/projects/${account}/init`, { method: "POST", body: JSON.stringify(body) }),

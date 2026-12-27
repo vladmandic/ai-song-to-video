@@ -29,6 +29,7 @@ from app.prompts import (
     format_prior_arc,
     generate_episode_summary,
     generate_season_summary,
+    is_story,
     load_season_context,
     resolve_tweak_ranges,
 )
@@ -88,19 +89,28 @@ def guides(
             start, end = float(episode["start"]), float(episode["end"])
             # roll this episode's tweak values within the season's ranges and
             # bake them into the guideline; the prompts workflow consumes them
-            # verbatim and the log keeps the variance traceable
-            tweaks = {
-                "text_share": random.randint(*tweak_text),
+            # verbatim and the log keeps the variance traceable. Story seasons
+            # have no lyric cues, so the text-share tweak does not exist there.
+            tweaks: dict[str, int] = {
                 "cuts": random.randint(*tweak_cuts),
                 "character_pct": random.randint(*tweak_character),
             }
-            log.info(
-                "%s tweaks: text share %d%%, ~%d camera cuts, %d%% character presence",
-                episode_id,
-                tweaks["text_share"],
-                tweaks["cuts"],
-                tweaks["character_pct"],
-            )
+            if is_story(cfg):
+                log.info(
+                    "%s tweaks: ~%d camera cuts, %d%% character presence",
+                    episode_id,
+                    tweaks["cuts"],
+                    tweaks["character_pct"],
+                )
+            else:
+                tweaks["text_share"] = random.randint(*tweak_text)
+                log.info(
+                    "%s tweaks: text share %d%%, ~%d camera cuts, %d%% character presence",
+                    episode_id,
+                    tweaks["text_share"],
+                    tweaks["cuts"],
+                    tweaks["character_pct"],
+                )
             hints = extract_lyric_hints(ctx.aligned, start, end) if ctx.aligned else []
             generate_episode_summary(
                 cfg,

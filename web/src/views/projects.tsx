@@ -1,7 +1,7 @@
 import type { CSSProperties } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
-import { apiKeySignal, api, type InitRequest, type Project, type SeasonSummary } from "../api";
+import { apiKeySignal, api, type Character, type InitRequest, type Project, type SeasonSummary } from "../api";
 import {
   Card,
   ErrorText,
@@ -132,7 +132,7 @@ export function ProjectsView() {
                         <Icon glyph={Ico.account} /> {p.character || p.account}
                       </strong>
                       {deleting === p.account ? (
-                          <button class="subtle small ico-btn" onClick={() => setDeleting("")}>
+                          <button class="ico-btn" onClick={() => setDeleting("")}>
                             <Icon glyph={Ico.close} />
                             cancel
                           </button>
@@ -324,9 +324,28 @@ export function CreateProjectCard(props: {
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [styleFile, setStyleFile] = useState<File | null>(null);
+  // every char-* image on the server (offered under "existing" character
+  // source); the selected character carries its own account, so this is a
+  // global list fetched once when the form mounts
+  const [characters, setCharacters] = useState<Character[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .characters()
+      .then((list) => {
+        if (!cancelled) setCharacters(list);
+      })
+      .catch(() => {
+        if (!cancelled) setCharacters([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   function set<K extends keyof InitForm>(key: K, value: InitForm[K]) {
     setForm({ ...form, [key]: value });
@@ -338,9 +357,15 @@ export function CreateProjectCard(props: {
     setMessage("");
     // validate locally BEFORE any upload: an empty season would upload into
     // the wrong directory and still fail the init call
-    const acc = form.account.trim();
     const sea = form.season.trim();
-    if (!/^[a-z0-9_-]+$/.test(acc)) {
+    const existing = form.char_source === "existing";
+    if (existing && !form.existing_char) {
+      setError("pick a character");
+      return;
+    }
+    // an existing character carries its own account in its server path
+    const acc = existing ? form.existing_char.split("/")[0] : form.account.trim();
+    if (!existing && !/^[a-z0-9_-]+$/.test(acc)) {
       setError("account must be lowercase letters/digits/-/_ only (e.g. bryce-vine)");
       return;
     }
@@ -348,16 +373,11 @@ export function CreateProjectCard(props: {
       setError("season must be lowercase letters/digits/-/_ only (e.g. s01, full)");
       return;
     }
-    if (story) {
-      if (!form.style_image.trim() && !styleFile) {
-        setError("style image is required");
-        return;
-      }
-    } else if (!form.audio.trim() && !audioFile) {
+    if (!story && !form.audio.trim() && !audioFile) {
       setError("song audio is required");
       return;
     }
-    if (!form.image.trim() && !imageFile) {
+    if (!existing && !form.image.trim() && !imageFile) {
       setError("character image is required");
       return;
     }
@@ -423,13 +443,14 @@ export function CreateProjectCard(props: {
     try {
       // upload picks go to the season dirs first; init consumes the paths
       let audio = form.audio;
-      let image = form.image;
+      // an existing character is already on the server: reuse its path as-is
+      let image = form.char_source === "existing" ? form.existing_char : form.image;
       let style = form.style_image;
       if (audioFile) {
         setMessage("uploading audio…");
         audio = await api.uploadFile(acc, sea, "audio", audioFile);
       }
-      if (imageFile) {
+      if (imageFile && form.char_source === "new") {
         setMessage("uploading character image…");
         image = await api.uploadFile(acc, sea, "image", imageFile);
       }
@@ -489,7 +510,7 @@ export function CreateProjectCard(props: {
           <h2 style={{ margin: 0 }}>new project</h2>
           {props.onClose ? (
             <button
-              class="subtle small ico-btn"
+              class="ico-btn"
               type="button"
               onClick={props.onClose}
               title="close"
@@ -505,26 +526,72 @@ export function CreateProjectCard(props: {
           collapsed={!!collapsed.basic}
           onToggle={() => toggle("basic")}
         >
-          <div class="field-row">
-            <div>
-              <TextField
-                label="account"
-                placeholder="myacc"
-                value={form.account}
-                onInput={(v) => set("account", v)}
-              />
-              <p class="hint">a social account; creates a project folder</p>
+          <div class="field">
+            <label>character *</label>
+            <div class="mode-switch" role="group" aria-label="character source">
+              <button
+                type="button"
+                class={`mode-opt${form.char_source === "new" ? " on" : ""}`}
+                aria-pressed={form.char_source === "new"}
+                onClick={() => set("char_source", "new")}
+              >
+                <Icon glyph={Ico.plus} /> new
+              </button>
+              <button
+                type="button"
+                class={`mode-opt${form.char_source === "existing" ? " on" : ""}`}
+                aria-pressed={form.char_source === "existing"}
+                title="reuse a character image that already exists on the server"
+                onClick={() => set("char_source", "existing")}
+              >
+                <Icon glyph={Ico.image} /> existing
+              </button>
             </div>
-            <div>
-              <FileField label="character image *" icon={Ico.image} file={imageFile} onPick={setImageFile} />
-              <TextField
-                label="character image path"
-                placeholder="/path/to/char.jpg"
-                value={form.image}
-                onInput={(v) => set("image", v)}
-              />
-            </div>
+            {form.char_source === "existing" ? (
+              <>
+                <select
+                  aria-label="existing character"
+                  value={form.existing_char}
+                  onChange={(e) => set("existing_char", e.currentTarget.value)}
+                  style={{ marginTop: "14px" }}
+                >
+                  <option value="">pick a character…</option>
+                  {characters.map((c) => (
+                    <option key={c.image} value={c.image}>
+                      {c.name} · {c.account}
+                    </option>
+                  ))}
+                </select>
+                <p class="hint">
+                  {characters.length
+                    ? "the account comes from the character; the image is already on the server"
+                    : "no characters on the server yet — create one with a new project first"}
+                </p>
+              </>
+            ) : null}
           </div>
+          {form.char_source === "new" ? (
+            <div class="field-row" style={{ marginTop: "18px" }}>
+              <div>
+                <TextField
+                  label="account"
+                  placeholder="myacc"
+                  value={form.account}
+                  onInput={(v) => set("account", v)}
+                />
+                <p class="hint">a social account; creates a project folder</p>
+              </div>
+              <div>
+                <FileField label="character image" icon={Ico.image} file={imageFile} onPick={setImageFile} />
+                <TextField
+                  label="character image path"
+                  placeholder="/path/to/char.jpg"
+                  value={form.image}
+                  onInput={(v) => set("image", v)}
+                />
+              </div>
+            </div>
+          ) : null}
           <div class="field" style={{ marginTop: "12px" }}>
             <label>mode</label>
             <div class="mode-switch" role="group" aria-label="project mode">
@@ -556,16 +623,16 @@ export function CreateProjectCard(props: {
             collapsed={!!collapsed.season}
             onToggle={() => toggle("season")}
           >
+          <div class="field">
+            <TextField
+              label="season id"
+              placeholder="s01"
+              value={form.season}
+              onInput={(v) => set("season", v)}
+            />
+            <p class="hint">any lowercase name (s01, full)</p>
+          </div>
           <div class="field-row">
-            <div>
-              <TextField
-                label="season id"
-                placeholder="s01"
-                value={form.season}
-                onInput={(v) => set("season", v)}
-              />
-              <p class="hint">any lowercase name (s01, full)</p>
-            </div>
             <div>
               <TextField
                 label="episodes (n or auto)"
@@ -619,16 +686,16 @@ export function CreateProjectCard(props: {
             collapsed={!!collapsed.season}
             onToggle={() => toggle("season")}
           >
+            <div class="field">
+              <TextField
+                label="season id"
+                placeholder="s01"
+                value={form.season}
+                onInput={(v) => set("season", v)}
+              />
+              <p class="hint">any lowercase name (s01, full); the mode is fixed at creation</p>
+            </div>
             <div class="field-row">
-              <div>
-                <TextField
-                  label="season id"
-                  placeholder="s01"
-                  value={form.season}
-                  onInput={(v) => set("season", v)}
-                />
-                <p class="hint">any lowercase name (s01, full); the mode is fixed at creation</p>
-              </div>
               <div>
                 <TextField
                   label="total duration (s)"
@@ -638,11 +705,6 @@ export function CreateProjectCard(props: {
                 />
                 <p class="hint">length of the story in seconds</p>
               </div>
-            </div>
-            <p class="hint" style={{ marginBottom: "10px" }}>
-              media: upload a file, or paste a path that already exists on the server
-            </p>
-            <div class="field-row">
               <div>
                 <TextField
                   label="episode duration (s)"
@@ -656,11 +718,15 @@ export function CreateProjectCard(props: {
                     : "seconds per episode"}
                 </p>
               </div>
+            </div>
+            <p class="hint" style={{ marginBottom: "10px" }}>
+              media: upload a file, or paste a path that already exists on the server
+            </p>
+            <div class="field-row">
               <div>
-                <FileField label="style image *" icon={Ico.image} file={styleFile} onPick={setStyleFile} />
+                <FileField label="style image" icon={Ico.imageOutline} file={styleFile} onPick={setStyleFile} />
                 <TextField
-                  label="style image path (on server)"
-                  placeholder="/path/to/style.jpg"
+                  label="style image path"
                   value={form.style_image}
                   onInput={(v) => set("style_image", v)}
                 />
@@ -1020,6 +1086,10 @@ interface InitForm {
   mode: "audio" | "story";
   total_duration: string;
   audio: string;
+  /** "new": upload/paste a fresh character image; "existing": reuse one of
+   *  the account's char-* images (already on the server) via existing_char */
+  char_source: "new" | "existing";
+  existing_char: string;
   image: string;
   style_image: string;
   episodes: string;
@@ -1050,6 +1120,8 @@ function defaultForm(): InitForm {
     mode: "audio",
     total_duration: "",
     audio: "",
+    char_source: "new",
+    existing_char: "",
     image: "",
     style_image: "",
     episodes: "8",

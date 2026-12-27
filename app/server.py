@@ -305,9 +305,9 @@ def _account_character(account_base: Path) -> str:
     return fallback
 
 
-def _character_image(base: Path, root: Path) -> Path | None:
-    """The account's newest `char-*` image across ALL its seasons (the file
-    the homepage thumbnail serves); None when the account has none.
+def _character_images(base: Path, root: Path) -> list[Path]:
+    """Every `char-*` image of the account across ALL its seasons, newest
+    first (the account's character pool; the thumbnail serves the head).
 
     Season dirs are any named subdirectory carrying a config.json. Images
     only: ARTIFACT_SUFFIXES also covers .json/.txt, and a stray
@@ -324,10 +324,13 @@ def _character_image(base: Path, root: Path) -> Path | None:
     for season_dir in (d for d in base.iterdir() if (d / "config.json").is_file()):
         image_dir = season_dirs(root, base.name, season_dir.name)["image"]
         candidates.extend(p for p in image_dir.glob("char-*") if p.suffix.lower() in IMAGE_SUFFIXES)
-    for path in sorted(candidates, key=_mtime, reverse=True):
-        if path.is_file():
-            return path
-    return None
+    return [p for p in sorted(candidates, key=_mtime, reverse=True) if p.is_file()]
+
+
+def _character_image(base: Path, root: Path) -> Path | None:
+    """The account's newest `char-*` image (the homepage thumbnail file)."""
+    images = _character_images(base, root)
+    return images[0] if images else None
 
 
 def _character_tint(path: Path) -> str:
@@ -354,6 +357,30 @@ def _character_tint(path: Path) -> str:
         return f"#{round(red * 255):02x}{round(green * 255):02x}{round(blue * 255):02x}"
     except (OSError, ValueError):
         return ""
+
+
+# (path -> (mtime, size, tint)): the homepage polls /projects regularly and
+# the character images rarely change, so re-decoding them on every list is
+# pure waste. Keyed on mtime+size, so a replaced/edited image re-tints.
+_TINT_CACHE: dict[str, tuple[float, int, str]] = {}
+_TINT_CACHE_LOCK = threading.Lock()
+
+
+def _character_tint_cached(path: Path) -> str:
+    try:
+        stat = path.stat()
+        fresh = (stat.st_mtime, stat.st_size)
+    except OSError:
+        return _character_tint(path)
+    key = str(path)
+    with _TINT_CACHE_LOCK:
+        hit = _TINT_CACHE.get(key)
+        if hit is not None and (hit[0], hit[1]) == fresh:
+            return hit[2]
+    tint = _character_tint(path)
+    with _TINT_CACHE_LOCK:
+        _TINT_CACHE[key] = (*fresh, tint)
+    return tint
 
 
 def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
@@ -425,7 +452,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             out = []
             for base in bases:
                 image = _character_image(base, root)
-                out.append(_character_tint(image) if image else "")
+                out.append(_character_tint_cached(image) if image else "")
             return out
 
         tints = await asyncio.to_thread(_tints)
@@ -457,6 +484,49 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         if path is None:
             raise HTTPException(status_code=404, detail="no character image for this account")
         return FileResponse(path)
+
+    @app.get(f"{API_PREFIX}/characters", response_model=list[models.CharacterItem])
+    async def list_characters() -> list[models.CharacterItem]:
+        """Every character artwork across ALL visible accounts, newest first:
+        the create form reuses one instead of uploading a new image. A
+        character's name comes from its season config (character_name), the
+        character analysis (image/analysis/character.json), or the
+        `char-<stem>` identity; duplicates (account, name) collapse to the
+        newest artwork. Each entry carries the account and the root-relative
+        image path (the account comes from the first path segment)."""
+        root = Path(app.state.project_root)
+
+        def _collect() -> list[tuple[float, models.CharacterItem]]:
+            found: list[tuple[float, models.CharacterItem]] = []
+            for entry in sorted(root.glob("*/config.json")):
+                base = entry.parent
+                if base.name.startswith("_") and not show_hidden:
+                    continue
+                for path in _character_images(base, root):
+                    rel = path.relative_to(root)
+                    season = base / rel.parts[1]
+                    cfg_name = str(_optional_json(season / "config.json").get("character_name") or "").strip()
+                    analysis = _optional_json(season / "image" / "analysis" / "character.json")
+                    analysis_name = str(analysis.get("name") or "").strip()
+                    stem = path.stem.removeprefix("char-") or path.stem
+                    name = cfg_name or analysis_name or stem
+                    item = models.CharacterItem(name=name, account=rel.parts[0], image=str(rel))
+                    try:
+                        found.append((path.stat().st_mtime, item))
+                    except OSError:  # deleted between scan and stat: last
+                        found.append((0.0, item))
+            return found
+
+        entries = sorted(await asyncio.to_thread(_collect), key=lambda item: item[0], reverse=True)
+        seen: set[tuple[str, str]] = set()
+        unique: list[models.CharacterItem] = []
+        for _, item in entries:
+            key = (item.account, item.name)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(item)
+        return unique
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons", response_model=list[models.SeasonSummary])
     async def list_seasons(account: str) -> list[models.SeasonSummary]:
@@ -1740,6 +1810,11 @@ def _install_access_log() -> None:
         "urllib3",
         "filelock",
         "huggingface_hub",
+        # Pillow logs "Importing <X>ImagePlugin" + an EXIF tag line per decode
+        # at DEBUG; the homepage tint pass opens a character image on every
+        # /projects list, which flooded socials.log with plugin/EXIF chatter.
+        # Pinning the parent covers every PIL.<plugin> child logger.
+        "PIL",
     ):
         logging.getLogger(noisy).setLevel(logging.INFO)
     # the openai SDK ships a forked httpx under its own "httpx2" logger name;
