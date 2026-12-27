@@ -329,9 +329,19 @@ class TestEndpoints:
     def test_list_seasons(self, project: Path, client: TestClient):
         response = client.get("/api/v1/projects/acc/seasons")
         assert response.status_code == 200
-        assert response.json() == ["s01"]
+        assert response.json() == [{"id": "s01", "mode": "audio"}]
         missing = client.get("/api/v1/projects/nope/seasons")
         assert missing.status_code == 404
+
+    def test_list_seasons_reports_story_mode(self, project: Path, client: TestClient):
+        dirs = config.season_dirs(project, "acc", "s02")
+        dirs["base"].mkdir(parents=True)
+        (dirs["base"] / "config.json").write_text(
+            json.dumps({"version": 1, "mode": "story", "story_total_duration": 120.0, "episode_count": 8}),
+            encoding="utf-8",
+        )
+        rows = client.get("/api/v1/projects/acc/seasons").json()
+        assert rows == [{"id": "s01", "mode": "audio"}, {"id": "s02", "mode": "story"}]
 
     def test_character_image_pooled_across_seasons(self, project: Path, client: TestClient):
         import os

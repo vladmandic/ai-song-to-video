@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -136,6 +137,10 @@ def _run_workflow(registry: RunRegistry, request: Request, run: models.RunStatus
 
 
 def _invoke(workflow: str, root: Path, account: str, season: str, body: models.RunRequest) -> int:
+    if workflow == "init":
+        from app import init
+
+        return init.re_init(root, account, season, body.force)
     if workflow == "madmom":
         from app import madmom
 
@@ -400,12 +405,21 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 return FileResponse(path)
         raise HTTPException(status_code=404, detail="no character image for this account")
 
-    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons")
-    async def list_seasons(account: str) -> list[str]:
+    @app.get(f"{API_PREFIX}/projects/{{account}}/seasons", response_model=list[models.SeasonSummary])
+    async def list_seasons(account: str) -> list[models.SeasonSummary]:
         base = Path(app.state.project_root) / account
         if not (base / "config.json").is_file():
             raise HTTPException(status_code=404, detail=f"account not found: {account}")
-        return sorted(p.parent.name for p in base.glob("*/config.json"))
+        rows: list[models.SeasonSummary] = []
+        for cfg_path in sorted(base.glob("*/config.json")):
+            season = cfg_path.parent.name
+            mode = "audio"
+            # an unreadable/corrupt config falls back to audio mode rather
+            # than failing the whole list
+            with contextlib.suppress(ConfigError, OSError, ValueError):
+                mode = config.load_season_config(Path(app.state.project_root), account, season).mode
+            rows.append(models.SeasonSummary(id=season, mode=mode))
+        return rows
 
     @app.get(f"{API_PREFIX}/seasons/active", response_model=list[models.RunStatus])
     async def list_active_runs() -> list[models.RunStatus]:
@@ -628,10 +642,12 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 return str(root / candidate)
             return path
 
-        body.audio = resolve_input(body.audio)
+        body.audio = resolve_input(body.audio) if body.audio else ""
         body.image = resolve_input(body.image)
         if body.style_image:
             body.style_image = resolve_input(body.style_image)
+        if body.mode == "story" and body.total_duration <= 0:
+            raise HTTPException(status_code=400, detail="story mode requires total_duration > 0")
 
         argv = [
             "--project-root",
@@ -648,6 +664,12 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             "auto" if body.episodes == "auto" else str(body.episodes),
             "--episode-duration",
             str(body.episode_duration),
+            "--mode",
+            body.mode,
+            "--story-tone",
+            body.story_tone,
+            "--arc-style",
+            body.arc_style,
             "--provider",
             body.provider,
             "--provider-model",
@@ -657,6 +679,10 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             "--aspect-ratio",
             body.aspect_ratio,
         ]
+        if body.mode == "story":
+            argv += ["--total-duration", str(body.total_duration)]
+            if body.sound_direction:
+                argv += ["--sound-direction", body.sound_direction]
         if body.style_image:
             argv += ["--style-image", body.style_image]
         if body.prompt_hints:
@@ -759,6 +785,13 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             "aspect_ratio": cfg.aspect_ratio,
             "episode_count": cfg.episode_count,
             "episode_duration": cfg.episode_duration,
+            # story mode (docs/PLAN-9.md): the UI hides audio-driven controls
+            # and shows the derived episode plan from these
+            "mode": cfg.mode,
+            "story_total_duration": cfg.story_total_duration,
+            "story_tone": cfg.story_tone,
+            "sound_direction": cfg.sound_direction,
+            "arc_style": cfg.arc_style,
             "prompt_hints": cfg.prompt_hints,
             "system_instructions": cfg.system_instructions,
             "prompt_instructions": cfg.prompt_instructions,
@@ -917,10 +950,18 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         # simply reports every episode as not enhanced
         dlss_options: dict[str, Any] | None = None
         dlss_ops = config.DEFAULT_DLSS_OPS
+        # story-mode surface for the UI (docs/PLAN-9.md): a missing/invalid
+        # config simply reports audio mode with an empty episode plan
+        season_mode = "audio"
+        story_total_duration = 0.0
+        episode_duration = 0.0
         try:
             season_cfg = config.load_season_config(Path(app.state.project_root), account, season)
             dlss_options = dlss_tools.dlss_options(season_cfg)
             dlss_ops = season_cfg.dlss_ops
+            season_mode = season_cfg.mode
+            story_total_duration = season_cfg.story_total_duration
+            episode_duration = season_cfg.episode_duration
         except (ConfigError, OSError, ValueError):
             dlss_options = None
         if episodes_path.is_file():
@@ -1017,6 +1058,9 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             analysis_exists=episodes_path.is_file(),
             madmom_exists=(dirs["analysis"] / madmom_module.MADMOM_PATH).is_file(),
             asr_exists=asr_exists,
+            mode=season_mode,
+            story_total_duration=story_total_duration,
+            episode_duration=episode_duration,
             episodes=episodes,
             image_analysis=image_analysis,
             images=images,

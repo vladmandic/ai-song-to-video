@@ -24,6 +24,9 @@ function status(over: Partial<SeasonStatus> = {}): SeasonStatus {
     analysis_exists: false,
     madmom_exists: false,
     asr_exists: false,
+    mode: "audio",
+    story_total_duration: 0,
+    episode_duration: 0,
     episodes: [],
     image_analysis: {},
     images: [],
@@ -48,6 +51,23 @@ describe("stepDone", () => {
     // the character bible is the required artifact: a style-only analysis is
     // NOT done (the image workflow still owes the character pass)
     expect(stepDone(status({ image_analysis: { style: true } }), "image")).toBe(false);
+  });
+
+  it("init is done for a story season only when the derived timeline is complete", () => {
+    const story = { mode: "story", story_total_duration: 100, episode_duration: 15 };
+    // ceil(100 / 15) = 7 episodes
+    expect(stepDone(status(story), "init")).toBe(false);
+    expect(
+      stepDone(
+        status({
+          ...story,
+          episodes: Array.from({ length: 7 }, (_, i) => episode(`e${String(i + 1).padStart(2, "0")}`, null)),
+        }),
+        "init"
+      )
+    ).toBe(true);
+    // audio seasons never carry the init step, so it is never "done" there
+    expect(stepDone(status(), "init")).toBe(false);
   });
 
   it("video needs every episode generated; empty episode list is never done", () => {

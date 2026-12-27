@@ -4,6 +4,7 @@ export type View = "projects" | "season" | "settings";
 /** Season workspace segment tabs; ids match the tab bar in SeasonView. */
 export type SeasonTab =
   | "workspace"
+  | "init"
   | "audio"
   | "asr"
   | "image"
@@ -24,6 +25,7 @@ export interface NavState {
 
 export const SEASON_TABS: readonly SeasonTab[] = [
   "workspace",
+  "init",
   "audio",
   "asr",
   "image",

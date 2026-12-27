@@ -75,6 +75,14 @@ DEFAULT_TEXT_SHARE_RANGE = (40, 80)  # percent of lyric cues -> on-screen text
 DEFAULT_CUTS_RANGE = (2, 6)  # camera cuts (seams) per episode
 DEFAULT_CHARACTER_RANGE = (50, 80)  # percent of sequences featuring @character
 
+# season modes (docs/PLAN-9.md): audio seasons are song-driven; story seasons
+# are text-driven (no input audio) and derive their episode plan from a total
+# duration. The mode is chosen at creation and locked for the season's life.
+SEASON_MODES = ("audio", "story")
+# story-mode narrative scaffolding for the guides workflow: episodic = each
+# episode self-contained, serialized = the prior hook resumes + a new hook
+ARC_STYLES = ("episodic", "serialized")
+
 NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 # season ids are free-form names (not just s01-s99): any filesystem/dir-safe
 # lowercase name, e.g. "s01", "full", "dancer-full". They appear inside file
@@ -282,6 +290,13 @@ class SeasonConfig:
     episode_count: int = 8
     episode_duration: float = 15.0
     auto_episodes: bool = False  # init --episodes auto: tile the whole track start to end
+    # story mode (docs/PLAN-9.md): text-driven seasons without an input song;
+    # episode_count is derived as ceil(story_total_duration / episode_duration)
+    mode: str = "audio"  # audio | story (SEASON_MODES); locked at creation
+    story_total_duration: float = 0.0  # story seasons: the season's total length in seconds
+    story_tone: str = ""  # season story/genre tone (both modes); steers guides/prompts
+    sound_direction: str = ""  # story seasons: desired provider-audio score/sfx direction
+    arc_style: str = "episodic"  # story seasons: episodic | serialized beat scaffolding
     ref_audio: bool = False  # legacy: run options decide now; kept for old config.json files
     prompt_hints: str = ""  # season/story hints for the prompts and captions workflows
     character_name: str = ""  # manual character name; empty = LLM invents one
@@ -422,6 +437,8 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
         "character_name",
         "system_instructions",
         "prompt_instructions",
+        "story_tone",
+        "sound_direction",
     ):
         if name in extra and not isinstance(extra[name], str):
             msg = f"{path}: '{name}' must be a string, got {type(extra[name]).__name__}"
@@ -434,6 +451,43 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
         value = type(extra["ref_audio"]).__name__
         msg = f"{path}: 'ref_audio' must be a boolean, got {value}"
         raise ConfigError(msg)
+    # story-mode fields (docs/PLAN-9.md): mode membership, arc-style membership,
+    # and the derived episode count must agree with total/episode duration
+    mode = extra.get("mode")
+    if mode is not None and (not isinstance(mode, str) or mode not in SEASON_MODES):
+        msg = f"{path}: 'mode' {mode!r}: expected one of {SEASON_MODES}"
+        raise ConfigError(msg)
+    arc_style = extra.get("arc_style")
+    if arc_style is not None and (not isinstance(arc_style, str) or arc_style not in ARC_STYLES):
+        msg = f"{path}: 'arc_style' {arc_style!r}: expected one of {ARC_STYLES}"
+        raise ConfigError(msg)
+    total = extra.get("story_total_duration")
+    if total is not None:
+        if isinstance(total, bool) or not isinstance(total, (int, float)):
+            msg = f"{path}: 'story_total_duration' must be a number, got {total!r}"
+            raise ConfigError(msg)
+        if math.isnan(float(total)):
+            msg = f"{path}: 'story_total_duration' must be a number, got NaN"
+            raise ConfigError(msg)
+        # 0 = unset and always stored for audio seasons (to_dict writes every
+        # field), so only a story season demands a real duration
+        if not 0 <= float(total) <= 99 * 600:
+            msg = f"{path}: 'story_total_duration' {total!r} outside 0..{99 * 600}"
+            raise ConfigError(msg)
+        extra["story_total_duration"] = float(total)
+        if extra.get("mode") == "story" and float(total) <= 0:
+            msg = f"{path}: story seasons require 'story_total_duration' > 0"
+            raise ConfigError(msg)
+        dur = extra.get("episode_duration")
+        if float(total) > 0 and isinstance(dur, (int, float)) and float(dur) > 0:
+            derived = math.ceil(float(total) / float(dur))
+            if derived > 99:
+                msg = f"{path}: story total {total!r}s / episode {dur!r}s derives {derived} episodes (> 99)"
+                raise ConfigError(msg)
+            count = extra.get("episode_count")
+            if count is not None and int(count) != derived:
+                msg = f"{path}: story mode: 'episode_count' {count!r} != ceil(total/episode_duration) = {derived}"
+                raise ConfigError(msg)
     # tweak ranges: whole numbers, inside their bounds, min <= max
     ranges = (
         ("text_share_min", 100),

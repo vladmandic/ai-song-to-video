@@ -13,6 +13,7 @@ project documentation. kept up to date with every change.
 - [PLAN-6.md](PLAN-6.md) - implementation plan for the madmom beat/downbeat analysis step
 - [PLAN-7.md](PLAN-7.md) - implementation plan for the dlss render-enhancement step
 - [PLAN-8.md](PLAN-8.md) - implementation plan for the watermark burn-in step
+- [PLAN-9.md](PLAN-9.md) - implementation plan for story mode (text-driven seasons without input audio)
 
 conventions:
 

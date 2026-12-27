@@ -52,7 +52,7 @@ const logFetchSeq = { value: 0 };
 export function SeasonView(props: SeasonViewProps) {
   // the active tab lives in the URL (via the nav store): refresh (F5), deep
   // links and back/forward all reopen the same segment tab
-  const tab: Tab = nav.value.tab;
+  const urlTab: Tab = nav.value.tab;
   // useSignal (not signal()): memoized per component instance, so the
   // callback deps below stay stable and writes trigger subscribed re-renders
   const status = useSignal<SeasonStatus | null>(null);
@@ -229,10 +229,21 @@ export function SeasonView(props: SeasonViewProps) {
   }
   if (!s) return <p class="muted">loading season…</p>;
 
+  const pipes = pipelineFor(s);
+  const story = s.mode === "story";
+  // song-only tabs do not exist for story seasons: a stale URL deep link on
+  // audio/asr falls back to the workspace instead of rendering nothing
+  const tab: Tab = story && (urlTab === "audio" || urlTab === "asr") ? "workspace" : urlTab;
   const tabs: { id: Tab; label: string; icon: string }[] = [
     { id: "workspace", label: "workspace", icon: Ico.home },
-    { id: "audio", label: "audio", icon: Ico.music },
-    { id: "asr", label: "asr", icon: Ico.microphone },
+    // story seasons have no song: the init plan card replaces the audio/asr tabs
+    ...(story ? [{ id: "init" as Tab, label: "init", icon: Ico.robot }] : []),
+    ...(story
+      ? []
+      : [
+          { id: "audio" as Tab, label: "audio", icon: Ico.music },
+          { id: "asr" as Tab, label: "asr", icon: Ico.microphone },
+        ]),
     { id: "image", label: "image", icon: Ico.image },
     { id: "guides", label: "guides", icon: Ico.book },
     { id: "prompts", label: "prompts", icon: Ico.text },
@@ -244,7 +255,7 @@ export function SeasonView(props: SeasonViewProps) {
     { id: "runs", label: "history", icon: Ico.history },
     { id: "artifacts", label: "artifacts", icon: Ico.folder },
   ];
-  const doneSteps = PIPELINE_STEPS.filter((w) => stepDone(s, w)).length;
+  const doneSteps = pipes.filter((w) => stepDone(s, w)).length;
 
   return (
     <>
@@ -253,7 +264,7 @@ export function SeasonView(props: SeasonViewProps) {
           {props.account} / {props.season}
         </h2>
         <span class="muted">
-          {doneSteps}/{PIPELINE_STEPS.length} pipeline steps · {videosDone(s)}/{s.episodes.length} videos
+          {doneSteps}/{pipes.length} pipeline steps · {videosDone(s)}/{s.episodes.length} videos
           ready
         </span>
         <span class="head-side">
@@ -298,6 +309,7 @@ export function SeasonView(props: SeasonViewProps) {
           setLiveRun={setLiveRun}
         />
       ) : null}
+      {tab === "init" ? <InitTab status={s} reload={reload} /> : null}
       {tab === "audio" ? <AudioTab status={s} /> : null}
       {tab === "asr" ? <AsrTab status={s} /> : null}
       {tab === "image" ? <ImageTab status={s} /> : null}
@@ -345,9 +357,10 @@ function WorkspaceTab(props: {
   setLiveRun: (r: RunStatus | null) => void;
 }) {
   const s = props.status;
+  const pipes = pipelineFor(s);
   const [include, setInclude] = useState<Record<string, boolean>>({});
-  const allIncluded = PIPELINE_STEPS.every((w) => include[w]);
-  const anyIncluded = PIPELINE_STEPS.some((w) => include[w]);
+  const allIncluded = pipes.every((w) => include[w]);
+  const anyIncluded = pipes.some((w) => include[w]);
   const [force, setForce] = useState(false);
   const [preview, setPreview] = useState(false);
   const [compress, setCompress] = useState(true); // on by default
@@ -391,7 +404,7 @@ function WorkspaceTab(props: {
   }
 
   async function runSelected() {
-    const steps = PIPELINE_STEPS.filter((w) => include[w]);
+    const steps = pipes.filter((w) => include[w]);
     if (!steps.length) return;
     setBusy(true);
     setFailed("");
@@ -434,29 +447,29 @@ function WorkspaceTab(props: {
   return (
     <>
       <Card title="pipeline" class="pipeline">
-        {/* the 10 steps are too many for one line: two rows of 5, connector
-            lines kept inside rows only (see the .step-wrap-odd rule) */}
-        {[PIPELINE_STEPS.slice(0, 5), PIPELINE_STEPS.slice(5)].map(
-          (row, rowIndex) => (
-            <ol
-              class="stepper"
-              aria-label={
-                rowIndex === 0
-                  ? "pipeline steps 1-5 — click a step to include it in the next run"
-                  : "pipeline steps 6-10 — click a step to include it in the next run"
-              }
-              key={rowIndex}
-            >
-              {row.map((step) => {
-                const done = stepDone(s, step);
-                const sel = Boolean(include[step]);
-                return (
-                  <li
-                    key={step}
-                    class={`step${done ? " done" : ""}${sel ? " included" : ""}${
-                      rowIndex === 1 ? " step-wrap-odd" : ""
-                    }`}
-                  >
+        {/* the steps never sit comfortably on one line: they wrap into rows of
+            five, connector lines kept inside rows only (see the
+            .step-wrap-odd rule). Step count depends on the season mode. */}
+        {(() => {
+          const rows: Workflow[][] = [];
+          for (let i = 0; i < pipes.length; i += 5) rows.push(pipes.slice(i, i + 5));
+          return rows;
+        })().map((row, rowIndex) => (
+          <ol
+            class="stepper"
+            aria-label={`pipeline steps ${rowIndex * 5 + 1}-${rowIndex * 5 + row.length} — click a step to include it in the next run`}
+            key={rowIndex}
+          >
+            {row.map((step) => {
+              const done = stepDone(s, step);
+              const sel = Boolean(include[step]);
+              return (
+                <li
+                  key={step}
+                  class={`step${done ? " done" : ""}${sel ? " included" : ""}${
+                    rowIndex > 0 ? " step-wrap-odd" : ""
+                  }`}
+                >
                     {/* the step itself is the include toggle: the node + name
                         button flips this workflow in/out of the next run */}
                     <button
@@ -485,8 +498,7 @@ function WorkspaceTab(props: {
                 );
               })}
             </ol>
-          ),
-        )}
+        ))}
       </Card>
       <Card title="run" icon={<Icon glyph={Ico.play} />}>
         <div class="field-row" style={{ marginTop: "8px" }}>
@@ -501,7 +513,7 @@ function WorkspaceTab(props: {
             toggle pill, in sync with the pipeline stepper (two-way toggle) */}
         <div class="row run-summary" style={{ marginTop: "8px" }}>
           <b>run:</b>
-          {PIPELINE_STEPS.map((w) => {
+          {pipes.map((w) => {
             const on = Boolean(include[w]);
             return (
               <button
@@ -523,7 +535,7 @@ function WorkspaceTab(props: {
               disabled={allIncluded}
               title="include every workflow"
               onClick={() =>
-                setInclude(Object.fromEntries(PIPELINE_STEPS.map((w) => [w, true])))
+                setInclude(Object.fromEntries(pipes.map((w) => [w, true])))
               }
             >
               all
@@ -560,30 +572,34 @@ function WorkspaceTab(props: {
             checked={compress}
             onChange={setCompress}
           />
-          <CheckField
-            label="ref-audio"
-            title="Prompts/video: send each episode's original song segment to the provider as a reference audio, so prompts can reference it via @sound"
-            checked={refAudio}
-            onChange={setRefAudio}
-          />
-          <CheckField
-            label="asr-align"
-            title="ASR only: extra word-level alignment pass with the qwen3 forced-aligner for precise lyric timestamps (used by the prompts workflow lyric cues)"
-            checked={align}
-            onChange={setAlign}
-          />
-          <CheckField
-            label="use-lyrics"
-            title="Prompts only: feed the extracted lyrics into the prompts as story/lip-sync cues; off ignores them entirely"
-            checked={useLyrics}
-            onChange={setUseLyrics}
-          />
-          <CheckField
-            label="ref-vocals"
-            title="Prompts/video: send the vocals-only stem to the provider as a second reference audio (@vocals) so characters lip-sync to the real singer"
-            checked={refVocals}
-            onChange={setRefVocals}
-          />
+          {s.mode === "story" ? null : (
+            <>
+              <CheckField
+                label="ref-audio"
+                title="Prompts/video: send each episode's original song segment to the provider as a reference audio, so prompts can reference it via @sound"
+                checked={refAudio}
+                onChange={setRefAudio}
+              />
+              <CheckField
+                label="asr-align"
+                title="ASR only: extra word-level alignment pass with the qwen3 forced-aligner for precise lyric timestamps (used by the prompts workflow lyric cues)"
+                checked={align}
+                onChange={setAlign}
+              />
+              <CheckField
+                label="use-lyrics"
+                title="Prompts only: feed the extracted lyrics into the prompts as story/lip-sync cues; off ignores them entirely"
+                checked={useLyrics}
+                onChange={setUseLyrics}
+              />
+              <CheckField
+                label="ref-vocals"
+                title="Prompts/video: send the vocals-only stem to the provider as a second reference audio (@vocals) so characters lip-sync to the real singer"
+                checked={refVocals}
+                onChange={setRefVocals}
+              />
+            </>
+          )}
           </div>
         </details>
         <div class="row" style={{ marginTop: "12px" }}>
@@ -606,10 +622,9 @@ function WorkspaceTab(props: {
           </button>
         </div>
         <p class="muted">
-          Runs the selected workflows in chain order (madmom → audio → asr → image →
-          guides → prompts → caption → video → dlss → finalize); a failed step stops
-          the chain (fix, then run again to resume). Steps already completed are
-          skipped fast by the workflows.
+          Runs the selected workflows in chain order ({pipes.join(" → ")}); a failed
+          step stops the chain (fix, then run again to resume). Steps already
+          completed are skipped fast by the workflows.
         </p>
         <ErrorText error={failed} />
         {activeRun ? (
@@ -739,7 +754,7 @@ function QueueCard(props: {
   }
 
   function enqueueSelected() {
-    const steps = PIPELINE_STEPS.filter((w) => props.include[w]);
+    const steps = (Object.keys(props.include) as Workflow[]).filter((w) => props.include[w]);
     if (!steps.length) return;
     void act(async () => {
       for (const w of steps) {
@@ -781,7 +796,7 @@ function QueueCard(props: {
         <button
           class="big ico-btn"
           type="button"
-          disabled={busy || !PIPELINE_STEPS.some((w) => props.include[w])}
+          disabled={busy || !Object.values(props.include).includes(true)}
           title="Add the run section's selected workflows (with its options) to the queue"
           onClick={enqueueSelected}
         >
@@ -999,8 +1014,27 @@ const PIPELINE_STEPS: Workflow[] = [
   "finalize",
 ];
 
+/** Story-mode pipeline: no song, so no madmom/audio/asr; init (deterministic
+ *  re-tile) leads the chain. Captions and everything downstream are the same. */
+const STORY_STEPS: Workflow[] = [
+  "init",
+  "image",
+  "guides",
+  "prompts",
+  "caption",
+  "video",
+  "dlss",
+  "finalize",
+];
+
+/** The pipeline steps for one season: the mode is locked at creation. */
+function pipelineFor(s: SeasonStatus): Workflow[] {
+  return s.mode === "story" ? STORY_STEPS : PIPELINE_STEPS;
+}
+
 /** A distinct glyph per workflow so pipeline pills tell them apart at a glance. */
 export const WORKFLOW_ICONS: Record<Workflow, IcoGlyph> = {
+  init: Ico.robot,
   madmom: Ico.wave,
   audio: Ico.music,
   asr: Ico.microphone,
@@ -1014,6 +1048,8 @@ export const WORKFLOW_ICONS: Record<Workflow, IcoGlyph> = {
 };
 
 const INCLUDE_TITLES: Record<Workflow, string> = {
+  init:
+    "Deterministically re-tile the season workspace: refresh the folder tree and rewrite the episode timeline (audio: cut from the song; story: derived from total duration / episode duration) without touching any generated content",
   madmom:
     "Deterministic timing telemetry on the season song: beats, downbeats, bpm and drop detection; merged into the prompts insights; skipped when the current analysis is already there",
   audio:
@@ -1043,6 +1079,10 @@ type StageKind = "local" | "gpu" | "llm" | "vlm" | "provider";
  *  stepper — one line per stage, in run order. Labels stay short so the line
  *  never wraps. */
 const STEP_STAGES: Record<Workflow, Array<{ kind: StageKind; label: string }>> = {
+  init: [
+    { kind: "local", label: "folder tree" },
+    { kind: "local", label: "episode timeline" },
+  ],
   madmom: [
     { kind: "local", label: "madmom pass" },
     { kind: "local", label: "beats / bpm / drops" },
@@ -1154,6 +1194,15 @@ function videoFinalized(
 /** Step completion derived from the season status (PLAN-UI phase 5). */
 export function stepDone(s: SeasonStatus, step: Workflow): boolean {
   switch (step) {
+    case "init":
+      // story only: the deterministic re-tile is done while the stored
+      // timeline already carries every derived episode
+      return (
+        s.mode === "story" &&
+        s.story_total_duration > 0 &&
+        s.episode_duration > 0 &&
+        s.episodes.length >= Math.ceil(s.story_total_duration / s.episode_duration)
+      );
     case "madmom":
       return s.madmom_exists;
     case "audio":
@@ -1260,6 +1309,80 @@ function ConfigCard(props: { account: string; season: string }) {
         <ErrorText error={error} />
         {message ? <p class="muted">{message}</p> : null}
       </form>
+    </Card>
+  );
+}
+
+/** Story-mode plan card (PLAN-9): shows the episode plan the season config
+ *  derives (total duration / episode duration -> ceil, fixed at creation) and
+ *  the timeline init writes, plus the deterministic re-tile run. */
+function InitTab(props: { status: SeasonStatus; reload: () => void }) {
+  const s = props.status;
+  const total = s.story_total_duration;
+  const dur = s.episode_duration;
+  const count = total > 0 && dur > 0 ? Math.ceil(total / dur) : 0;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  async function retile() {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const run = await api.startRun(s.account, s.season, { workflow: "init" });
+      setMessage(`re-tile started (run ${run.id}); it only refreshes the folder tree and the episode timeline`);
+      props.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title="init" icon={<Icon glyph={Ico.robot} />}>
+      <table class="kv">
+        <tbody>
+          <tr>
+            <td>mode</td>
+            <td>story (fixed at creation)</td>
+          </tr>
+          <tr>
+            <td>total duration</td>
+            <td class="mono">{stamp(total)}</td>
+          </tr>
+          <tr>
+            <td>episode duration</td>
+            <td class="mono">{stamp(dur)}</td>
+          </tr>
+          <tr>
+            <td>episodes</td>
+            <td class="mono">{count}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="muted" style={{ margin: "14px 0 6px" }}>episode timeline</p>
+      <table class="kv">
+        <tbody>
+          {Array.from({ length: count }, (_, i) => (
+            <tr key={i}>
+              <td>{`e${String(i + 1).padStart(2, "0")}`}</td>
+              <td class="mono">
+                {stamp(i * dur)} &rarr; {stamp((i + 1) * dur)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div class="row" style={{ marginTop: "12px" }}>
+        <button class="ico-btn" type="button" disabled={busy} onClick={() => void retile()}>
+          <Icon glyph={Ico.sync} />
+          {busy ? "re-tiling…" : "re-tile workspace"}
+        </button>
+      </div>
+      <ErrorText error={error} />
+      {message ? <p class="muted">{message}</p> : null}
     </Card>
   );
 }

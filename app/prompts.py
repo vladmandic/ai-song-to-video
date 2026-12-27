@@ -149,6 +149,54 @@ def hints_directive(cfg: Any) -> list[str]:
     return [HINTS_DIRECTIVE, f"Prompt hints: {hints}"]
 
 
+def is_story(cfg: Any) -> bool:
+    """True when the season is a text-driven story season (docs/PLAN-9.md)."""
+    return getattr(cfg, "mode", "audio") == "story"
+
+
+def story_directive(cfg: Any) -> list[str]:
+    """Story-mode context block shared by every LLM call in the pipeline.
+
+    States that the season has no input song, carries the season's story tone
+    when set, and translates the arc-style choice into a structural rule the
+    guides/prompts calls follow. Empty for audio seasons.
+    """
+    if not is_story(cfg):
+        return []
+    parts = [
+        "Story mode: this season has NO input song. The narrative is"
+        " text-driven and the provider generates each episode's audio; do"
+        " not reference a song, its sections, or lyric timing."
+    ]
+    tone = prompt_text_field(cfg, "story_tone")
+    if tone:
+        parts.append(f"Story tone (binding): {tone}")
+    if str(getattr(cfg, "arc_style", "episodic") or "episodic") == "serialized":
+        parts.append(
+            "Arc style: serialized - advance the season's ongoing story and"
+            " end this episode on a concrete hook the next episode resolves."
+        )
+    else:
+        parts.append(
+            "Arc style: episodic - each episode is self-contained (setup,"
+            " escalation, resolution) within a recurring world; no dangling"
+            " hooks are required."
+        )
+    return parts
+
+
+def sound_direction_note(cfg: Any) -> str:
+    """Provider sound-direction note appended to the story video request.
+
+    Story seasons keep the provider-generated audio (no 7b re-mux), so this
+    is the only steering the soundtrack gets; empty when unset or audio mode.
+    """
+    direction = prompt_text_field(cfg, "sound_direction")
+    if not direction or not is_story(cfg):
+        return ""
+    return f"\n\nSound direction (guide the generated audio): {direction}"
+
+
 def parse_timecode_seconds(tc: str) -> float:
     """Parse an HHMMSS[.cc] timecode string into absolute seconds."""
     match = TIMECODE_RE.match(tc)
@@ -479,9 +527,11 @@ def generate_season_summary(
             return cached
     parts = [
         *hints_directive(cfg),
-        f"Song analysis: {json.dumps(insights)}",
-        f"Character bible: {json.dumps(character)}",
+        *story_directive(cfg),
     ]
+    if not is_story(cfg):
+        parts.append(f"Song analysis: {json.dumps(insights)}")
+    parts.append(f"Character bible: {json.dumps(character)}")
     if style:
         parts.append(f"Visual style: {json.dumps(style)}")
     parts.append("Write the season synopsis, the consistent visual direction, and the recurring motifs. JSON only.")
@@ -528,16 +578,27 @@ def generate_episode_summary(
         if cached:
             log.info('reuse file="%s" (--force to redo)', out.name)
             return cached
+    duration = float(episode["end"]) - float(episode["start"])
     parts = [
         *hints_directive(cfg),
+        *story_directive(cfg),
         f"Season bible: {json.dumps(season_summary)}",
-        f"Song analysis: {json.dumps(insights)}",
-        f"Episode {episode['id']} covers [{episode['start']}, {episode['end']}]"
-        " seconds of the song; the clip's own timeline runs 0 to"
-        f" {float(episode['end']) - float(episode['start']):.2f} seconds -"
-        " time every beat on that 0-based timeline.",
-        f"Character bible: {json.dumps(character)}",
     ]
+    if not is_story(cfg):
+        parts.append(f"Song analysis: {json.dumps(insights)}")
+    if is_story(cfg):
+        parts.append(
+            f"Story episode {episode['id']} of the season; the clip runs"
+            f" {duration:.2f} seconds on its own 0-based timeline - time"
+            " every beat on that timeline."
+        )
+    else:
+        parts.append(
+            f"Episode {episode['id']} covers [{episode['start']}, {episode['end']}]"
+            " seconds of the song; the clip's own timeline runs 0 to"
+            f" {duration:.2f} seconds - time every beat on that 0-based timeline."
+        )
+    parts.append(f"Character bible: {json.dumps(character)}")
     if position is not None:
         parts.append(
             f"This is episode {position['index']} of {position['total']}."
@@ -558,8 +619,9 @@ def generate_episode_summary(
             f" {tweaks['character_pct']}% of the sequences - write the"
             " beats so these settings make sense."
         )
+    order = "episode order" if is_story(cfg) else "song order"
     parts.append(
-        "Summarize what this episode shows within the season arc, with the key visual beats in song order. JSON only."
+        f"Summarize what this episode shows within the season arc, with the key visual beats in {order}. JSON only."
     )
     extra = prompt_text_field(cfg, "prompt_instructions")
     if extra:
@@ -722,24 +784,36 @@ def _build_user_prompt(
     cuts: int = 4,
     character_pct: int = 65,
 ) -> str:
+    duration = float(episode["end"]) - float(episode["start"])
     parts = [
         *hints_directive(cfg),
+        *story_directive(cfg),
         DIRECTOR_DIRECTIVES,
-        f"Song: {cfg.song}. Insights: {json.dumps(insights)}",
         f"Season bible: {json.dumps(season_summary)}",
-        (
+    ]
+    if is_story(cfg):
+        parts.append(
+            f"Story episode {episode['id']}: the clip is standalone and its own"
+            f" timeline runs 0 to {duration:.2f} seconds."
+        )
+    else:
+        parts.append(f"Song: {cfg.song}. Insights: {json.dumps(insights)}")
+        parts.append(
             f"Episode {episode['id']} is song seconds [{episode['start']}, {episode['end']}]"
             " but the video clip is standalone: its own timeline runs 0 to"
-            f" {float(episode['end']) - float(episode['start']):.2f} seconds."
-        ),
+            f" {duration:.2f} seconds."
+        )
+    parts.append(
         f"Episode summary: {json.dumps(episode_summary)}"
         " (its beat timings are already on this clip's 0-based timeline:"
-        " keep them, do not re-map them to song time)",
-        f"Series bible: {json.dumps(character)}",
-        "Reference the character in sequence prompts ONLY via the literal token @character.",
+        " keep them, do not re-map them to song time)"
+    )
+    parts.append(f"Series bible: {json.dumps(character)}")
+    parts.append("Reference the character in sequence prompts ONLY via the literal token @character.")
+    parts.append(
         f"Feature @character in about {character_pct}% of the sequences; the"
-        " remainder stay scenery, objects, light, the world itself.",
-    ]
+        " remainder stay scenery, objects, light, the world itself."
+    )
     if position is not None:
         parts.append(
             f"This is episode {position['index']} of {position['total']}. The story"
@@ -795,12 +869,13 @@ def _build_user_prompt(
             + "\n".join(cue_lines)
         )
     duration = float(episode["end"]) - float(episode["start"])
+    energy = "sound" if is_story(cfg) else "music-energy"
     parts.append(
         f"Write about {max(cuts + 1, 1)} sequences - about {cuts} camera"
         " cuts between your shots - with clip-relative"
         f" second timecodes inside [0, {duration:.2f}]"
         " (0 = the clip's first frame). Each prompt: camera, action,"
-        " lighting, music-energy sync. Unique engaging visual narrative;"
+        f" lighting, {energy} sync. Unique engaging visual narrative;"
         " character need not appear in every sequence. JSON only."
     )
     extra = prompt_text_field(cfg, "prompt_instructions")

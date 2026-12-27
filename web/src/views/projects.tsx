@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
-import { apiKeySignal, api, type InitRequest, type Project } from "../api";
+import { apiKeySignal, api, type InitRequest, type Project, type SeasonSummary } from "../api";
 import {
   Card,
   ErrorText,
@@ -40,7 +40,7 @@ export function ProjectsView() {
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
-  const [accountSeasons, setAccountSeasons] = useState<Record<string, string[]>>({});
+  const [accountSeasons, setAccountSeasons] = useState<Record<string, SeasonSummary[]>>({});
   // accounts whose character thumbnail is missing/failed: renders the card
   // without the thumb column so content can stretch
   const [thumbMissing, setThumbMissing] = useState<Record<string, boolean>>({});
@@ -75,7 +75,7 @@ export function ProjectsView() {
         setLoading(false);
         // resolve each account's seasons so the user can pick one explicitly
         setAccountSeasons({});
-        const seasons: Record<string, string[]> = {};
+        const seasons: Record<string, SeasonSummary[]> = {};
         await Promise.all(
           list.map(async (p) => {
             try {
@@ -167,13 +167,13 @@ export function ProjectsView() {
                         {(accountSeasons[p.account] ?? []).length > 0 ? (
                           (accountSeasons[p.account] ?? []).map((season) => (
                             <button
-                              key={season}
-                              class="chip ico-btn"
-                              title={`open season ${p.account}/${season}`}
-                              onClick={() => openSeason(p.account, season)}
+                              key={season.id}
+                              class={`chip ico-btn${season.mode === "story" ? " chip-story" : ""}`}
+                              title={`open season ${p.account}/${season.id}`}
+                              onClick={() => openSeason(p.account, season.id)}
                             >
-                              <Icon glyph={Ico.film} />
-                              {season}
+                              <Icon glyph={season.mode === "story" ? Ico.book : Ico.film} />
+                              {season.id}
                             </button>
                           ))
                         ) : (
@@ -209,17 +209,29 @@ export function ProjectsView() {
   );
 }
 
-/** First-run orientation: what the app does, with an animated equalizer as
- * the visual anchor (the pipeline itself is listed on the season page). */
+/** First-run orientation: two modes side by side, split by a separator -
+ * the audio-driven pipeline on the left, story mode on the right - with the
+ * animated equalizer as the visual anchor (the pipeline itself is listed on
+ * the season page). */
 function Hero() {
   return (
     <section class="hero">
       <div class="hero-copy">
         <h2>Turn a song into episodic music videos.</h2>
         <p>
-          Point a season at a track and a character image. Each season is analyzed into
-          numbered episodes, drafted into visual prompts and captions, then rendered as
-          short vertical clips by your video provider.
+          Point a season at a track and a character image. Each season is
+          analyzed into numbered episodes, drafted into visual prompts and
+          captions, then rendered as short vertical clips by your video
+          provider.
+        </p>
+      </div>
+      <span class="hero-split" aria-hidden="true" />
+      <div class="hero-copy hero-story">
+        <h2>Tell episodic stories without a song.</h2>
+        <p>
+          Story mode runs a season entirely on text and visuals: set the tone
+          and episode lengths, the guides draft story beats per episode, and
+          the provider renders and scores each clip.
         </p>
       </div>
       <ul class="hero-eq" aria-hidden="true">
@@ -283,6 +295,14 @@ export function CreateProjectCard(props: {
     }
   };
   const [form, setForm] = useState(defaultForm());
+  const story = form.mode === "story";
+  // derived episode count shown while typing (story mode): the server derives
+  // the same ceil(total / episode_duration) at init time
+  const storyEpisodes = (() => {
+    const t = Number(form.total_duration);
+    const d = Number(form.episode_duration);
+    return t > 0 && d > 0 ? Math.ceil(t / d) : 0;
+  })();
   // upload-or-path: a picked file is uploaded first and its returned server
   // path replaces the corresponding text field at submit time
   const [audioFile, setAudioFile] = useState<File | null>(null);
@@ -312,33 +332,18 @@ export function CreateProjectCard(props: {
       setError("season must be lowercase letters/digits/-/_ only (e.g. s01, full)");
       return;
     }
-    if (!form.audio.trim() && !audioFile) {
+    if (story) {
+      if (!form.style_image.trim() && !styleFile) {
+        setError("style image is required");
+        return;
+      }
+    } else if (!form.audio.trim() && !audioFile) {
       setError("song audio is required");
       return;
     }
     if (!form.image.trim() && !imageFile) {
       setError("character image is required");
       return;
-    }
-    const episodesTrimmed = form.episodes.trim().toLowerCase();
-    let episodes: number | "auto";
-    if (episodesTrimmed === "auto") {
-      episodes = "auto";
-    } else if (form.episodes.trim() === "") {
-      episodes = 8;
-    } else {
-      // Number() would accept "0x10"/"1e2": only plain decimal digits mean
-      // an episode count here
-      if (!/^\d+$/.test(form.episodes.trim())) {
-        setError("episodes must be an integer between 1 and 99, or \"auto\"");
-        return;
-      }
-      const n = Number(form.episodes);
-      if (!Number.isInteger(n) || n < 1 || n > 99) {
-        setError("episodes must be an integer between 1 and 99, or \"auto\"");
-        return;
-      }
-      episodes = n;
     }
     const durationTrimmed = form.episode_duration.trim();
     let duration: number;
@@ -355,6 +360,48 @@ export function CreateProjectCard(props: {
         return;
       }
       duration = n;
+    }
+    // story mode: the episode count is derived as ceil(total / duration) and
+    // validated against the 99-episode cap before anything is uploaded
+    let totalDuration = 0;
+    let episodes: number | "auto";
+    if (story) {
+      const totalTrimmed = form.total_duration.trim();
+      if (!/^\d+(\.\d+)?$/.test(totalTrimmed)) {
+        setError("total duration must be a number of seconds");
+        return;
+      }
+      const n = Number(totalTrimmed);
+      if (!Number.isFinite(n) || n <= 0) {
+        setError("total duration must be a number of seconds");
+        return;
+      }
+      totalDuration = n;
+      episodes = Math.ceil(n / duration);
+      if (episodes > 99) {
+        setError("total duration / episode duration derives more than 99 episodes");
+        return;
+      }
+    } else {
+      const episodesTrimmed = form.episodes.trim().toLowerCase();
+      if (episodesTrimmed === "auto") {
+        episodes = "auto";
+      } else if (form.episodes.trim() === "") {
+        episodes = 8;
+      } else {
+        // Number() would accept "0x10"/"1e2": only plain decimal digits mean
+        // an episode count here
+        if (!/^\d+$/.test(form.episodes.trim())) {
+          setError("episodes must be an integer between 1 and 99, or \"auto\"");
+          return;
+        }
+        const n = Number(form.episodes);
+        if (!Number.isInteger(n) || n < 1 || n > 99) {
+          setError("episodes must be an integer between 1 and 99, or \"auto\"");
+          return;
+        }
+        episodes = n;
+      }
     }
     setBusy(true);
     try {
@@ -378,11 +425,20 @@ export function CreateProjectCard(props: {
       const body: InitRequest = {
         account: acc,
         season: sea,
-        audio,
+        audio: story ? "" : audio,
         image,
         style_image: style,
         episodes,
         episode_duration: duration,
+        mode: form.mode,
+        story_tone: form.story_tone,
+        ...(story
+          ? {
+              total_duration: totalDuration,
+              sound_direction: form.sound_direction,
+              arc_style: form.arc_style,
+            }
+          : {}),
         provider: form.provider,
         provider_model: form.provider_model,
         resolution: form.resolution,
@@ -453,13 +509,37 @@ export function CreateProjectCard(props: {
               />
             </div>
           </div>
+          <div class="field" style={{ marginTop: "12px" }}>
+            <label>mode</label>
+            <div class="mode-switch" role="group" aria-label="project mode">
+              <button
+                type="button"
+                class={`mode-opt${form.mode === "audio" ? " on" : ""}`}
+                aria-pressed={form.mode === "audio"}
+                title="song-driven season"
+                onClick={() => set("mode", "audio")}
+              >
+                <Icon glyph={Ico.music} /> audio driven
+              </button>
+              <button
+                type="button"
+                class={`mode-opt${form.mode === "story" ? " on" : ""}`}
+                aria-pressed={form.mode === "story"}
+                title="text-driven season"
+                onClick={() => set("mode", "story")}
+              >
+                <Icon glyph={Ico.book} /> story mode
+              </button>
+            </div>
+          </div>
         </FormSection>
-        <FormSection
-          title="season"
-          icon={<Icon glyph={Ico.music} />}
-          collapsed={!!collapsed.season}
-          onToggle={() => toggle("season")}
-        >
+        {form.mode === "audio" ? (
+          <FormSection
+            title="season"
+            icon={<Icon glyph={Ico.music} />}
+            collapsed={!!collapsed.season}
+            onToggle={() => toggle("season")}
+          >
           <div class="field-row">
             <div>
               <TextField
@@ -516,18 +596,116 @@ export function CreateProjectCard(props: {
             </div>
           </div>
         </FormSection>
+        ) : (
+          <FormSection
+            title="season"
+            icon={<Icon glyph={Ico.book} />}
+            collapsed={!!collapsed.season}
+            onToggle={() => toggle("season")}
+          >
+            <div class="field-row">
+              <div>
+                <TextField
+                  label="season id"
+                  placeholder="s01"
+                  value={form.season}
+                  onInput={(v) => set("season", v)}
+                />
+                <p class="hint">any lowercase name (s01, full); the mode is fixed at creation</p>
+              </div>
+              <div>
+                <TextField
+                  label="total duration (s)"
+                  placeholder="900"
+                  value={form.total_duration}
+                  onInput={(v) => set("total_duration", v)}
+                />
+                <p class="hint">length of the story in seconds</p>
+              </div>
+            </div>
+            <p class="hint" style={{ marginBottom: "10px" }}>
+              media: upload a file, or paste a path that already exists on the server
+            </p>
+            <div class="field-row">
+              <div>
+                <TextField
+                  label="episode duration (s)"
+                  placeholder="15"
+                  value={form.episode_duration}
+                  onInput={(v) => set("episode_duration", v)}
+                />
+                <p class="hint">
+                  {storyEpisodes > 0
+                    ? `derives ${storyEpisodes} episode${storyEpisodes === 1 ? "" : "s"}`
+                    : "seconds per episode"}
+                </p>
+              </div>
+              <div>
+                <FileField label="style image *" icon={Ico.image} file={styleFile} onPick={setStyleFile} />
+                <TextField
+                  label="style image path (on server)"
+                  placeholder="/path/to/style.jpg"
+                  value={form.style_image}
+                  onInput={(v) => set("style_image", v)}
+                />
+              </div>
+            </div>
+          </FormSection>
+        )}
         <FormSection
           title="story"
           icon={<Icon glyph={Ico.robot} />}
           collapsed={!!collapsed.story}
           onToggle={() => toggle("story")}
         >
-          <TextField
-              label="character name (optional)"
-              placeholder={'e.g. Rin "Sparrow" Kazama'}
-              value={form.character_name}
-              onInput={(v) => set("character_name", v)}
-            />
+          <div class="field-row">
+            <div>
+              <TextField
+                label="story tone"
+                placeholder="dark sci-fi with a hopeful undertone"
+                value={form.story_tone}
+                onInput={(v) => set("story_tone", v)}
+              />
+              <p class="hint">sets the narrative tone for guides and prompts</p>
+            </div>
+            {story ? (
+              <div>
+                <TextField
+                  label="sound direction"
+                  placeholder="ambient synth score, no vocals"
+                  value={form.sound_direction}
+                  onInput={(v) => set("sound_direction", v)}
+                />
+                <p class="hint">guides the provider-generated sound for each episode</p>
+              </div>
+            ) : null}
+          </div>
+          {story ? (
+            <div class="field">
+              <label>arc style</label>
+              <select
+                aria-label="arc style"
+                value={form.arc_style}
+                onChange={(e) => set("arc_style", e.currentTarget.value)}
+              >
+                <option value="episodic">episodic</option>
+                <option value="serialized">serialized</option>
+              </select>
+              <p class="hint">
+                episodic: each episode self-contained · serialized: one arc resumed across episodes
+              </p>
+            </div>
+          ) : null}
+          <div class="field-row">
+            <div>
+              <TextField
+                label="character name (optional)"
+                placeholder={'e.g. Rin "Sparrow" Kazama'}
+                value={form.character_name}
+                onInput={(v) => set("character_name", v)}
+              />
+            </div>
+          </div>
             <span class="hint">
               fixes the character's name; leave empty to have an LLM invent one from the image
             </span>
@@ -559,25 +737,27 @@ export function CreateProjectCard(props: {
           <p class="hint" style={{ marginBottom: "10px" }}>
             each episode samples one value within each range when the prompts run
           </p>
-          <div class="tweak-row">
-            <b>text frequency</b>
-            <RangeField
-              label="min"
-              min={0}
-              max={100}
-              value={String(form.text_share_min)}
-              title="lower bound of the percent of lyric cues that may become on-screen text"
-              onInput={(v) => set("text_share_min", clampTweak(v, 100))}
-            />
-            <RangeField
-              label="max"
-              min={0}
-              max={100}
-              value={String(form.text_share_max)}
-              title="upper bound of the percent of lyric cues that may become on-screen text"
-              onInput={(v) => set("text_share_max", clampTweak(v, 100))}
-            />
-          </div>
+          {story ? null : (
+            <div class="tweak-row">
+              <b>text frequency</b>
+              <RangeField
+                label="min"
+                min={0}
+                max={100}
+                value={String(form.text_share_min)}
+                title="lower bound of the percent of lyric cues that may become on-screen text"
+                onInput={(v) => set("text_share_min", clampTweak(v, 100))}
+              />
+              <RangeField
+                label="max"
+                min={0}
+                max={100}
+                value={String(form.text_share_max)}
+                title="upper bound of the percent of lyric cues that may become on-screen text"
+                onInput={(v) => set("text_share_max", clampTweak(v, 100))}
+              />
+            </div>
+          )}
           <div class="tweak-row">
             <b>camera cuts</b>
             <RangeField
@@ -821,6 +1001,8 @@ function AccountThumb(props: { account: string; onMissing: () => void }) {
 interface InitForm {
   account: string;
   season: string;
+  mode: "audio" | "story";
+  total_duration: string;
   audio: string;
   image: string;
   style_image: string;
@@ -831,6 +1013,9 @@ interface InitForm {
   resolution: string;
   aspect_ratio: string;
   prompt_hints: string;
+  story_tone: string;
+  sound_direction: string;
+  arc_style: string;
   system_instructions: string;
   prompt_instructions: string;
   character_name: string;
@@ -846,6 +1031,8 @@ function defaultForm(): InitForm {
   return {
     account: "",
     season: "s01",
+    mode: "audio",
+    total_duration: "",
     audio: "",
     image: "",
     style_image: "",
@@ -856,6 +1043,9 @@ function defaultForm(): InitForm {
     resolution: "1080p",
     aspect_ratio: "9:16",
     prompt_hints: "",
+    story_tone: "",
+    sound_direction: "",
+    arc_style: "episodic",
     system_instructions: "",
     prompt_instructions: "",
     character_name: "",

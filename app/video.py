@@ -505,7 +505,10 @@ def request_kwargs(cfg: Any, duration: int, quality: str) -> dict[str, Any]:
         "duration": duration,
         "quality": quality,
         "aspect_ratio": cfg.aspect_ratio,
-        "generate_audio": False,  # song audio is reattached in 7b, never generated
+        # audio seasons reattach the song segment in 7b (finalize) and never
+        # generate audio; story seasons have no song to reattach, so the
+        # provider's generated audio IS the soundtrack and is preserved
+        "generate_audio": getattr(cfg, "mode", "audio") == "story",
     }
 
 
@@ -734,9 +737,12 @@ def run_episode(
     entry.started_at = _iso_now()
     entry.error = ""
 
-    from app.prompts import prompt_body_text
+    from app.prompts import prompt_body_text, sound_direction_note
 
-    body = prompt_body_text(prompt_file)
+    # the sound-direction note steers the provider-generated soundtrack of a
+    # story season; it rides on the request body, not the prompt file (whose
+    # sha is compared against the manifest)
+    body = prompt_body_text(prompt_file) + sound_direction_note(cfg)
     source = [e for e in episodes if e.get("id") == episode]
     duration = clamp_duration(source[0]["end"] - source[0]["start"]) if source else clamp_duration(cfg.episode_duration)
     quality = PREVIEW_QUALITY if preview else cfg.resolution
@@ -909,8 +915,10 @@ def video(
     dirs[RAW_DIR].mkdir(parents=True, exist_ok=True)
     char_image = find_char_images(dirs["image"])[0]
     manifest = load_manifest(dirs)
-    vocals = find_vocals_stem(dirs, Path(cfg.song_file).stem) if ref_vocals else None
-    if ref_vocals and vocals is None:
+    # story seasons have no song/vocals stems to reference
+    story = getattr(cfg, "mode", "audio") == "story"
+    vocals = None if story else (find_vocals_stem(dirs, Path(cfg.song_file).stem) if ref_vocals else None)
+    if ref_vocals and not story and vocals is None:
         log.info("ref-vocals requested but no vocals stem found (run asr first); skipping")
 
     import cli as client_pkg

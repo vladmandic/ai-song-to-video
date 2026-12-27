@@ -68,6 +68,16 @@ export interface SeasonConfig {
   watermark_padding: number;
   song: string;
   song_file: string;
+  /** season mode: "audio" (song-driven) or "story" (text-driven, no song) */
+  mode: string;
+  /** story seasons: the season's total length in seconds */
+  story_total_duration: number;
+  /** season story/genre tone (both modes) */
+  story_tone: string;
+  /** story seasons: desired provider-audio score/sfx direction */
+  sound_direction: string;
+  /** story seasons: "episodic" | "serialized" beat scaffolding */
+  arc_style: string;
 }
 
 /** ffprobe facts about the season song; keys omitted when absent. */
@@ -114,14 +124,28 @@ export interface Project {
   character: string;
 }
 
+/** One season row of the home grid: the card renders a mode icon + tint. */
+export interface SeasonSummary {
+  id: string;
+  mode: string;
+}
+
 export interface InitRequest {
   account: string;
   season: string;
-  audio: string;
+  /** path to the source song; story seasons have none */
+  audio?: string;
   image: string;
   style_image?: string;
   episodes?: number | "auto";
   episode_duration?: number;
+  /** "audio" (default) or "story": text-driven seasons without a song */
+  mode?: string;
+  /** story seasons: total season length; episodes = ceil(total/episode_duration) */
+  total_duration?: number;
+  story_tone?: string;
+  sound_direction?: string;
+  arc_style?: string;
   provider?: string;
   provider_model?: string;
   resolution?: string;
@@ -142,6 +166,7 @@ export interface InitRequest {
 }
 
 export type Workflow =
+  | "init"
   | "madmom"
   | "audio"
   | "image"
@@ -242,6 +267,12 @@ export interface SeasonStatus {
   config_exists: boolean;
   analysis_exists: boolean;
   madmom_exists: boolean;
+  /** season mode: "audio" or "story" (the whole UI branches on this) */
+  mode: string;
+  /** story seasons: the season's total length in seconds */
+  story_total_duration: number;
+  /** the configured episode duration (init step derivation) */
+  episode_duration: number;
   asr_exists: boolean;
   episodes: EpisodeStatus[];
   image_analysis: Record<string, boolean>;
@@ -315,7 +346,7 @@ export const api = {
 
   projects: (): Promise<Project[]> => request("/projects"),
 
-  seasons: (account: string): Promise<string[]> => request(`/projects/${account}/seasons`),
+  seasons: (account: string): Promise<SeasonSummary[]> => request(`/projects/${account}/seasons`),
 
   initSeason: (account: string, body: InitRequest): Promise<MessageResponse> =>
     request(`/projects/${account}/init`, { method: "POST", body: JSON.stringify(body) }),

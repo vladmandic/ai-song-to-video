@@ -56,6 +56,37 @@ def finalize_episode(
     """
     name = video_tools.video_name(cfg, episode)
     raw = dirs[video_tools.RAW_DIR] / entry.file if entry.file else dirs[video_tools.RAW_DIR] / name
+    if getattr(cfg, "mode", "audio") == "story":
+        # story seasons keep the provider-generated audio: 7b has no song
+        # segment to reattach, so the raw render is delivered as-is and only
+        # compressed (7c). The audio track survives the compress unchanged.
+        muxed = dirs["video"] / name
+        if raw.is_file():
+            raw.replace(muxed)
+            entry.file = name
+        elif not muxed.is_file():
+            entry.compress = "failed"
+            entry.compress_error = f"raw file missing for {episode}: {raw.name}"
+            log.error('episode=%s raw="%s" missing', episode, raw.name)
+            return
+        if no_compress:
+            entry.compress = "skipped"
+            return
+        if video_tools.is_final(muxed):
+            entry.compress = "done"  # a compress already finished earlier
+            entry.compress_error = ""
+            return
+        final_tmp = dirs[video_tools.RAW_DIR] / (name + ".compressed.mp4")
+        try:
+            ffmpeg_tools.compress(muxed, final_tmp)
+            final_tmp.replace(muxed)
+            entry.compress = "done"
+            entry.compress_error = ""
+        except ffmpeg_tools.FfmpegError as exc:
+            entry.compress = "failed"
+            entry.compress_error = str(exc)
+            log.error("%s: compression failed: %s", episode, exc)
+        return
     segment_audio = video_tools.find_segment(dirs["audio"], episode, episodes)
     if segment_audio is None:
         if raw.is_file():

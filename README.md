@@ -17,6 +17,32 @@ A CLI, REST API and Web client manage the whole pipeline.
   and target episode duration (`--episodes auto`)
 - Sets the per-episode tweak ranges (text frequency, camera cuts, character
   presence) that the `guides` workflow samples and bakes into each episode
+- Story seasons (`--mode story`, see below) skip the song/video inputs and
+  write a deterministic episode timeline from `--total-duration` instead
+
+### Story mode
+
+- Alternative to the audio-driven pipeline: a season with no input song,
+  driven entirely by text and visuals
+- The mode is stored on the season config and locked at creation - switching
+  modes later means creating a new season (`--mode story --total-duration N`)
+- The episode count is derived as `ceil(total_duration / episode_duration)`,
+  capped at 99; the timeline is written deterministically to
+  `audio/analysis/episodes.json` and `init` (`socials init`, the workspace
+  re-tile pill, or the server endpoint) stays deterministic and re-runnable:
+  it only refreshes the folder tree and the episode timeline
+- A character image is still required; the season style image is required for
+  the web create form in story mode
+- Season config additions: `story_tone` (any mode) shapes the guides and
+  prompts; story-only `sound_direction` guides provider-generated sound and
+  `arc_style` (`episodic` | `serialized`) tells the LLM whether every episode
+  is self-contained or one arc resumes across episodes
+- The `video` step requests provider-generated audio (`generate_audio`) with
+  the sound direction attached; `finalize` skips the re-mux step and keeps
+  the provider audio (compression and full-season concat unchanged)
+- Captions and the rest of the pipeline work exactly as for audio seasons;
+  the web UI shows the derived timeline in a story-only init tab and replaces
+  the audio/asr steps with `init`
 
 ### Audio
 
@@ -130,7 +156,9 @@ A CLI, REST API and Web client manage the whole pipeline.
 
 ### Finalize
 
-- Re-muxes the original audio segment onto each generated video
+- Re-muxes the original audio segment onto each generated video (story
+  seasons have no original song: the re-mux step is skipped and the
+  provider-generated audio is preserved)
 - Compresses the result with the configured codec (AV1 by default: nvenc
   when available, else SVT-AV1) at the configured quality, and tracks
   progress in the video manifest; failed/unfinalized episodes retry without

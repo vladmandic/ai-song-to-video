@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field
 
 RUN_WORKFLOWS = (
+    "init",
     "madmom",
     "audio",
     "asr",
@@ -30,12 +31,20 @@ class InitRequest(BaseModel):
 
     account: str = Field(default="", pattern=r"^[a-z0-9_-]*$")  # path param wins
     season: str = Field(pattern=r"^[a-z0-9_-]+$")
-    audio: str  # path to the source song on the server's filesystem
+    # story seasons have no input song; the audio path is required otherwise
+    audio: str = ""
     image: str  # path to the character image
     style_image: str = ""
     episodes: Annotated[int, Field(ge=1, le=99)] | Literal["auto"] = Field(default=8)
     # (0, 600] matches config._validate_season_fields for every entry point
     episode_duration: float = Field(default=15.0, gt=0, le=600)
+    # story mode (docs/PLAN-9.md): text-driven season; episode plan derives
+    # from total_duration (ceil), locked at creation
+    mode: Literal["audio", "story"] = "audio"
+    total_duration: float = Field(default=0.0, ge=0, le=59400)  # story: > 0 enforced server-side
+    story_tone: str = Field(default="", max_length=500)
+    sound_direction: str = Field(default="", max_length=500)
+    arc_style: Literal["episodic", "serialized"] = "episodic"
     provider: str = "pixverse"
     provider_model: str = "v7"
     resolution: str = "1080p"
@@ -57,6 +66,7 @@ class RunRequest(BaseModel):
     """Trigger a workflow run for one season."""
 
     workflow: Literal[
+        "init",
         "madmom",
         "audio",
         "image",
@@ -143,6 +153,10 @@ class SeasonStatus(BaseModel):
     analysis_exists: bool
     madmom_exists: bool = False
     asr_exists: bool = False
+    # story mode (docs/PLAN-9.md): the whole UI branches on this
+    mode: str = "audio"
+    story_total_duration: float = 0.0
+    episode_duration: float = 0.0  # the UI derives the init step from these
     episodes: list[EpisodeStatus] = Field(default_factory=list)
     image_analysis: dict[str, bool] = Field(default_factory=dict)
     images: list[dict[str, Any]] = Field(default_factory=list)
@@ -176,6 +190,10 @@ class SeasonConfigRequest(BaseModel):
     # may omit them (absent keys stay untouched on disk)
     episode_count: Annotated[int, Field(ge=1, le=99)] | None = None
     episode_duration: Annotated[float, Field(gt=0, le=600)] | None = None
+    # story-mode steering (docs/PLAN-9.md); omitted keys stay untouched
+    story_tone: str | None = Field(default=None, max_length=500)
+    sound_direction: str | None = Field(default=None, max_length=500)
+    arc_style: Literal["episodic", "serialized"] | None = None
     prompt_hints: str = Field(default="", max_length=500)
     system_instructions: str = Field(default="", max_length=4000)
     prompt_instructions: str = Field(default="", max_length=4000)
@@ -243,6 +261,14 @@ class SeasonCopyRequest(BaseModel):
     target: str = Field(pattern=r"^[a-z0-9_-]+$")
     copy_audio: bool = False
     copy_video: bool = False
+
+
+class SeasonSummary(BaseModel):
+    """One season row of GET /projects/{account}/seasons: the home grid
+    renders a mode icon + tint from `mode` without fetching each status."""
+
+    id: str
+    mode: str = "audio"
 
 
 class AccountSummary(BaseModel):

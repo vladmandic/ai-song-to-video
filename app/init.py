@@ -8,6 +8,7 @@ Run standalone: `python -m app.init` or via `socials init`.
 from __future__ import annotations
 
 import argparse
+import math
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -47,6 +48,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="episode count (1-99) or 'auto' (song length / episode duration)",
     )
     parser.add_argument("--episode-duration", type=float, default=15.0)
+    # story mode (docs/PLAN-9.md): text-driven seasons without an input song;
+    # the episode count is derived as ceil(--total-duration / --episode-duration)
+    parser.add_argument("--mode", default="audio", choices=list(config.SEASON_MODES), help="season mode")
+    parser.add_argument("--total-duration", type=float, default=0.0, help="story mode: total season length in seconds")
+    parser.add_argument("--story-tone", default="", help="season story/genre tone (both modes)")
+    parser.add_argument("--sound-direction", default="", help="story mode: desired provider-audio score/sfx direction")
+    parser.add_argument(
+        "--arc-style",
+        default="episodic",
+        choices=list(config.ARC_STYLES),
+        help="story mode: beat scaffolding for the guides workflow",
+    )
     parser.add_argument("--provider", default=DEFAULT_PROVIDER)
     parser.add_argument("--provider-model", default=DEFAULT_PROVIDER_MODEL)
     parser.add_argument("--resolution", default=DEFAULT_RESOLUTION)
@@ -194,7 +207,17 @@ def initialize(args: argparse.Namespace) -> Path:
     root = Path(args.project_root)
     account = config.validate_name(args.account, "account")
     season = config.validate_season(args.season)
-    if bool(args.audio) == bool(args.video):
+    mode = getattr(args, "mode", "audio")
+    if mode == "story":
+        # story seasons are text-driven: no input song, the episode plan comes
+        # from the total duration instead
+        if getattr(args, "audio", "") or getattr(args, "video", ""):
+            msg = "story mode init takes no --audio/--video"
+            raise ConfigError(msg)
+        if not 0 < args.total_duration <= 99 * 600:
+            msg = f"--total-duration must be in (0, {99 * 600}], got {args.total_duration}"
+            raise ConfigError(msg)
+    elif bool(args.audio) == bool(args.video):
         msg = "init needs exactly one of --audio or --video"
         raise ConfigError(msg)
     episode_spec = _parse_episodes(str(args.episodes))
@@ -261,10 +284,14 @@ def initialize(args: argparse.Namespace) -> Path:
 
     # media: normalized on copy - song -> 44.1 kHz mp3, images -> RGB jpeg.
     # --video: keep the source video in audio/ (episode video segments are cut
-    # from it) and extract its audio track as the song.
+    # from it) and extract its audio track as the song. Story seasons copy no
+    # song at all: the narrative is text-driven.
     song_stem = f"{account}-{season}-song"
     video_file = ""
-    if args.video:
+    song, song_file = "", ""
+    if mode == "story":
+        pass  # no input song; episodes.json is tiled from the durations below
+    elif args.video:
         video_src = Path(args.video)
         if not video_src.is_file():
             msg = f"input file not found: {video_src}"
@@ -274,11 +301,11 @@ def initialize(args: argparse.Namespace) -> Path:
             log.info('copying video file="%s" -> file="%s"', video_src, video_dst)
             shutil.copy2(video_src, video_dst)
         ffmpeg_tools.normalize_song(video_dst, dirs["audio"] / f"{song_stem}.mp3")
-        audio_src = video_dst
-        video_file = video_dst.name
+        song, song_file = video_dst.stem, f"{song_stem}.mp3"
     else:
         audio_src = Path(args.audio)
         _place_media(audio_src, dirs["audio"] / f"{song_stem}.mp3", ffmpeg_tools.normalize_song)
+        song, song_file = audio_src.stem, f"{song_stem}.mp3"
     char_src = Path(args.image)
     _place_and_clean(char_src, dirs["image"], "char", ffmpeg_tools.normalize_image)
     if args.style_image:
@@ -286,7 +313,23 @@ def initialize(args: argparse.Namespace) -> Path:
         _place_and_clean(style_src, dirs["image"], "style", ffmpeg_tools.normalize_image)
 
     episodes = episode_spec
-    if episodes is None:
+    if mode == "story":
+        # deterministic episode plan: ceil so the season covers the declared
+        # total; the 99 cap matches episode_id's hard limit
+        episodes = math.ceil(args.total_duration / args.episode_duration)
+        if episodes > 99:
+            msg = (
+                f"story total duration {args.total_duration}s / episode duration "
+                f"{args.episode_duration}s derives {episodes} episodes (> 99)"
+            )
+            raise ConfigError(msg)
+        log.info(
+            "story mode: episodes=%d (total=%.1fs target=%.1fs)",
+            episodes,
+            args.total_duration,
+            args.episode_duration,
+        )
+    elif episodes is None:
         song_path = dirs["audio"] / f"{song_stem}.mp3"
         song_duration = ffmpeg_tools.probe_duration(song_path)
         episodes = max(1, round(song_duration / args.episode_duration))
@@ -318,6 +361,11 @@ def initialize(args: argparse.Namespace) -> Path:
         episode_count=episodes,
         episode_duration=args.episode_duration,
         auto_episodes=episode_spec is None,
+        mode=mode,
+        story_total_duration=args.total_duration if mode == "story" else 0.0,
+        story_tone=getattr(args, "story_tone", ""),
+        sound_direction=getattr(args, "sound_direction", "") if mode == "story" else "",
+        arc_style=getattr(args, "arc_style", "episodic") if mode == "story" else "episodic",
         prompt_hints=args.prompt_hints,
         system_instructions=args.system_instructions,
         prompt_instructions=args.prompt_instructions,
@@ -328,18 +376,97 @@ def initialize(args: argparse.Namespace) -> Path:
         cuts_max=args.cuts_max,
         character_min=args.character_min,
         character_max=args.character_max,
-        song=audio_src.stem,
-        song_file=f"{song_stem}.mp3",
+        song=song,
+        song_file=song_file,
         video_file=video_file,
     )
     config.save_config(season_config_path, season_cfg.to_dict())
     log.info('season config: config="%s"', season_config_path)
+
+    if mode == "story":
+        # deterministic episode plan: every episode is a fixed-duration window,
+        # no audio segment files. Downstream readers (prompts/caption/dlss/
+        # finalize/server status) only need id + numeric spans from this file.
+        entries = [
+            {
+                "id": config.episode_id(i),
+                "start": round((i - 1) * args.episode_duration, 3),
+                "end": round(i * args.episode_duration, 3),
+            }
+            for i in range(1, episodes + 1)
+        ]
+        episodes_path = dirs["analysis"] / "episodes.json"
+        config.save_json(episodes_path, {"version": config.CONFIG_VERSION, "episodes": entries})
+        log.info('story episode plan: episodes="%s" (%d episodes)', episodes_path, episodes)
 
     # non-fatal endpoint ping
     if not llm_tools.ping(project.llm):
         log.warning("continuing despite unreachable LLM endpoint; analysis will skip llm steps")
     log.info("project initialized: %s/%s", account, season)
     return dirs["base"]
+
+
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def _first_of(prefix: str, image_dir: Path) -> str:
+    """First placed image with the given name prefix ("" when none exist)."""
+    candidates = sorted(p for p in image_dir.glob(f"{prefix}-*") if p.suffix.lower() in IMAGE_SUFFIXES)
+    return str(candidates[0]) if candidates else ""
+
+
+def re_init(root: Path, account: str, season: str, force: bool) -> int:
+    """Re-run init from the stored season config (server `init` workflow).
+
+    Story seasons re-tile episodes.json deterministically (force rewrites it);
+    audio seasons re-place the existing song + character images. No LLM work.
+    """
+    cfg = config.load_season_config(root, account, season)
+    dirs = season_dirs(root, account, season)
+    char_image = _first_of("char", dirs["image"])
+    if not char_image:
+        msg = f"no character image on disk for {account}/{season}; upload one and re-init"
+        raise ConfigError(msg)
+    song_path = ""
+    if cfg.mode != "story" and cfg.song_file and (dirs["audio"] / cfg.song_file).is_file():
+        song_path = str(dirs["audio"] / cfg.song_file)
+    args = argparse.Namespace(
+        project_root=str(root),
+        account=account,
+        season=season,
+        mode=cfg.mode,
+        audio=song_path,
+        video="",
+        image=char_image,
+        style_image=_first_of("style", dirs["image"]),
+        episodes=str(cfg.episode_count),
+        total_duration=cfg.story_total_duration,
+        episode_duration=cfg.episode_duration,
+        story_tone=cfg.story_tone,
+        sound_direction=cfg.sound_direction,
+        arc_style=cfg.arc_style,
+        provider=cfg.provider,
+        provider_model=cfg.provider_model,
+        resolution=cfg.resolution,
+        aspect_ratio=cfg.aspect_ratio,
+        prompt_hints=cfg.prompt_hints,
+        system_instructions=cfg.system_instructions,
+        prompt_instructions=cfg.prompt_instructions,
+        character_name=cfg.character_name,
+        text_share_min=cfg.text_share_min,
+        text_share_max=cfg.text_share_max,
+        cuts_min=cfg.cuts_min,
+        cuts_max=cfg.cuts_max,
+        character_min=cfg.character_min,
+        character_max=cfg.character_max,
+        llm_base_url=DEFAULT_LLM_BASE_URL,
+        llm_model=DEFAULT_LLM_MODEL,
+        # story re-tiles are deterministic and cheap: they never need --force
+        # (the "season already exists" guard only protects song re-init work)
+        force=force or cfg.mode == "story",
+    )
+    initialize(args)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
