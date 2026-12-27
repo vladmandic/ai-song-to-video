@@ -1,3 +1,4 @@
+import type { CSSProperties } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 import { apiKeySignal, api, type InitRequest, type Project, type SeasonSummary } from "../api";
@@ -115,6 +116,9 @@ export function ProjectsView() {
                 <div
                   class={`account-card ${thumbMissing[p.account] ? "no-thumb" : ""}`.trim()}
                   key={p.account}
+                  // character-derived tint rides the --tint custom property;
+                  // the CSS default (bg-raised) keeps untinted cards neutral
+                  style={p.tint ? ({ "--tint": p.tint } as CSSProperties) : undefined}
                 >
                   <AccountThumb
                     account={p.account}
@@ -210,41 +214,53 @@ export function ProjectsView() {
 }
 
 /** First-run orientation: two modes side by side, split by a separator -
- * the audio-driven pipeline on the left, story mode on the right - with the
- * animated equalizer as the visual anchor (the pipeline itself is listed on
- * the season page). */
+ * the audio-driven pipeline on the left, story mode on the right - each with
+ * its own animated graphic (equalizer vs. typing story lines). */
 function Hero() {
   return (
     <section class="hero">
-      <div class="hero-copy">
-        <h2>Turn a song into episodic music videos.</h2>
-        <p>
-          Point a season at a track and a character image. Each season is
-          analyzed into numbered episodes, drafted into visual prompts and
-          captions, then rendered as short vertical clips by your video
-          provider.
-        </p>
+      <div class="hero-col">
+        <div class="hero-copy">
+          <h2>Audio driven</h2>
+          <p class="hero-sub">Turn a song into episodic music videos.</p>
+          <p>
+            Point a season at a track and a character image. Each season is
+            analyzed into numbered episodes, drafted into visual prompts and
+            captions, then rendered as short vertical clips by your video
+            provider.
+          </p>
+        </div>
+        <ul class="hero-eq" aria-hidden="true">
+          <li />
+          <li />
+          <li />
+          <li />
+          <li />
+          <li />
+          <li />
+          <li />
+          <li />
+        </ul>
       </div>
       <span class="hero-split" aria-hidden="true" />
-      <div class="hero-copy hero-story">
-        <h2>Tell episodic stories without a song.</h2>
-        <p>
-          Story mode runs a season entirely on text and visuals: set the tone
-          and episode lengths, the guides draft story beats per episode, and
-          the provider renders and scores each clip.
-        </p>
+      <div class="hero-col">
+        <div class="hero-copy hero-story">
+          <h2>Story mode</h2>
+          <p class="hero-sub">Tell episodic stories.</p>
+          <p>
+            Story mode runs a season entirely on text and visuals: set the tone
+            and episode lengths, the guides draft story beats per episode, and
+            the provider renders and scores each clip.
+          </p>
+        </div>
+        <div class="hero-story-anim" aria-hidden="true">
+          <span class="story-line" />
+          <span class="story-line" />
+          <span class="story-line" />
+          <span class="story-line" />
+          <span class="story-caret" />
+        </div>
       </div>
-      <ul class="hero-eq" aria-hidden="true">
-        <li />
-        <li />
-        <li />
-        <li />
-        <li />
-        <li />
-        <li />
-        <li />
-        <li />
-      </ul>
     </section>
   );
 }

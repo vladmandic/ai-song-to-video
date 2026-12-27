@@ -43,6 +43,19 @@ def client(project: Path) -> TestClient:
     return TestClient(create_app(project))
 
 
+def test_projects_report_character_tint(project: Path, client: TestClient):
+    # no character image yet: tint is the empty string, not a crash
+    plain = client.get("/api/v1/projects").json()
+    assert plain[0]["tint"] == ""
+    # a red character image yields the hue-preserved, saturation-maxed red
+    from PIL import Image
+
+    dirs = config.season_dirs(project, "acc", "s01")
+    Image.new("RGB", (8, 8), (200, 30, 30)).save(dirs["image"] / "char-test.png")
+    tinted = client.get("/api/v1/projects").json()
+    assert tinted[0]["tint"] == "#e60000"
+
+
 class TestRunRegistry:
     def test_state_transitions_and_persistence(self, tmp_path: Path):
         registry = RunRegistry(tmp_path)

@@ -305,6 +305,57 @@ def _account_character(account_base: Path) -> str:
     return fallback
 
 
+def _character_image(base: Path, root: Path) -> Path | None:
+    """The account's newest `char-*` image across ALL its seasons (the file
+    the homepage thumbnail serves); None when the account has none.
+
+    Season dirs are any named subdirectory carrying a config.json. Images
+    only: ARTIFACT_SUFFIXES also covers .json/.txt, and a stray
+    char-notes.txt must not count as the character image.
+    """
+
+    def _mtime(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:  # deleted between glob and stat: sort it last
+            return 0.0
+
+    candidates: list[Path] = []
+    for season_dir in (d for d in base.iterdir() if (d / "config.json").is_file()):
+        image_dir = season_dirs(root, base.name, season_dir.name)["image"]
+        candidates.extend(p for p in image_dir.glob("char-*") if p.suffix.lower() in IMAGE_SUFFIXES)
+    for path in sorted(candidates, key=_mtime, reverse=True):
+        if path.is_file():
+            return path
+    return None
+
+
+def _character_tint(path: Path) -> str:
+    """A subtle card tint derived from the image: its average color with the
+    saturation pushed and the lightness clamped so dark photos and flat gray
+    shots still yield a visible hue. Returns "#rrggbb", "" when undecodable."""
+    try:
+        import colorsys
+
+        import numpy as np
+        from PIL import Image
+
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            im.thumbnail((24, 24))
+            pixels = np.asarray(im)
+        if pixels.size == 0:
+            return ""
+        red, green, blue = (float(channel) for channel in pixels.mean(axis=(0, 1)) / 255)
+        hue, light, sat = colorsys.rgb_to_hls(red, green, blue)
+        sat = min(1.0, sat * 2.2 + 0.1)
+        light = min(0.72, max(0.34, light))
+        red, green, blue = colorsys.hls_to_rgb(hue, light, sat)
+        return f"#{round(red * 255):02x}{round(green * 255):02x}{round(blue * 255):02x}"
+    except (OSError, ValueError):
+        return ""
+
+
 def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
 
     @asynccontextmanager
@@ -361,13 +412,32 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
 
     @app.get(f"{API_PREFIX}/projects")
     async def list_projects() -> list[dict[str, Any]]:
-        projects = []
-        for entry in sorted(Path(app.state.project_root).glob("*/config.json")):
+        root = Path(app.state.project_root)
+        bases = []
+        for entry in sorted(root.glob("*/config.json")):
             base = entry.parent
             if base.name.startswith("_") and not show_hidden:
                 continue  # underscore-prefixed accounts are hidden unless serve --all
-            projects.append({"account": base.name, "path": str(base), "character": _account_character(base)})
-        return projects
+            bases.append(base)
+
+        # image decoding is blocking file work: batch it into one thread
+        def _tints() -> list[str]:
+            out = []
+            for base in bases:
+                image = _character_image(base, root)
+                out.append(_character_tint(image) if image else "")
+            return out
+
+        tints = await asyncio.to_thread(_tints)
+        return [
+            {
+                "account": base.name,
+                "path": str(base),
+                "character": _account_character(base),
+                "tint": tint,
+            }
+            for base, tint in zip(bases, tints, strict=True)
+        ]
 
     @app.post(f"{API_PREFIX}/projects", response_model=models.MessageResponse)
     async def list_or_create(body: dict[str, Any]) -> models.MessageResponse:
@@ -383,27 +453,10 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         base = Path(app.state.project_root) / account
         if not (base / "config.json").is_file():
             raise HTTPException(status_code=404, detail=f"account not found: {account}")
-        root = Path(app.state.project_root)
-
-        def _mtime(path: Path) -> float:
-            try:
-                return path.stat().st_mtime
-            except OSError:  # deleted between glob and stat: sort it last
-                return 0.0
-
-        # season dirs are any named subdirectory carrying a config.json; pool
-        # the candidates across ALL of them first - the account-level image is
-        # the newest char-* anywhere, not merely the first season's newest
-        candidates: list[Path] = []
-        for season_dir in (d for d in base.iterdir() if (d / "config.json").is_file()):
-            image_dir = season_dirs(root, account, season_dir.name)["image"]
-            # images only: ARTIFACT_SUFFIXES also covers .json/.txt, and a
-            # stray char-notes.txt must not be served as the character image
-            candidates.extend(p for p in image_dir.glob("char-*") if p.suffix.lower() in IMAGE_SUFFIXES)
-        for path in sorted(candidates, key=_mtime, reverse=True):
-            if path.is_file():
-                return FileResponse(path)
-        raise HTTPException(status_code=404, detail="no character image for this account")
+        path = _character_image(base, Path(app.state.project_root))
+        if path is None:
+            raise HTTPException(status_code=404, detail="no character image for this account")
+        return FileResponse(path)
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons", response_model=list[models.SeasonSummary])
     async def list_seasons(account: str) -> list[models.SeasonSummary]:

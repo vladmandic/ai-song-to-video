@@ -122,6 +122,8 @@ export interface Project {
   path: string;
   /** the account's character name (empty when none is set yet) */
   character: string;
+  /** dominant color of the character image as "#rrggbb" ("" when none/undecodable); tints the card */
+  tint?: string;
 }
 
 /** One season row of the home grid: the card renders a mode icon + tint. */
