@@ -391,7 +391,9 @@ def initialize(args: argparse.Namespace) -> Path:
         tela_extra_args=args.tela_extra_args,
         episode_count=episodes,
         episode_duration=args.episode_duration,
-        auto_episodes=episode_spec is None,
+        # "tile the whole track" means nothing for a story season: its plan is
+        # derived from the declared total, never from a song duration
+        auto_episodes=episode_spec is None and mode != "story",
         mode=mode,
         story_total_duration=args.total_duration if mode == "story" else 0.0,
         story_tone=getattr(args, "story_tone", ""),
@@ -411,6 +413,11 @@ def initialize(args: argparse.Namespace) -> Path:
         song_file=song_file,
         video_file=video_file,
     )
+    # validate the new config before it lands on disk: CLI arguments never go
+    # through pydantic (only the API models do), so an out-of-range tela knob
+    # or tweak value would otherwise brick EVERY later load of the season
+    # pylint: disable-next=protected-access
+    config._validate_season_fields(season_config_path, season_cfg.to_dict())
     config.save_config(season_config_path, season_cfg.to_dict())
     log.info('season config: config="%s"', season_config_path)
 

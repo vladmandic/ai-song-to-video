@@ -696,6 +696,27 @@ class TestFindVocalsStem:
         assert found.name == "any-vocals.mp3"
 
 
+class TestBuildPromptModes:
+    def test_story_prompt_carries_story_context_not_a_song_line(self):
+        from app import config as config_module
+
+        cfg = config_module.SeasonConfig(season="s01", mode="story", arc_style="serialized")
+        text = caption_module.build_prompt(cfg, {"name": "Ann"}, "the body")
+        assert "Song:" not in text
+        assert "Story mode" in text
+        assert "serialized" in text
+        assert "Character: Ann." in text
+
+    def test_audio_prompt_keeps_the_song_line(self):
+        from app import config as config_module
+
+        cfg = config_module.SeasonConfig(season="s01", song="mysong")
+        text = caption_module.build_prompt(cfg, {"name": "Ann"}, "the body")
+        assert "Song: mysong." in text
+        assert "Story mode" not in text
+        assert "Character: Ann." in text
+
+
 class TestPromptBody:
     def test_uses_prompts_separator(self, tmp_path):
         prompt = tmp_path / "s01-e01.txt"

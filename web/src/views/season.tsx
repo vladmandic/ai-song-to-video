@@ -250,9 +250,11 @@ export function SeasonView(props: SeasonViewProps) {
 
   const pipes = pipelineFor(s);
   const story = s.mode === "story";
-  // song-only tabs do not exist for story seasons: a stale URL deep link on
-  // audio/asr falls back to the workspace instead of rendering nothing
-  const tab: Tab = story && (urlTab === "audio" || urlTab === "asr") ? "workspace" : urlTab;
+  // tabs that do not exist for THIS season fall back to the workspace: a
+  // stale URL deep link on audio/asr (story) or init (audio) would otherwise
+  // render a tab built around the wrong mode's data
+  const missingTab = story ? urlTab === "audio" || urlTab === "asr" : urlTab === "init";
+  const tab: Tab = missingTab ? "workspace" : urlTab;
   const tabs: { id: Tab; label: string; icon: string }[] = [
     { id: "workspace", label: "workspace", icon: Ico.home },
     // story seasons have no song: the init plan card replaces the audio/asr tabs

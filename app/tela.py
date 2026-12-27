@@ -15,6 +15,7 @@ import math
 import shlex
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -66,12 +67,15 @@ def is_installed() -> bool:
     return shutil.which("tela") is not None
 
 
-def warn_if_missing() -> None:
-    """Log a warning once when local mode is selected without the binary."""
+def warn_if_missing(cfg: Any | None = None) -> None:
+    """Warn when local mode is selected but a render would fail anyway."""
     if not is_installed():
         log.warning(
             "video backend is 'local' but no `tela` binary is on PATH; renders will fail until tela is installed"
         )
+    models_dir = str(getattr(cfg, "tela_models_dir", "") or "")
+    if models_dir and not Path(models_dir).is_dir():
+        log.warning('tela models dir missing dir="%s"; renders will fail until the models are there', models_dir)
 
 
 def calc_frames(duration_seconds: float) -> int:
@@ -143,6 +147,12 @@ def command_text(cmd: list[str]) -> str:
     return " ".join(shlex.quote(part) for part in cmd)
 
 
+# one GPU per machine: workers=1 only serializes a single season's run, so
+# renders from CONCURRENT runs (another season's direct run, or the queue
+# draining alongside a direct run) share this process-wide lock
+_RENDER_LOCK = threading.Lock()
+
+
 def render(cmd: list[str], episode: str) -> None:
     """Run one assembled `tela render` command to completion.
 
@@ -150,12 +160,13 @@ def render(cmd: list[str], episode: str) -> None:
     zero exit with no output file is the caller's problem to detect.
     """
     log.info("%s: %s", episode, command_text(cmd))
-    proc = subprocess.run(  # argv is assembled, never a shell string
-        cmd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    with _RENDER_LOCK:  # never two tela renders on the one GPU at once
+        proc = subprocess.run(  # argv is assembled, never a shell string
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip()
         # keep the failure message readable: tela tracebacks run long

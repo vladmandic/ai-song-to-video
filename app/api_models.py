@@ -59,13 +59,13 @@ class InitRequest(BaseModel):
     aspect_ratio: str = "9:16"
     # video render backend (docs/PLAN-10.md): online = provider API, local = tela
     video_backend: Literal["online", "local"] = "online"
-    # prompt_hints matches SeasonConfigRequest's 500-char cap: init accepts a
-    # longer string but EVERY later config PUT would 422 on it, stranding the
-    # season as permanently unsavable
-    # tela local-render knobs (app/tela.py consumes them)
-    tela_models_dir: str = "/mnt/models/tela"
-    tela_checkpoint: str = "minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors"
-    tela_lora: str = "dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold"
+    # tela local-render knobs (app/tela.py consumes them); the string caps
+    # match SeasonConfigRequest's 500-char cap: init accepting a longer string
+    # would strand the season, since EVERY later config PUT (the UI always
+    # sends the stored values back) would 422 on it
+    tela_models_dir: str = Field(default="/mnt/models/tela", max_length=500)
+    tela_checkpoint: str = Field(default="minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors", max_length=500)
+    tela_lora: str = Field(default="dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold", max_length=500)
     tela_width: Annotated[int, Field(ge=64, le=8192)] = 1312
     tela_height: Annotated[int, Field(ge=64, le=8192)] = 736
     tela_steps: Annotated[int, Field(ge=1, le=64)] = 8

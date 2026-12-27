@@ -19,7 +19,7 @@ from app import config, progress
 from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
-from app.prompts import BODY_SEP, hints_directive
+from app.prompts import BODY_SEP, hints_directive, is_story, story_directive
 from app.video import parse_episodes_filter, prompt_sha256
 
 CAPTION_SYSTEM = (
@@ -51,9 +51,15 @@ def prompt_body(prompt_file: Path) -> str:
 
 
 def build_prompt(cfg: Any, character: dict[str, Any], body: str, tags: str = "") -> str:
+    character_line = f"Character: {character.get('name', 'the main character')}."
+    if not is_story(cfg):
+        # a story season has no song: "Song: ." would be a dangling empty line,
+        # and the caption writer needs the story context the other stages get
+        character_line = f"Song: {cfg.song}. {character_line}"
     parts = [
         *hints_directive(cfg),
-        f"Song: {cfg.song}. Character: {character.get('name', 'the main character')}.",
+        *story_directive(cfg),
+        character_line,
         f"Episode narrative:\n{body}",
         "Write the post for this episode.",
     ]

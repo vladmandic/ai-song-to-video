@@ -488,6 +488,11 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
         msg = f"{path}: 'arc_style' {arc_style!r}: expected one of {ARC_STYLES}"
         raise ConfigError(msg)
     total = extra.get("story_total_duration")
+    if total is None and extra.get("mode") == "story":
+        # a story season without a real total can never tile its episode plan;
+        # fail at load instead of failing an opaque re-tile run much later
+        msg = f"{path}: story season requires 'story_total_duration' > 0"
+        raise ConfigError(msg)
     if total is not None:
         if isinstance(total, bool) or not isinstance(total, (int, float)):
             msg = f"{path}: 'story_total_duration' must be a number, got {total!r}"

@@ -1127,6 +1127,11 @@ def prompts(
     cfg = ctx.cfg
     # CLI flag wins over the season config; with neither, ref audio stays off
     ref_audio_on: bool = cfg.ref_audio if ref_audio is None else ref_audio
+    if is_story(cfg):
+        # a story season has no song segment to attach: leaving ref audio on
+        # would leave a dangling "@sound" reference in every episode prompt
+        # while the video step silently submits without any audio reference
+        ref_audio_on = False
     ref_vocals_on = ref_vocals and ctx.vocals_path is not None
     if ref_vocals and ctx.vocals_path is None:
         log.info("ref-vocals requested but no vocals stem exists (run asr first)")

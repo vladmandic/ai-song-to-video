@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from app import tela
 from app.config import ConfigError, SeasonConfig, _validate_season_fields
+from app.prompts import BODY_SEP
 
 
 def _cfg(**overrides) -> SeasonConfig:
@@ -124,3 +125,50 @@ class TestConfigValidation:
     def test_extra_args_must_be_string(self):
         with pytest.raises(ConfigError, match="tela_extra_args"):
             _validate_season_fields(Path("config.json"), {"tela_extra_args": ["--foo"]})
+
+
+class TestLocalRerenderIdentity:
+    def test_rerender_clears_stale_provider_identity(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        from app import config
+        from app import video as video_tools
+
+        dirs = config.season_dirs(tmp_path, "acc", "s01")
+        for path in dirs.values():
+            path.mkdir(parents=True, exist_ok=True)
+        cfg = SeasonConfig(account="acc", season="s01", video_backend="local")
+        prompt_file = dirs["prompt"] / "s01-e01.txt"
+        prompt_file.write_text(f"series: x\n{BODY_SEP}body text", encoding="utf-8")
+        # an earlier ONLINE render left provider identity on this episode
+        manifest = video_tools.Manifest()
+        entry = manifest.entries["e01"] = video_tools.EpisodeEntry(
+            id="e01",
+            status="completed",
+            provider="pixverse",
+            request_id="old-id",
+            url="https://cdn.example/x.mp4",
+            credits=3.0,
+            wire_response="s01-e01.response.json",
+        )
+
+        def fake_render(cmd, _episode):
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"video")
+
+        monkeypatch.setattr(tela, "render", fake_render)
+        ok = video_tools.run_local_episode(
+            cfg,
+            dirs,
+            manifest,
+            "e01",
+            prompt_file,
+            dirs["image"] / "char.png",
+            episodes=[{"id": "e01", "start": 0.0, "end": 15.0}],
+            preview=False,
+            force=True,
+        )
+        assert ok is True
+        assert entry.provider == "tela"
+        # the stale provider identity is cleared, not sitting beside "tela"
+        assert entry.request_id is None
+        assert entry.url is None
+        assert entry.credits is None
+        assert entry.wire_response == ""

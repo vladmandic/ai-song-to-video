@@ -90,6 +90,16 @@ def test_story_init_story_fields_round_trip(tmp_path: Path, monkeypatch: pytest.
     assert cfg.arc_style == "serialized"
 
 
+def test_story_init_stores_non_auto_episode_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # "tile the whole track" means nothing for a story season: its plan is
+    # derived from the declared total and must not carry auto_episodes
+    _fake_media(monkeypatch)
+    init.initialize(init.build_parser().parse_args(_story_args(tmp_path)))
+    cfg = config.load_season_config(tmp_path, "acc", "s01")
+    assert cfg.mode == "story"
+    assert cfg.auto_episodes is False
+
+
 def test_audio_init_stores_zero_story_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # a plain audio season must load cleanly with the story keys written as 0/""
     _fake_media(monkeypatch)
@@ -167,6 +177,9 @@ def test_config_validation_rejects_bad_story_fields() -> None:
         _validate_season_fields(Path("x"), {"story_total_duration": "100"})
     with pytest.raises(ConfigError, match="story_total_duration"):
         _validate_season_fields(Path("x"), {"mode": "story", "story_total_duration": 0})
+    # a story season missing the total key entirely can never tile its plan
+    with pytest.raises(ConfigError, match="story_total_duration"):
+        _validate_season_fields(Path("x"), {"mode": "story"})
     # episode_count must agree with ceil(total / episode_duration)
     with pytest.raises(ConfigError, match="episode_count"):
         _validate_season_fields(

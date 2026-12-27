@@ -142,7 +142,19 @@ def save_manifest(dirs: dict[str, Path], manifest: Manifest) -> None:
 
 def clamp_duration(episode_duration: float) -> int:
     """Episode video length: one clamped model call (PLAN-4 step 8)."""
-    return min(DURATION_MAX, max(DURATION_MIN, round(episode_duration)))
+    requested = round(episode_duration)
+    clamped = min(DURATION_MAX, max(DURATION_MIN, requested))
+    if clamped != requested:
+        # silent truncation used to strand the tail of long episodes without a
+        # trace: surface the cap whenever it actually bites
+        log.info(
+            "episode duration clamped: %ds -> %ds (supported %d..%ds)",
+            requested,
+            clamped,
+            DURATION_MIN,
+            DURATION_MAX,
+        )
+    return clamped
 
 
 def parse_episodes_filter(text: str) -> list[str]:
@@ -919,6 +931,14 @@ def run_local_episode(
 
     if force or stale:
         entry.status = "pending"
+        # a local re-render replaces the previous provider identity: a stale
+        # request_id / url / credits beside provider "tela" would make
+        # backfill_wire_responses synthesize a provider response for what was
+        # actually a tela render
+        entry.request_id = None
+        entry.url = None
+        entry.credits = None
+        entry.wire_response = ""
         cmd = tela.build_render_command(cfg, render_prompt, char_image, raw_path, duration, preview)
         entry.wire_request = f"{cfg.season}-{episode}.request.json"
         config.save_json(
@@ -974,8 +994,10 @@ def video(
     # local backend (docs/PLAN-10.md): render with the tela binary instead of
     # the client submodule's provider API
     local = getattr(cfg, "video_backend", "online") == "local"
+    # story seasons have no song/vocals stems to reference
+    story = getattr(cfg, "mode", "audio") == "story"
     if local:
-        tela.warn_if_missing()
+        tela.warn_if_missing(cfg)
     # project-level ffmpeg path + codec settings apply process-wide (the
     # vocals-clip cuts and the finalize workflow's 7c check use them)
     project_cfg = config.load_project_config(root)
@@ -985,6 +1007,10 @@ def video(
     # CLI flag wins over the season config (`ref_audio` in config.json); with
     # neither, reference audio stays off.
     ref_audio_on: bool = cfg.ref_audio if ref_audio is None else ref_audio
+    if story:
+        # no song segment exists to attach: leaving ref audio on would submit
+        # a video request whose prompt dangles a "@sound" reference
+        ref_audio_on = False
     dirs = season_dirs(root, account, cfg.season)
     episodes_path = dirs["analysis"] / "episodes.json"
     if not episodes_path.is_file():
@@ -1024,12 +1050,12 @@ def video(
     dirs[RAW_DIR].mkdir(parents=True, exist_ok=True)
     char_image = find_char_images(dirs["image"])[0]
     manifest = load_manifest(dirs)
-    # story seasons have no song/vocals stems to reference
-    story = getattr(cfg, "mode", "audio") == "story"
     vocals = None if (story or local) else (find_vocals_stem(dirs, Path(cfg.song_file).stem) if ref_vocals else None)
     if ref_vocals and not story and not local and vocals is None:
         log.info("ref-vocals requested but no vocals stem found (run asr first); skipping")
-    if local and (ref_audio_on or ref_vocals):
+    if local and ref_audio_on:
+        # ref-vocals defaults on, so keying this off it would log on every
+        # single local run regardless of what the user asked for
         log.info("local backend: reference-audio options do not apply (tela generates its own audio); ignored")
 
     client_pkg: Any = None
@@ -1177,7 +1203,8 @@ def maybe_concat_full(
     if preview:
         return
     full = dirs["video"] / full_name(cfg)
-    song = dirs["audio"] / cfg.song_file
+    # story seasons carry no song track: the full video keeps its episode audio
+    song = dirs["audio"] / cfg.song_file if cfg.song_file else None
     parts: list[Path] = []
     for entry in episodes:
         ep = str(entry.get("id", ""))
@@ -1190,13 +1217,14 @@ def maybe_concat_full(
             log.warning('skip concat: episode=%s missing video="%s"', ep, name)
     if len(parts) < len(episodes):
         return
-    fresh_sources = [*parts, song] if song.is_file() else parts
+    fresh_sources = [*parts, song] if song is not None and song.is_file() else parts
     if full.is_file() and not force and full.stat().st_mtime >= _latest_mtime(fresh_sources):
         log.info('full video up to date: video="%s" (skip; --force to redo)', full.name)
         return
     try:
         ffmpeg_tools.concat_videos(parts, full)
-        overlay_song_audio(full, song)
+        if song is not None:
+            overlay_song_audio(full, song)
     except ffmpeg_tools.FfmpegError as exc:
         # a fresh-but-unoverlaid full would pass the next run's mtime freshness
         # check, so the failed song overlay would never be retried
