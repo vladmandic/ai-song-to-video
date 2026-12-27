@@ -1,0 +1,126 @@
+"""Unit tests for the tela local-render backend (docs/PLAN-10.md)."""
+
+from __future__ import annotations
+
+import itertools
+from pathlib import Path
+
+import pytest
+from app import tela
+from app.config import ConfigError, SeasonConfig, _validate_season_fields
+
+
+def _cfg(**overrides) -> SeasonConfig:
+    return SeasonConfig(account="acc", season="s01", **overrides)
+
+
+class TestCalcFrames:
+    @pytest.mark.parametrize(
+        ("seconds", "expected"),
+        [
+            (5.0, 124),  # the docs' example: 120 needed -> n=7 (107 is too short)
+            (15.0, 362),  # 360 needed -> n=21
+            (3.0, 73),  # 72 needed -> n=4
+            (0.05, 22),  # anything under one stride still gets n=1
+        ],
+    )
+    def test_frames(self, seconds, expected):
+        assert tela.calc_frames(seconds) == expected
+
+    def test_formula_holds(self):
+        # every result covers the 24 fps target and is exactly 17*n + 5
+        for seconds in (1.0, 5.0, 9.7, 15.0, 30.0, 60.0):
+            frames = tela.calc_frames(seconds)
+            assert frames >= 24 * seconds
+            assert (frames - tela.FRAMES_OFFSET) % tela.FRAMES_STRIDE == 0
+            # one stride less would NOT cover the target
+            assert frames - tela.FRAMES_STRIDE < 24 * seconds
+
+
+class TestPreviewSize:
+    def test_halved_even(self):
+        assert tela.preview_size(1312, 736) == (656, 368)
+
+    def test_floor_64(self):
+        assert tela.preview_size(96, 100) == (64, 64)
+
+
+class TestBuildRenderCommand:
+    def test_defaults_match_spec(self):
+        cmd = tela.build_render_command(
+            _cfg(),
+            Path("/p/s01-e01.render.txt"),
+            Path("/p/image/char-x.jpg"),
+            Path("/p/video/raw/s01-e01.mp4"),
+            15.0,
+        )
+        assert cmd[:2] == ["tela", "render"]
+        joined = dict(zip(cmd[2::2], cmd[3::2], strict=False))
+        assert cmd.count("--quant") == 3  # zipped map would keep only the last
+        assert joined["--models"] == "/mnt/models/tela"
+        assert joined["--checkpoint"] == "minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors"
+        assert joined["--lora"] == "dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold"
+        assert joined["--spark"] == "on"
+        assert joined["--steps"] == "8"
+        assert joined["--size"] == "1312x736"
+        assert "--upscaler" not in cmd  # off by default
+        assert joined["--frames"] == "362"
+        assert joined["--ref"] == "/p/image/char-x.jpg"
+        assert joined["--prompt"] == "@/p/s01-e01.render.txt"
+        assert cmd[-2:] == ["-o", "/p/video/raw/s01-e01.mp4"]
+        # fixed flags carried verbatim
+        assert ("--sampler", "er_sde") in itertools.pairwise(cmd)
+        assert ("--video-codec", "h264_nvenc") in itertools.pairwise(cmd)
+        assert ("--seed", "-1") in itertools.pairwise(cmd)
+
+    def test_upscaler_and_spark_off(self):
+        cmd = tela.build_render_command(
+            _cfg(tela_upscaler=True, tela_spark=False),
+            Path("prompt.txt"),
+            Path("char.jpg"),
+            Path("out.mp4"),
+            5.0,
+        )
+        pairs = list(itertools.pairwise(cmd))
+        assert ("--upscaler", "relayvsr:x2:detail=0.5:interval=12") in pairs
+        assert ("--spark", "off") in pairs
+
+    def test_preview_halves_size(self):
+        cmd = tela.build_render_command(_cfg(), Path("p.txt"), Path("c.jpg"), Path("o.mp4"), 15.0, preview=True)
+        pairs = list(itertools.pairwise(cmd))
+        assert ("--size", "656x368") in pairs
+
+    def test_extra_args_appended_last(self):
+        cmd = tela.build_render_command(
+            _cfg(tela_extra_args="--foo bar --baz"),
+            Path("p.txt"),
+            Path("c.jpg"),
+            Path("o.mp4"),
+            15.0,
+        )
+        assert cmd[-3:] == ["--foo", "bar", "--baz"]
+
+
+class TestConfigValidation:
+    def test_valid_defaults_pass(self):
+        _validate_season_fields(Path("config.json"), {})
+
+    def test_bad_backend(self):
+        with pytest.raises(ConfigError, match="video_backend"):
+            _validate_season_fields(Path("config.json"), {"video_backend": "gpu"})
+
+    def test_bad_steps_type(self):
+        with pytest.raises(ConfigError, match="tela_steps"):
+            _validate_season_fields(Path("config.json"), {"tela_steps": "eight"})
+
+    def test_steps_out_of_range(self):
+        with pytest.raises(ConfigError, match="outside"):
+            _validate_season_fields(Path("config.json"), {"tela_steps": 99})
+
+    def test_spark_must_be_bool(self):
+        with pytest.raises(ConfigError, match="tela_spark"):
+            _validate_season_fields(Path("config.json"), {"tela_spark": "yes"})
+
+    def test_extra_args_must_be_string(self):
+        with pytest.raises(ConfigError, match="tela_extra_args"):
+            _validate_season_fields(Path("config.json"), {"tela_extra_args": ["--foo"]})

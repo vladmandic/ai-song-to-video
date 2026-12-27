@@ -57,6 +57,18 @@ class InitRequest(BaseModel):
     provider_model: str = "v7"
     resolution: str = "1080p"
     aspect_ratio: str = "9:16"
+    # video render backend (docs/PLAN-10.md): online = provider API, local = tela
+    video_backend: Literal["online", "local"] = "online"
+    # tela local-render knobs (app/tela.py consumes them)
+    tela_models_dir: str = "/mnt/models/tela"
+    tela_checkpoint: str = "minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors"
+    tela_lora: str = "dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold"
+    tela_width: Annotated[int, Field(ge=64, le=8192)] = 1312
+    tela_height: Annotated[int, Field(ge=64, le=8192)] = 736
+    tela_steps: Annotated[int, Field(ge=1, le=64)] = 8
+    tela_spark: bool = True
+    tela_upscaler: bool = False
+    tela_extra_args: str = Field(default="", max_length=8000)
     prompt_hints: str = ""
     system_instructions: str = Field(default="", max_length=4000)
     prompt_instructions: str = Field(default="", max_length=4000)
@@ -194,6 +206,18 @@ class SeasonConfigRequest(BaseModel):
     provider_model: str = Field(min_length=1, max_length=100)
     resolution: str = Field(min_length=1, max_length=50)
     aspect_ratio: str = Field(min_length=1, max_length=20)
+    # video render backend (docs/PLAN-10.md); omitted keys stay untouched
+    video_backend: Literal["online", "local"] | None = None
+    # tela local-render knobs (app/tela.py consumes them)
+    tela_models_dir: str | None = Field(default=None, max_length=500)
+    tela_checkpoint: str | None = Field(default=None, max_length=500)
+    tela_lora: str | None = Field(default=None, max_length=500)
+    tela_width: Annotated[int, Field(ge=64, le=8192)] | None = None
+    tela_height: Annotated[int, Field(ge=64, le=8192)] | None = None
+    tela_steps: Annotated[int, Field(ge=1, le=64)] | None = None
+    tela_spark: bool | None = None
+    tela_upscaler: bool | None = None
+    tela_extra_args: str | None = Field(default=None, max_length=8000)
     # episode plan is set once in the new-project workflow; the config edits
     # may omit them (absent keys stay untouched on disk)
     episode_count: Annotated[int, Field(ge=1, le=99)] | None = None

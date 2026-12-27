@@ -21,8 +21,9 @@ Structure:
     (run registry mirrored to `project/runs.json` + per-run logs in
     `project/runs/<run-id>.log`; optional bearer auth via `SOCIALS_API_KEY`;
     uploads, settings/config editing, artifact viewers, SSE run events,
-    dashboard, season copy, zip export; mounts `web/dist` at `/` when present).
-  - `app/guides.py`, `app/prompts.py`, `app/caption.py`, `app/video.py`,
+    dashboard, season copy, zip export; mounts `web/dist` at `/` when present).- `app/tela.py` - local video-render backend (docs/PLAN-10.md): assembles and
+  runs `tela render` on this machine for seasons whose config sets
+  `video_backend: "local"`; the online default keeps using `client`.  - `app/guides.py`, `app/prompts.py`, `app/caption.py`, `app/video.py`,
     `app/dlss.py`, `app/finalize.py` - guides (season bible + per-episode
     guidelines with baked per-episode tweak values), per-episode prompt
     generation (consumes the guides), per-episode captions, provider video
@@ -128,6 +129,8 @@ Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format ap
 - Video generation uses the `client` submodule; the test project uses pixverse
   (`v7`, 1080p, 9:16). Song audio is never uploaded to the provider - the
   original mp3 segment is re-muxed onto generated video after the fact (7b).
+  Seasons with `video_backend: "local"` bypass `client` and render with the
+  `tela` binary via `app/tela.py` (serial, one GPU).
 
 ## Project data layout
 

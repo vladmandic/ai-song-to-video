@@ -69,6 +69,19 @@ DEFAULT_PROVIDER = "pixverse"
 DEFAULT_PROVIDER_MODEL = "v7"
 DEFAULT_RESOLUTION = "1080p"
 DEFAULT_ASPECT_RATIO = "9:16"
+# video backend (docs/PLAN-10.md): "online" renders through the client
+# submodule's provider API (the default); "local" runs the `tela` binary
+# directly on this machine (app/tela.py)
+VIDEO_BACKENDS = ("online", "local")
+DEFAULT_VIDEO_BACKEND = "online"
+# tela local-render knobs the UI exposes; every fixed pipeline flag lives in
+# app/tela.py, the editable extras in `tela_extra_args`
+DEFAULT_TELA_MODELS_DIR = "/mnt/models/tela"
+DEFAULT_TELA_CHECKPOINT = "minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors"
+DEFAULT_TELA_LORA = "dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold"
+DEFAULT_TELA_WIDTH = 1312
+DEFAULT_TELA_HEIGHT = 736
+DEFAULT_TELA_STEPS = 8
 # prompts-workflow tweaks: per-episode ranges the prompts workflow samples one
 # random value from for every episode (min <= max; both ends inclusive)
 DEFAULT_TEXT_SHARE_RANGE = (40, 80)  # percent of lyric cues -> on-screen text
@@ -287,6 +300,19 @@ class SeasonConfig:
     provider_model: str = DEFAULT_PROVIDER_MODEL
     resolution: str = DEFAULT_RESOLUTION
     aspect_ratio: str = DEFAULT_ASPECT_RATIO
+    # video render backend (docs/PLAN-10.md): online = client submodule
+    # provider API; local = the tela binary on this machine
+    video_backend: str = DEFAULT_VIDEO_BACKEND
+    # tela local-render knobs (app/tela.py assembles the command from these)
+    tela_models_dir: str = DEFAULT_TELA_MODELS_DIR
+    tela_checkpoint: str = DEFAULT_TELA_CHECKPOINT
+    tela_lora: str = DEFAULT_TELA_LORA
+    tela_width: int = DEFAULT_TELA_WIDTH
+    tela_height: int = DEFAULT_TELA_HEIGHT
+    tela_steps: int = DEFAULT_TELA_STEPS
+    tela_spark: bool = True
+    tela_upscaler: bool = False
+    tela_extra_args: str = ""  # extra `tela render` flags, appended verbatim
     episode_count: int = 8
     episode_duration: float = 15.0
     auto_episodes: bool = False  # init --episodes auto: tile the whole track start to end
@@ -595,6 +621,32 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
             msg = f"{path}: '{name}' {value!r} outside {low}..{high}"
             raise ConfigError(msg)
         extra[name] = float(value)
+    # video backend (docs/PLAN-10.md): backend membership + the tela knob
+    # types, so a hand-edited config fails here instead of inside the render
+    backend = extra.get("video_backend")
+    if backend is not None and (not isinstance(backend, str) or backend not in VIDEO_BACKENDS):
+        msg = f"{path}: 'video_backend' {backend!r}: expected one of {VIDEO_BACKENDS}"
+        raise ConfigError(msg)
+    for name in ("tela_models_dir", "tela_checkpoint", "tela_lora", "tela_extra_args"):
+        value = extra.get(name)
+        if value is not None and not isinstance(value, str):
+            msg = f"{path}: '{name}' must be a string, got {type(value).__name__}"
+            raise ConfigError(msg)
+    for name, lo, hi in (("tela_width", 64, 8192), ("tela_height", 64, 8192), ("tela_steps", 1, 64)):
+        value = extra.get(name)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            msg = f"{path}: '{name}' must be a whole number, got {value!r}"
+            raise ConfigError(msg)
+        if not lo <= value <= hi:
+            msg = f"{path}: '{name}' {value!r} outside {lo}..{hi}"
+            raise ConfigError(msg)
+    for name in ("tela_spark", "tela_upscaler"):
+        value = extra.get(name)
+        if value is not None and not isinstance(value, bool):
+            msg = f"{path}: '{name}' must be a bool, got {value!r}"
+            raise ConfigError(msg)
     # (the dlss encoder + rate come from the project codecs settings, not
     # from the season config; a stored dlss_crf is an unknown field now and
     # simply drops out of the loaded config)

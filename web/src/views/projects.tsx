@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { apiKeySignal, api, type Character, type InitRequest, type Project, type SeasonSummary } from "../api";
 import {
   Card,
+  CheckField,
   ErrorText,
   Icon,
   RangeField,
@@ -397,6 +398,30 @@ export function CreateProjectCard(props: {
       }
       duration = n;
     }
+    // local backend (tela): the size/steps knobs must be plain integers in
+    // range before anything is uploaded
+    const localTela = form.video_backend === "local";
+    let tela: { width: number; height: number; steps: number } | null = null;
+    if (localTela) {
+      const w = Number(form.tela_width);
+      const h = Number(form.tela_height);
+      const st = Number(form.tela_steps);
+      if (
+        !/^(\d+)$/.test(form.tela_width) ||
+        !/^(\d+)$/.test(form.tela_height) ||
+        !/^(\d+)$/.test(form.tela_steps) ||
+        w < 64 ||
+        w > 8192 ||
+        h < 64 ||
+        h > 8192 ||
+        st < 1 ||
+        st > 64
+      ) {
+        setError("tela size must be 64-8192 px and steps 1-64");
+        return;
+      }
+      tela = { width: w, height: h, steps: st };
+    }
     // story mode: the episode count is derived as ceil(total / duration) and
     // validated against the 99-episode cap before anything is uploaded
     let totalDuration = 0;
@@ -480,6 +505,20 @@ export function CreateProjectCard(props: {
         provider_model: form.provider_model,
         resolution: form.resolution,
         aspect_ratio: form.aspect_ratio,
+        video_backend: form.video_backend,
+        ...(localTela && tela
+          ? {
+              tela_models_dir: form.tela_models_dir,
+              tela_checkpoint: form.tela_checkpoint,
+              tela_lora: form.tela_lora,
+              tela_width: tela.width,
+              tela_height: tela.height,
+              tela_steps: tela.steps,
+              tela_spark: form.tela_spark,
+              tela_upscaler: form.tela_upscaler,
+              tela_extra_args: form.tela_extra_args,
+            }
+          : {}),
         prompt_hints: form.prompt_hints,
         system_instructions: form.system_instructions,
         prompt_instructions: form.prompt_instructions,
@@ -885,7 +924,99 @@ export function CreateProjectCard(props: {
           collapsed={!!collapsed.provider}
           onToggle={() => toggle("provider")}
         >
-          <div class="field-row">
+          <div class="field">
+            <label>render backend</label>
+            <div class="mode-switch" role="group" aria-label="render backend">
+              <button
+                type="button"
+                class={`mode-opt${form.video_backend === "local" ? "" : " on"}`}
+                aria-pressed={form.video_backend !== "local"}
+                title="render through the provider API"
+                onClick={() => set("video_backend", "online")}
+              >
+                <Icon glyph={Ico.network} /> online
+              </button>
+              <button
+                type="button"
+                class={`mode-opt${form.video_backend === "local" ? " on" : ""}`}
+                aria-pressed={form.video_backend === "local"}
+                title="render locally with the tela binary"
+                onClick={() => set("video_backend", "local")}
+              >
+                <Icon glyph={Ico.cog} /> local
+              </button>
+            </div>
+          </div>
+          {form.video_backend === "local" ? (
+            <>
+              <div class="field-row">
+                <TextField label="provider" value="tela" onInput={() => undefined} disabled />
+                <TextField
+                  label="model folder"
+                  value={form.tela_models_dir}
+                  onInput={(v) => set("tela_models_dir", v)}
+                  title="--models"
+                />
+              </div>
+              <TextField
+                label="model"
+                value={form.tela_checkpoint}
+                onInput={(v) => set("tela_checkpoint", v)}
+                title="--checkpoint"
+              />
+              <TextField
+                label="lora"
+                value={form.tela_lora}
+                onInput={(v) => set("tela_lora", v)}
+                title="--lora"
+              />
+              <div class="field-row">
+                <TextField
+                  label="width"
+                  type="number"
+                  value={form.tela_width}
+                  onInput={(v) => set("tela_width", v)}
+                  title="--size width"
+                />
+                <TextField
+                  label="height"
+                  type="number"
+                  value={form.tela_height}
+                  onInput={(v) => set("tela_height", v)}
+                  title="--size height"
+                />
+                <TextField
+                  label="steps"
+                  type="number"
+                  value={form.tela_steps}
+                  onInput={(v) => set("tela_steps", v)}
+                  title="--steps"
+                />
+              </div>
+              <div class="row">
+                <CheckField
+                  label="spark"
+                  checked={form.tela_spark}
+                  onChange={(v) => set("tela_spark", v)}
+                  title="--spark"
+                />
+                <CheckField
+                  label="upscaler"
+                  checked={form.tela_upscaler}
+                  onChange={(v) => set("tela_upscaler", v)}
+                  title="relayvsr:x2 upscaler"
+                />
+              </div>
+              <TextArea
+                label="extra arguments"
+                value={form.tela_extra_args}
+                onInput={(v) => set("tela_extra_args", v)}
+                placeholder="--flag value …"
+                title="additional `tela render` flags appended verbatim"
+              />
+            </>
+          ) : (
+            <div class="field-row">
               <TextField
                 label="provider"
                 value={form.provider}
@@ -907,6 +1038,7 @@ export function CreateProjectCard(props: {
                 onInput={(v) => set("aspect_ratio", v)}
               />
             </div>
+          )}
         </FormSection>
           <div class="row">
             <button class="accent big ico-btn" type="submit" disabled={busy}>
@@ -1098,6 +1230,17 @@ interface InitForm {
   provider_model: string;
   resolution: string;
   aspect_ratio: string;
+  /** "online": provider API; "local": tela binary on this machine */
+  video_backend: "online" | "local";
+  tela_models_dir: string;
+  tela_checkpoint: string;
+  tela_lora: string;
+  tela_width: string;
+  tela_height: string;
+  tela_steps: string;
+  tela_spark: boolean;
+  tela_upscaler: boolean;
+  tela_extra_args: string;
   prompt_hints: string;
   story_tone: string;
   sound_direction: string;
@@ -1130,6 +1273,16 @@ function defaultForm(): InitForm {
     provider_model: "v7",
     resolution: "1080p",
     aspect_ratio: "9:16",
+    video_backend: "online",
+    tela_models_dir: "/mnt/models/tela",
+    tela_checkpoint: "minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors",
+    tela_lora: "dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold",
+    tela_width: "1312",
+    tela_height: "736",
+    tela_steps: "8",
+    tela_spark: true,
+    tela_upscaler: false,
+    tela_extra_args: "",
     prompt_hints: "",
     story_tone: "",
     sound_direction: "",

@@ -32,6 +32,26 @@ export interface SeasonConfig {
   provider_model: string;
   resolution: string;
   aspect_ratio: string;
+  /** video render backend: "online" (provider API) or "local" (tela) */
+  video_backend: string;
+  /** local backend: tela model folder (--models) */
+  tela_models_dir: string;
+  /** local backend: tela checkpoint (--checkpoint) */
+  tela_checkpoint: string;
+  /** local backend: tela lora spec (--lora) */
+  tela_lora: string;
+  /** local backend: render width in pixels (--size) */
+  tela_width: number;
+  /** local backend: render height in pixels (--size) */
+  tela_height: number;
+  /** local backend: diffusion steps (--steps) */
+  tela_steps: number;
+  /** local backend: --spark flag */
+  tela_spark: boolean;
+  /** local backend: relayvsr upscaler */
+  tela_upscaler: boolean;
+  /** local backend: extra `tela render` flags appended verbatim */
+  tela_extra_args: string;
   episode_count: number;
   episode_duration: number;
   prompt_hints: string;
@@ -160,6 +180,17 @@ export interface InitRequest {
   provider_model?: string;
   resolution?: string;
   aspect_ratio?: string;
+  /** video render backend: "online" (default) or "local" (tela) */
+  video_backend?: string;
+  tela_models_dir?: string;
+  tela_checkpoint?: string;
+  tela_lora?: string;
+  tela_width?: number;
+  tela_height?: number;
+  tela_steps?: number;
+  tela_spark?: boolean;
+  tela_upscaler?: boolean;
+  tela_extra_args?: string;
   prompt_hints?: string;
   system_instructions?: string;
   prompt_instructions?: string;

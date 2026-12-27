@@ -167,6 +167,8 @@ export function TextField(props: {
   type?: string;
   /** native tooltip content (title attribute) */
   title?: string;
+  /** read-only display: the input renders disabled and never calls onInput */
+  disabled?: boolean;
   /** fired with the current value when the input loses focus (auto-commit) */
   onBlur?: (v: string) => void;
 }) {
@@ -177,6 +179,7 @@ export function TextField(props: {
         value={props.value}
         placeholder={props.placeholder}
         title={props.title}
+        disabled={props.disabled}
         onInput={(e) => props.onInput((e.target as HTMLInputElement).value)}
         // read the live DOM value, not this render's props.value: a deferred
         // or debounced onInput would otherwise auto-commit the pre-edit value
@@ -224,6 +227,8 @@ export function TextArea(props: {
   onInput: (v: string) => void;
   placeholder?: string;
   rows?: number;
+  /** native tooltip content (title attribute) */
+  title?: string;
 }) {
   return (
     <Field label={props.label}>
@@ -231,6 +236,7 @@ export function TextArea(props: {
         rows={props.rows ?? 3}
         value={props.value}
         placeholder={props.placeholder}
+        title={props.title}
         onInput={(e) => props.onInput((e.target as HTMLTextAreaElement).value)}
       />
     </Field>

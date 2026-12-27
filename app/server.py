@@ -801,6 +801,25 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             body.resolution,
             "--aspect-ratio",
             body.aspect_ratio,
+            # video render backend + the tela knobs (docs/PLAN-10.md)
+            "--video-backend",
+            body.video_backend,
+            "--tela-models-dir",
+            body.tela_models_dir,
+            "--tela-checkpoint",
+            body.tela_checkpoint,
+            "--tela-lora",
+            body.tela_lora,
+            "--tela-width",
+            str(body.tela_width),
+            "--tela-height",
+            str(body.tela_height),
+            "--tela-steps",
+            str(body.tela_steps),
+            "--tela-spark" if body.tela_spark else "--no-tela-spark",
+            "--tela-upscaler" if body.tela_upscaler else "--no-tela-upscaler",
+            "--tela-extra-args",
+            body.tela_extra_args,
         ]
         if body.mode == "story":
             argv += ["--total-duration", str(body.total_duration)]
@@ -906,6 +925,17 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             "provider_model": cfg.provider_model,
             "resolution": cfg.resolution,
             "aspect_ratio": cfg.aspect_ratio,
+            # video render backend + the tela knobs (docs/PLAN-10.md)
+            "video_backend": cfg.video_backend,
+            "tela_models_dir": cfg.tela_models_dir,
+            "tela_checkpoint": cfg.tela_checkpoint,
+            "tela_lora": cfg.tela_lora,
+            "tela_width": cfg.tela_width,
+            "tela_height": cfg.tela_height,
+            "tela_steps": cfg.tela_steps,
+            "tela_spark": cfg.tela_spark,
+            "tela_upscaler": cfg.tela_upscaler,
+            "tela_extra_args": cfg.tela_extra_args,
             "episode_count": cfg.episode_count,
             "episode_duration": cfg.episode_duration,
             # story mode (docs/PLAN-9.md): the UI hides audio-driven controls

@@ -1276,29 +1276,125 @@ function ConfigCard(props: { account: string; season: string }) {
     }
   }
 
+  const local = (config.video_backend ?? "online") === "local";
   return (
     <Card title="provider" icon={<Icon glyph={Ico.cog} />}>
       <form onSubmit={save}>
-        <div class="field-row">
-          <TextField label="provider" value={config.provider} onInput={(v) => set("provider", v)} />
-          <TextField
-            label="model"
-            value={config.provider_model}
-            onInput={(v) => set("provider_model", v)}
-          />
+        <div class="field">
+          <label>render backend</label>
+          <div class="mode-switch" role="group" aria-label="render backend">
+            <button
+              type="button"
+              class={`mode-opt${local ? "" : " on"}`}
+              aria-pressed={!local}
+              title="render through the provider API"
+              onClick={() => set("video_backend", "online")}
+            >
+              <Icon glyph={Ico.network} /> online
+            </button>
+            <button
+              type="button"
+              class={`mode-opt${local ? " on" : ""}`}
+              aria-pressed={local}
+              title="render locally with the tela binary"
+              onClick={() => set("video_backend", "local")}
+            >
+              <Icon glyph={Ico.cog} /> local
+            </button>
+          </div>
         </div>
-        <div class="field-row">
-          <TextField
-            label="resolution"
-            value={config.resolution}
-            onInput={(v) => set("resolution", v)}
-          />
-          <TextField
-            label="aspect ratio"
-            value={config.aspect_ratio}
-            onInput={(v) => set("aspect_ratio", v)}
-          />
-        </div>
+        {local ? (
+          <>
+            <div class="field-row">
+              <TextField label="provider" value="tela" onInput={() => undefined} disabled />
+              <TextField
+                label="model folder"
+                value={config.tela_models_dir}
+                onInput={(v) => set("tela_models_dir", v)}
+                title="--models"
+              />
+            </div>
+            <TextField
+              label="model"
+              value={config.tela_checkpoint}
+              onInput={(v) => set("tela_checkpoint", v)}
+              title="--checkpoint"
+            />
+            <TextField
+              label="lora"
+              value={config.tela_lora}
+              onInput={(v) => set("tela_lora", v)}
+              title="--lora"
+            />
+            <div class="field-row">
+              <TextField
+                label="width"
+                type="number"
+                value={String(config.tela_width)}
+                onInput={(v) => set("tela_width", Math.round(Number(v) || 0))}
+                title="--size width"
+              />
+              <TextField
+                label="height"
+                type="number"
+                value={String(config.tela_height)}
+                onInput={(v) => set("tela_height", Math.round(Number(v) || 0))}
+                title="--size height"
+              />
+              <TextField
+                label="steps"
+                type="number"
+                value={String(config.tela_steps)}
+                onInput={(v) => set("tela_steps", Math.round(Number(v) || 0))}
+                title="--steps"
+              />
+            </div>
+            <div class="row">
+              <CheckField
+                label="spark"
+                checked={config.tela_spark}
+                onChange={(v) => set("tela_spark", v)}
+                title="--spark"
+              />
+              <CheckField
+                label="upscaler"
+                checked={config.tela_upscaler}
+                onChange={(v) => set("tela_upscaler", v)}
+                title="relayvsr:x2 upscaler"
+              />
+            </div>
+            <TextArea
+              label="extra arguments"
+              value={config.tela_extra_args}
+              onInput={(v) => set("tela_extra_args", v)}
+              placeholder="--flag value …"
+              title="additional `tela render` flags appended verbatim"
+            />
+          </>
+        ) : (
+          <>
+            <div class="field-row">
+              <TextField label="provider" value={config.provider} onInput={(v) => set("provider", v)} />
+              <TextField
+                label="model"
+                value={config.provider_model}
+                onInput={(v) => set("provider_model", v)}
+              />
+            </div>
+            <div class="field-row">
+              <TextField
+                label="resolution"
+                value={config.resolution}
+                onInput={(v) => set("resolution", v)}
+              />
+              <TextField
+                label="aspect ratio"
+                value={config.aspect_ratio}
+                onInput={(v) => set("aspect_ratio", v)}
+              />
+            </div>
+          </>
+        )}
         <p class="muted">
           song: {config.song_file || "(none)"} · episodes: {config.episode_count} @ {stamp(config.episode_duration)}
         </p>

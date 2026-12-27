@@ -8,6 +8,11 @@ audio, 7c compress, 7d concatenate the full season. Progress lives in
 video/manifest.json: completed entries are skipped while their
 prompt_sha256 matches; failed/stale entries retry. --preview generates only
 e01 at 480p. Run: `python -m app.video` or `socials video`.
+
+Season configs with `video_backend: "local"` (docs/PLAN-10.md) bypass the
+client submodule entirely: each episode runs a `tela render` command assembled
+by app/tela.py on this machine, one episode at a time (single GPU), with the
+same manifest bookkeeping.
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from app import config, progress
+from app import config, progress, tela
 from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
 from app.analyze_image import find_char_images
@@ -846,6 +851,98 @@ def run_episode(
     return entry.status == "completed"
 
 
+def run_local_episode(
+    cfg: Any,
+    dirs: dict[str, Path],
+    manifest: Manifest,
+    episode: str,
+    prompt_file: Path,
+    char_image: Path,
+    episodes: list[dict[str, Any]],
+    preview: bool,
+    force: bool,
+) -> bool:
+    """Local-backend generation: run one `tela render` for one episode.
+
+    Same manifest bookkeeping as the online run_episode path, minus the
+    provider adapter: app/tela.py assembles the command from the season config,
+    the command is captured as the wire-request sidecar, and the render
+    executes on this machine. Returns True on success.
+    """
+    entry = manifest.entry(episode)
+    sha = prompt_sha256(prompt_file)
+    stale = needs_generation(entry, sha)
+    entry.provider = tela.TELA_PROVIDER
+    entry.model = cfg.tela_checkpoint
+    entry.prompt_file = prompt_file.name
+    entry.prompt_sha256 = sha
+    segment = find_segment(dirs["audio"], episode, episodes)
+    entry.music_segment = segment.name if segment else ""
+    entry.started_at = _iso_now()
+    entry.error = ""
+
+    from app.prompts import prompt_body_text, sound_direction_note
+
+    # the sound-direction note rides on the render prompt (tela reads its
+    # prompt off disk), so the merged body goes to a per-episode sidecar - the
+    # sha the manifest compares stays the prompt file's own bytes
+    body = prompt_body_text(prompt_file) + sound_direction_note(cfg)
+    render_prompt = dirs["video"] / f"{cfg.season}-{episode}.render.txt"
+    render_prompt.write_text(body, encoding="utf-8")
+
+    source = [e for e in episodes if e.get("id") == episode]
+    duration = clamp_duration(source[0]["end"] - source[0]["start"]) if source else clamp_duration(cfg.episode_duration)
+
+    raw_path = dirs[RAW_DIR] / video_name(cfg, episode)
+    # an earlier local run may have written the render but died before marking
+    # it completed: adopt that file instead of rendering again
+    if (
+        not force
+        and entry.status == "pending"
+        and entry.wire_request
+        and entry.preview == preview
+        and raw_path.is_file()
+    ):
+        entry.file = raw_path.name
+        entry.status = "completed"
+        entry.finished_at = _iso_now()
+        log.info("%s: adopting raw render from an interrupted run", episode)
+        save_manifest(dirs, manifest)
+        return True
+
+    if force or stale:
+        entry.status = "pending"
+        cmd = tela.build_render_command(cfg, render_prompt, char_image, raw_path, duration, preview)
+        entry.wire_request = f"{cfg.season}-{episode}.request.json"
+        config.save_json(
+            dirs["video"] / entry.wire_request,
+            {"endpoint": "tela render", "command": tela.command_text(cmd), "argv": cmd},
+        )
+        try:
+            tela.render(cmd, episode)
+        # local render failures are per-episode failures, like provider errors
+        # pylint: disable-next=broad-exception-caught
+        except Exception as exc:
+            entry.status = "failed"
+            entry.error = str(exc)
+            log.error("%s: local render failed: %s", episode, exc)
+            save_manifest(dirs, manifest)
+            return False
+        if not raw_path.is_file():
+            entry.status = "failed"
+            entry.error = f"tela exited 0 but wrote no output: {raw_path.name}"
+            log.error("%s: %s", episode, entry.error)
+            save_manifest(dirs, manifest)
+            return False
+        entry.file = raw_path.name
+        entry.status = "completed"
+        entry.finished_at = _iso_now()
+        entry.preview = preview
+        log.info("%s: generated locally (tela)", episode)
+    save_manifest(dirs, manifest)
+    return entry.status == "completed"
+
+
 def _extract_credits(response: Any) -> float | None:
     for payload in (response.result, response.raw_response):
         if isinstance(payload, dict):
@@ -867,6 +964,11 @@ def video(
     ref_vocals: bool = True,
 ) -> int:
     cfg = load_season_config(root, account, config.validate_season(season))
+    # local backend (docs/PLAN-10.md): render with the tela binary instead of
+    # the client submodule's provider API
+    local = getattr(cfg, "video_backend", "online") == "local"
+    if local:
+        tela.warn_if_missing()
     # project-level ffmpeg path + codec settings apply process-wide (the
     # vocals-clip cuts and the finalize workflow's 7c check use them)
     project_cfg = config.load_project_config(root)
@@ -917,19 +1019,23 @@ def video(
     manifest = load_manifest(dirs)
     # story seasons have no song/vocals stems to reference
     story = getattr(cfg, "mode", "audio") == "story"
-    vocals = None if story else (find_vocals_stem(dirs, Path(cfg.song_file).stem) if ref_vocals else None)
-    if ref_vocals and not story and vocals is None:
+    vocals = None if (story or local) else (find_vocals_stem(dirs, Path(cfg.song_file).stem) if ref_vocals else None)
+    if ref_vocals and not story and not local and vocals is None:
         log.info("ref-vocals requested but no vocals stem found (run asr first); skipping")
+    if local and (ref_audio_on or ref_vocals):
+        log.info("local backend: reference-audio options do not apply (tela generates its own audio); ignored")
 
-    import cli as client_pkg
+    client_pkg: Any = None
+    if not local:
+        import cli as client_pkg
 
-    # importing cli pulls in the client's copy of the submodule logger module
-    # (srv.logger), which self-installs its own 'aiventra' console handler and
-    # would double-render client log lines under `serve`; adopt it here so the
-    # app's handlers are the only sink (also covers the reverse order)
-    from app.madmom import _adopt_aiventra_log
+        # importing cli pulls in the client's copy of the submodule logger module
+        # (srv.logger), which self-installs its own 'aiventra' console handler and
+        # would double-render client log lines under `serve`; adopt it here so the
+        # app's handlers are the only sink (also covers the reverse order)
+        from app.madmom import _adopt_aiventra_log
 
-    _adopt_aiventra_log()
+        _adopt_aiventra_log()
 
     jobs, failures = plan_jobs(targets, manifest, prompt_dir, cfg, dirs, preview, force)
     # worker threads of the pool below are not the run thread, so the run id
@@ -953,41 +1059,61 @@ def video(
             done += 1
             progress.report(done, steps, f"{episode} up to date")
     if jobs:
-        workers = min(MAX_WORKERS, len(jobs))
-        log.info(
-            "generating %d episode(s) in parallel (%d worker%s)",
-            len(jobs),
-            workers,
-            "" if workers == 1 else "s",
-        )
+        # local backend renders on a single GPU: one episode at a time
+        workers = 1 if local else min(MAX_WORKERS, len(jobs))
+        if local:
+            log.info("rendering %d episode(s) locally with tela (serial)", len(jobs))
+        else:
+            log.info(
+                "generating %d episode(s) in parallel (%d worker%s)",
+                len(jobs),
+                workers,
+                "" if workers == 1 else "s",
+            )
 
         def run_job(job: EpisodeJob) -> bool:
             nonlocal done
-            # cancelled run: skip the provider call, count the episode as done
+            # cancelled run: skip the generator call, count the episode as done
             if _aborting():
                 with done_lock:
                     done += 1
                     progress.report(done, steps, f"{job.episode} cancelled")
                 return False
-            # one adapter per worker: provider clients poll inline and are
-            # not safe to share across threads.
-            adapter = client_pkg.Client(cfg.provider)
             ok = False
             try:
-                ok = run_episode(
-                    adapter,
-                    cfg,
-                    dirs,
-                    manifest,
-                    job.episode,
-                    job.prompt_file,
-                    char_image,
-                    episodes,
-                    preview,
-                    force=job.force,
-                    ref_audio=ref_audio_on,
-                    vocals=vocals,
-                )
+                if local:
+                    ok = run_local_episode(
+                        cfg,
+                        dirs,
+                        manifest,
+                        job.episode,
+                        job.prompt_file,
+                        char_image,
+                        episodes,
+                        preview,
+                        job.force,
+                    )
+                else:
+                    # one adapter per worker: provider clients poll inline and
+                    # are not safe to share across threads.
+                    adapter = client_pkg.Client(cfg.provider)
+                    try:
+                        ok = run_episode(
+                            adapter,
+                            cfg,
+                            dirs,
+                            manifest,
+                            job.episode,
+                            job.prompt_file,
+                            char_image,
+                            episodes,
+                            preview,
+                            force=job.force,
+                            ref_audio=ref_audio_on,
+                            vocals=vocals,
+                        )
+                    finally:
+                        adapter.close()
             # one bad episode must not abort the season: an unexpected error
             # counts as a per-episode failure like the provider-error path;
             # the traceback is the point of an "unexpected" failure, so render
@@ -998,7 +1124,6 @@ def video(
                 log.error("%s: unexpected failure: %s", job.episode, exc, exc_info=True)
                 save_manifest(dirs, manifest)
             finally:
-                adapter.close()
                 with done_lock:
                     done += 1
                     progress.report(done, steps, f"{job.episode} {'done' if ok else 'failed'}")
@@ -1009,7 +1134,8 @@ def video(
                 results = list(pool.map(run_job, jobs))
             failures += sum(1 for ok in results if not ok)
         finally:
-            client_pkg.Client.close_all()  # never leak clients on an abort
+            if client_pkg is not None:
+                client_pkg.Client.close_all()  # never leak clients on an abort
     if _aborting():
         # an aborted run is not a failure: the server already recorded the
         # cancellation, and the provider work stopped at the next checkpoint

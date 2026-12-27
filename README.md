@@ -114,6 +114,18 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Generates the episodes with the media provider (parallelized); provider
   concurrency-limit errors are retried with backoff instead of failing the
   episode
+- Per-season render backend switch (web UI provider card and the new-project
+  form): `online` (default) submits to the provider API through the `client`
+  submodule; `local` runs `tela render` directly on this machine
+  (`app/tela.py`), one episode at a time on the single GPU
+- Local mode exposes the tela model folder (`--models`), checkpoint
+  (`--checkpoint`), lora (`--lora`), render size (`--size`), steps
+  (`--steps`), the spark and upscaler toggles, and a free-form extra-args
+  field appended verbatim; the frame count is calculated from the episode
+  duration (17*n + 5 frames at 24 fps) and every assembled command is
+  captured in the episode's wire-request sidecar
+- Local mode ignores the reference-audio options (tela generates its own
+  audio) and warns when the `tela` binary is not on PATH
 - Optionally sends each episode's song segment as a
   reference audio (`@sound`)
 - Tracks progress in the video manifest; the raw renders stay in
@@ -236,7 +248,7 @@ uv run socials finalize --account myacc --season s01 --episodes e01
 | `guides` | season bible + per-episode guidelines with baked tweak values (`--force` to re-roll + regenerate) |
 | `prompts` | per-episode video prompts from the guides (sha-verified, `--force` to redo, `--ref-audio` for @sound) |
 | `caption` | platform-ready post captions per episode |
-| `video` | provider video generation (`--ref-audio`); raw renders in `video/raw/` |
+| `video` | video generation, online provider or local `tela` backend (`--ref-audio`); raw renders in `video/raw/` |
 | `dlss` | local GPU enhancement of the raw renders (see dlss step) |
 | `watermark` | burn the season watermark into the raw renders (normally run inside finalize) |
 | `finalize` | audio re-mux, compression, full-season concat (`--no-compress` to re-mux only) |

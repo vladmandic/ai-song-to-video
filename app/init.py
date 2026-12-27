@@ -64,6 +64,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--provider-model", default=DEFAULT_PROVIDER_MODEL)
     parser.add_argument("--resolution", default=DEFAULT_RESOLUTION)
     parser.add_argument("--aspect-ratio", default=DEFAULT_ASPECT_RATIO)
+    # video render backend (docs/PLAN-10.md) + tela local-render knobs
+    parser.add_argument("--video-backend", default=config.DEFAULT_VIDEO_BACKEND, choices=list(config.VIDEO_BACKENDS))
+    parser.add_argument("--tela-models-dir", default=config.DEFAULT_TELA_MODELS_DIR)
+    parser.add_argument("--tela-checkpoint", default=config.DEFAULT_TELA_CHECKPOINT)
+    parser.add_argument("--tela-lora", default=config.DEFAULT_TELA_LORA)
+    parser.add_argument("--tela-width", type=int, default=config.DEFAULT_TELA_WIDTH)
+    parser.add_argument("--tela-height", type=int, default=config.DEFAULT_TELA_HEIGHT)
+    parser.add_argument("--tela-steps", type=int, default=config.DEFAULT_TELA_STEPS)
+    parser.add_argument(
+        "--tela-spark",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="tela local backend: --spark flag (default: on)",
+    )
+    parser.add_argument(
+        "--tela-upscaler",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="tela local backend: relayvsr upscaler (default: off)",
+    )
+    parser.add_argument("--tela-extra-args", default="", help="tela local backend: extra render flags")
     parser.add_argument("--prompt-hints", default="", help="optional season plot/theme hints for prompts")
     parser.add_argument(
         "--system-instructions",
@@ -358,6 +379,16 @@ def initialize(args: argparse.Namespace) -> Path:
         provider_model=args.provider_model,
         resolution=args.resolution,
         aspect_ratio=args.aspect_ratio,
+        video_backend=args.video_backend,
+        tela_models_dir=args.tela_models_dir,
+        tela_checkpoint=args.tela_checkpoint,
+        tela_lora=args.tela_lora,
+        tela_width=args.tela_width,
+        tela_height=args.tela_height,
+        tela_steps=args.tela_steps,
+        tela_spark=bool(args.tela_spark),
+        tela_upscaler=bool(args.tela_upscaler),
+        tela_extra_args=args.tela_extra_args,
         episode_count=episodes,
         episode_duration=args.episode_duration,
         auto_episodes=episode_spec is None,
@@ -449,6 +480,16 @@ def re_init(root: Path, account: str, season: str, force: bool) -> int:
         provider_model=cfg.provider_model,
         resolution=cfg.resolution,
         aspect_ratio=cfg.aspect_ratio,
+        video_backend=cfg.video_backend,
+        tela_models_dir=cfg.tela_models_dir,
+        tela_checkpoint=cfg.tela_checkpoint,
+        tela_lora=cfg.tela_lora,
+        tela_width=cfg.tela_width,
+        tela_height=cfg.tela_height,
+        tela_steps=cfg.tela_steps,
+        tela_spark=cfg.tela_spark,
+        tela_upscaler=cfg.tela_upscaler,
+        tela_extra_args=cfg.tela_extra_args,
         prompt_hints=cfg.prompt_hints,
         system_instructions=cfg.system_instructions,
         prompt_instructions=cfg.prompt_instructions,
