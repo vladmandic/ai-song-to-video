@@ -327,6 +327,10 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
     app.state.registry = registry
     app.state.run_locks = {}
     app.state.in_flight = set()
+    # global work queue: pending runs across every account/season, drained
+    # serially (one run at a time) by a single worker task; in-memory only
+    app.state.queue = []
+    app.state.queue_busy = False
     api_key = os.environ.get("SOCIALS_API_KEY", "")
 
     @app.middleware("http")
@@ -1062,6 +1066,123 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
     )
     async def list_runs(account: str, season: str) -> list[models.RunStatus]:
         return registry.list_for(account, season)
+
+    # --- global queue (any account/season, drained serially) ---------------
+
+    def _queue_item(item: dict[str, Any]) -> models.QueueItem:
+        return models.QueueItem(
+            id=item["id"],
+            account=item["account"],
+            season=item["season"],
+            workflow=item["workflow"],
+            status=item["status"],
+            error=item["error"],
+            run_id=item["run_id"],
+        )
+
+    async def _queue_drain(request: Request, only: str) -> None:
+        """Drain queued items one at a time until none is pending, *only* is
+        cleared, or one fails (a failure stops the queue like the run chain).
+
+        *only* is an item id: "" runs every pending item, an id runs just it.
+        """
+        locks: dict[tuple[str, str], asyncio.Lock] = app.state.run_locks
+        try:
+            while True:
+                # read app.state.queue fresh every pass: queue_clear swaps the
+                # list, and items may have been added/removed mid-drain
+                item = next(
+                    (i for i in app.state.queue if i["status"] == "pending" and (not only or i["id"] == only)),
+                    None,
+                )
+                if item is None:
+                    break
+                account, season = item["account"], item["season"]
+                # options already carries the workflow field (RunRequest dump)
+                body = models.RunRequest(**item["options"])
+                item["status"] = "running"
+                run = registry.create(body.workflow, account, season)
+                item["run_id"] = run.id
+                # the per-season lock keeps queue runs off direct runs of the
+                # same season (and vice versa); drain order is serial anyway
+                lock = locks.setdefault((account, season), asyncio.Lock())
+                async with lock:
+                    registry.update(run.id, "running")
+                    await asyncio.to_thread(_run_workflow, registry, request, run, body)
+                final = registry.runs[run.id]
+                item["status"] = final.status
+                item["error"] = final.error
+                if final.status != "succeeded":
+                    break  # stop the queue: fix, then run again
+        finally:
+            app.state.queue_busy = False
+
+    def _queue_start(request: Request, only: str) -> None:
+        if app.state.queue_busy:
+            raise HTTPException(status_code=409, detail="the queue is already draining")
+        if not any(i["status"] == "pending" and (not only or i["id"] == only) for i in app.state.queue):
+            raise HTTPException(status_code=409, detail="nothing pending in the queue")
+        app.state.queue_busy = True
+        asyncio.get_running_loop().create_task(_queue_drain(request, only))
+
+    @app.get(f"{API_PREFIX}/queue", response_model=list[models.QueueItem])
+    async def list_queue() -> list[models.QueueItem]:
+        return [_queue_item(item) for item in app.state.queue]
+
+    @app.post(f"{API_PREFIX}/queue", response_model=list[models.QueueItem])
+    async def queue_add(request: Request, body: models.QueueAddRequest) -> list[models.QueueItem]:
+        _season_dirs(request, body.account, body.season)
+        for item in app.state.queue:
+            if (
+                item["status"] == "pending"
+                and item["account"] == body.account
+                and item["season"] == body.season
+                and item["workflow"] == body.options.workflow
+            ):
+                msg = f"{body.account}/{body.season} {body.options.workflow} is already queued"
+                raise HTTPException(status_code=409, detail=msg)
+        app.state.queue.append(
+            {
+                "id": uuid4().hex[:12],
+                "account": body.account,
+                "season": body.season,
+                "workflow": body.options.workflow,
+                "status": "pending",
+                "error": "",
+                "run_id": "",
+                "options": body.options.model_dump(),
+            }
+        )
+        return [_queue_item(item) for item in app.state.queue]
+
+    @app.delete(f"{API_PREFIX}/queue", response_model=list[models.QueueItem])
+    async def queue_clear() -> list[models.QueueItem]:
+        # finished and pending items go; an in-flight one stays until its
+        # worker writes its final outcome (the UI drops it on the next poll)
+        app.state.queue = [i for i in app.state.queue if i["status"] == "running"]
+        return [_queue_item(item) for item in app.state.queue]
+
+    @app.delete(f"{API_PREFIX}/queue/{{item_id}}", response_model=list[models.QueueItem])
+    async def queue_remove(item_id: str) -> list[models.QueueItem]:
+        item = next((i for i in app.state.queue if i["id"] == item_id), None)
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"queue item {item_id} not found")
+        if item["status"] == "running":
+            raise HTTPException(status_code=409, detail="this item is running; cancel its run instead")
+        app.state.queue.remove(item)
+        return [_queue_item(item) for item in app.state.queue]
+
+    @app.post(f"{API_PREFIX}/queue/run", response_model=list[models.QueueItem])
+    async def queue_run(request: Request) -> list[models.QueueItem]:
+        _queue_start(request, "")
+        return [_queue_item(item) for item in app.state.queue]
+
+    @app.post(f"{API_PREFIX}/queue/{{item_id}}/run", response_model=list[models.QueueItem])
+    async def queue_run_one(request: Request, item_id: str) -> list[models.QueueItem]:
+        if not any(i["id"] == item_id and i["status"] == "pending" for i in app.state.queue):
+            raise HTTPException(status_code=404, detail=f"pending queue item {item_id} not found")
+        _queue_start(request, item_id)
+        return [_queue_item(item) for item in app.state.queue]
 
     @app.get(f"{API_PREFIX}/runs/{{run_id}}", response_model=models.RunStatus)
     async def get_run(run_id: str) -> models.RunStatus:

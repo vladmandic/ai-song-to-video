@@ -173,6 +173,24 @@ export interface RunRequest {
 
 export type RunState = "queued" | "running" | "succeeded" | "failed" | "lost";
 
+/** One unit of the global work queue (server memory; lost on restart). */
+export interface QueueItem {
+  id: string;
+  account: string;
+  season: string;
+  workflow: Workflow;
+  status: "pending" | "running" | "succeeded" | "failed";
+  error: string;
+  run_id: string;
+}
+
+/** Queue-add body: a season work unit with its run options. */
+export interface QueueAdd {
+  account: string;
+  season: string;
+  options: RunRequest;
+}
+
 export interface RunProgress {
   done: number;
   total: number;
@@ -320,6 +338,26 @@ export const api = {
     request(`/runs/${id}/cancel`, { method: "POST" }),
 
   runLog: (id: string): Promise<RunLog> => request(`/runs/${id}/log`),
+
+  /** Global queue: list all queued work units across projects. */
+  queue: (): Promise<QueueItem[]> => request("/queue"),
+
+  /** Add one work unit to the queue. */
+  queueAdd: (body: QueueAdd): Promise<QueueItem[]> =>
+    request("/queue", { method: "POST", body: JSON.stringify(body) }),
+
+  /** Drain the whole queue serially (one run at a time, in order). */
+  queueRun: (): Promise<QueueItem[]> => request("/queue/run", { method: "POST" }),
+
+  /** Drain just one pending queue item. */
+  queueRunItem: (id: string): Promise<QueueItem[]> =>
+    request(`/queue/${id}/run`, { method: "POST" }),
+
+  /** Remove one pending queue item. */
+  queueRemove: (id: string): Promise<QueueItem[]> => request(`/queue/${id}`, { method: "DELETE" }),
+
+  /** Clear the queue (pending + finished; an in-flight run keeps going). */
+  queueClear: (): Promise<QueueItem[]> => request("/queue", { method: "DELETE" }),
 
   dashboard: (): Promise<AccountSummary[]> => request("/dashboard"),
 

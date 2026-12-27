@@ -122,6 +122,7 @@ function stateClass(state: string): string {
       return "bad";
     case "running":
     case "queued":
+    case "pending":
       return "warn";
     case "manual":
     case "skipped":

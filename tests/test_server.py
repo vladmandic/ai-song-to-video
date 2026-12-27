@@ -773,6 +773,164 @@ def _wait_run(client: TestClient, run_id: str, attempts: int = 50) -> dict:
     raise AssertionError(msg)
 
 
+def _wait_queue_idle(client: TestClient, attempts: int = 100) -> list[dict]:
+    """Poll until no queue item is running and the drain worker released."""
+    for _ in range(attempts):
+        items = client.get("/api/v1/queue").json()
+        if not any(i["status"] == "running" for i in items):
+            # one extra tick: let the worker clear queue_busy after its last item
+            time.sleep(0.05)
+            return client.get("/api/v1/queue").json()
+        time.sleep(0.05)
+    msg = "queue did not drain in time"
+    raise AssertionError(msg)
+
+
+class TestQueue:
+    """Global work queue: add/run/remove/clear across projects (in-memory)."""
+
+    @pytest.fixture()
+    def two_seasons(self, project: Path) -> Path:
+        # a second season under the same account + a second account, so the
+        # cross-project draining can be exercised
+        dirs = config.season_dirs(project, "acc", "s02")
+        for path in dirs.values():
+            path.mkdir(parents=True, exist_ok=True)
+        (dirs["base"] / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+        other = project / "acc2"
+        other.mkdir()
+        (other / "config.json").write_text(json.dumps({"version": 1, "account": "acc2"}), encoding="utf-8")
+        dirs = config.season_dirs(project, "acc2", "s01")
+        for path in dirs.values():
+            path.mkdir(parents=True, exist_ok=True)
+        (dirs["base"] / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+        return project
+
+    @pytest.fixture()
+    def qclient(self, two_seasons: Path):
+        # context-managed on purpose: it keeps ONE portal alive across
+        # requests, so the background drain task keeps stepping between them
+        # (the bare-client portal teardown would starve it)
+        with TestClient(create_app(two_seasons)) as client:
+            yield client
+
+    def _add(self, client: TestClient, account: str, season: str, workflow: str = "caption") -> dict:
+        response = client.post(
+            "/api/v1/queue",
+            json={"account": account, "season": season, "options": {"workflow": workflow}},
+        )
+        assert response.status_code == 200
+        return response.json()[-1]
+
+    def test_add_run_drains_serially(self, qclient: TestClient, monkeypatch: pytest.MonkeyPatch):
+        from app import caption
+
+        order: list[str] = []
+
+        def fake_captions(
+            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
+        ) -> int:
+            order.append(f"{account}/{season}")
+            return 0
+
+        monkeypatch.setattr(caption, "captions", fake_captions)
+        self._add(qclient, "acc", "s01")
+        self._add(qclient, "acc", "s02")
+        self._add(qclient, "acc2", "s01")
+        assert qclient.post("/api/v1/queue/run").status_code == 200
+        items = _wait_queue_idle(qclient)
+        assert [i["status"] for i in items] == ["succeeded"] * 3
+        assert order == ["acc/s01", "acc/s02", "acc2/s01"]  # queue order, serial
+
+    def test_failure_stops_the_queue(self, qclient: TestClient, monkeypatch: pytest.MonkeyPatch):
+        from app import caption
+
+        seen: list[str] = []
+
+        def boom(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
+            seen.append(f"{account}/{season}")
+            if account == "acc" and season == "s01":
+                msg = "deliberate failure"
+                raise RuntimeError(msg)
+            return 0
+
+        monkeypatch.setattr(caption, "captions", boom)
+        self._add(qclient, "acc", "s01")
+        self._add(qclient, "acc", "s02")
+        qclient.post("/api/v1/queue/run")
+        items = _wait_queue_idle(qclient)
+        assert [i["status"] for i in items] == ["failed", "pending"]
+        assert items[0]["error"] == "deliberate failure"
+        assert seen == ["acc/s01"]  # the item queued behind it never ran
+
+    def test_remove_and_clear(self, qclient: TestClient):
+        first = self._add(qclient, "acc", "s01")
+        self._add(qclient, "acc", "s02")
+        response = qclient.delete(f"/api/v1/queue/{first['id']}")
+        assert response.status_code == 200
+        assert [i["account"] + "/" + i["season"] for i in response.json()] == ["acc/s02"]
+        assert qclient.delete("/api/v1/queue/nope").status_code == 404
+        cleared = qclient.delete("/api/v1/queue")
+        assert cleared.json() == []
+
+    def test_duplicate_pending_rejected(self, qclient: TestClient):
+        self._add(qclient, "acc", "s01")
+        response = qclient.post(
+            "/api/v1/queue",
+            json={"account": "acc", "season": "s01", "options": {"workflow": "caption"}},
+        )
+        assert response.status_code == 409
+
+    def test_unknown_season_rejected(self, qclient: TestClient):
+        response = qclient.post(
+            "/api/v1/queue",
+            json={"account": "acc", "season": "s09", "options": {"workflow": "caption"}},
+        )
+        assert response.status_code == 404
+
+    def test_run_one_item_only(self, qclient: TestClient, monkeypatch: pytest.MonkeyPatch):
+        from app import caption
+
+        seen: list[str] = []
+
+        def fake_captions(
+            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
+        ) -> int:
+            seen.append(f"{account}/{season}")
+            return 0
+
+        monkeypatch.setattr(caption, "captions", fake_captions)
+        self._add(qclient, "acc", "s01")
+        second = self._add(qclient, "acc", "s02")
+        qclient.post(f"/api/v1/queue/{second['id']}/run")
+        items = _wait_queue_idle(qclient)
+        statuses = {i["account"] + "/" + i["season"]: i["status"] for i in items}
+        assert statuses == {"acc/s01": "pending", "acc/s02": "succeeded"}
+        assert seen == ["acc/s02"]
+
+    def test_run_while_busy_rejected(self, qclient: TestClient, monkeypatch: pytest.MonkeyPatch):
+        from app import caption
+
+        release = threading.Event()
+
+        def blocking(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
+            release.wait(5.0)
+            return 0
+
+        monkeypatch.setattr(caption, "captions", blocking)
+        self._add(qclient, "acc", "s01")
+        self._add(qclient, "acc", "s02")
+        qclient.post("/api/v1/queue/run")
+        deadline = time.monotonic() + 5.0
+        while qclient.get("/api/v1/queue").json()[0]["status"] != "running":
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        again = qclient.post("/api/v1/queue/run")
+        assert again.status_code == 409
+        release.set()
+        _wait_queue_idle(qclient)
+
+
 class TestApiModels:
     def test_run_request_defaults(self):
         body = RunRequest(workflow="video")

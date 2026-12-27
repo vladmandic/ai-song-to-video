@@ -230,6 +230,13 @@ uv run socials serve          # open http://127.0.0.1:8000
 Accounts (project directories) whose name starts with `_` are hidden from the
 UI; start the server with `uv run socials serve --all` to show them too.
 
+The "queue" card below "run" is a global work queue across all projects:
+"queue" adds the selected workflows (with the run section's current options)
+for the open season, "run" executes everything queued serially in order (a
+failed item stops the queue), "clear" empties it; queued rows also have
+per-row run/remove buttons. The queue lives in server memory only - it does
+not survive a server restart.
+
 For development, run `npm run dev` in `web/` alongside `socials serve`
 (the dev server proxies `/api` to port 8000).
 

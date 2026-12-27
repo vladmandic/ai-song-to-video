@@ -81,6 +81,27 @@ class RunRequest(BaseModel):
     # (dlss options live in the season config, not the run request)
 
 
+class QueueAddRequest(BaseModel):
+    """One work unit added to the global queue (account+season+workflow+options)."""
+
+    account: str = Field(pattern=r"^[a-z0-9_-]+$")
+    season: str = Field(pattern=r"^[a-z0-9_-]+$")
+    options: RunRequest
+
+
+class QueueItem(BaseModel):
+    """A unit pending/processed by the global queue (in-memory, lost on restart)."""
+
+    id: str
+    account: str
+    season: str
+    workflow: str
+    # pending | running | succeeded | failed
+    status: str
+    error: str = ""
+    run_id: str = ""
+
+
 class RunProgress(BaseModel):
     """Structured progress of an in-flight workflow run (app/progress.py)."""
 

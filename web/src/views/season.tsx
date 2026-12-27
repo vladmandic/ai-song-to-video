@@ -12,6 +12,7 @@ import {
   type ArtifactFile,
   type RunProgress,
   type RunStatus,
+  type QueueItem,
   type SeasonConfig,
   type SeasonStatus,
   type Settings,
@@ -617,6 +618,21 @@ function WorkspaceTab(props: {
           </p>
         ) : null}
       </Card>
+      <QueueCard
+        account={s.account}
+        season={s.season}
+        include={include}
+        options={{
+          force,
+          preview,
+          no_compress: !compress,
+          refAudio,
+          align,
+          useLyrics,
+          refVocals,
+          episodes,
+        }}
+      />
       {/* while a run is active (or right after it) the log pane takes the
           page and the housekeeping cards step aside - seeing the workflow
           progress matters more than config/export/delete */}
@@ -664,6 +680,183 @@ function WorkspaceTab(props: {
 /** Progress bar for the workflow currently running: the server reports the
  *  planned step count and the completed steps (app/progress.py); this renders
  *  it as a deterministic bar with the current step label. */
+/**
+ * Global work queue: queue units built from the current selection (any
+ * account/season, not just this one) and drain them serially with "run".
+ * Queue state lives server-side (in-memory), so every view sees the same
+ * queue; this card polls it and offers per-row remove/run controls.
+ */
+function QueueCard(props: {
+  account: string;
+  season: string;
+  include: Record<string, boolean>;
+  options: {
+    force: boolean;
+    preview: boolean;
+    no_compress: boolean;
+    refAudio: boolean;
+    align: boolean;
+    useLyrics: boolean;
+    refVocals: boolean;
+    episodes: string;
+  };
+}) {
+  const [items, setItems] = useState<QueueItem[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  // poll while mounted: the queue drains in the background and other tabs'
+  // actions change it too
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const next = await api.queue();
+        if (alive) setItems(next);
+      } catch (err) {
+        if (alive) setError((err as Error).message);
+      }
+    };
+    void tick();
+    const id = setInterval(() => void tick(), 2500);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  async function act(fn: () => Promise<unknown>) {
+    setBusy(true);
+    try {
+      await fn();
+      setItems(await api.queue());
+      setError("");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function enqueueSelected() {
+    const steps = PIPELINE_STEPS.filter((w) => props.include[w]);
+    if (!steps.length) return;
+    void act(async () => {
+      for (const w of steps) {
+        await api.queueAdd({
+          account: props.account,
+          season: props.season,
+          options: {
+            workflow: w,
+            force: props.options.force,
+            preview: props.options.preview,
+            no_compress: props.options.no_compress,
+            ref_audio: props.options.refAudio,
+            align: props.options.align,
+            use_lyrics: props.options.useLyrics,
+            ref_vocals: props.options.refVocals,
+            episodes: props.options.episodes,
+          },
+        });
+      }
+    });
+  }
+
+  const anyPending = items.some((i) => i.status === "pending");
+  const anyRunning = items.some((i) => i.status === "running");
+
+  return (
+    <Card title="queue" icon={<Icon glyph={Ico.history} />}>
+      <div class="row" style={{ marginTop: "8px" }}>
+        <button
+          class="accent big ico-btn"
+          type="button"
+          disabled={busy || !anyPending || anyRunning}
+          title="Execute every queued work unit, one at a time, in queue order"
+          onClick={() => void act(() => api.queueRun())}
+        >
+          <Icon glyph={Ico.play} />
+          run
+        </button>
+        <button
+          class="big ico-btn"
+          type="button"
+          disabled={busy || !PIPELINE_STEPS.some((w) => props.include[w])}
+          title="Add the run section's selected workflows (with its options) to the queue"
+          onClick={enqueueSelected}
+        >
+          <Icon glyph={Ico.history} />
+          queue
+        </button>
+        <button
+          class="big ico-btn"
+          type="button"
+          disabled={busy || items.length === 0}
+          title="Clear the queue (an in-flight run finishes)"
+          onClick={() => void act(() => api.queueClear())}
+        >
+          clear
+        </button>
+      </div>
+      {items.length === 0 ? (
+        <p class="muted" style={{ marginTop: "8px" }}>
+          queue empty — select workflows above and press “queue”, then “run” here
+          (or from any season) to execute them.
+        </p>
+      ) : (
+        <table class="video-table" style={{ marginTop: "8px" }}>
+          <thead>
+            <tr>
+              <th>project</th>
+              <th>workflow</th>
+              <th>status</th>
+              <th>actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((i) => (
+              <tr key={i.id}>
+                <td>
+                  {i.account} / {i.season}
+                </td>
+                <td>{i.workflow}</td>
+                <td title={i.error || undefined}>
+                  <Badge state={i.status} />
+                </td>
+                <td class="row-actions">
+                  {i.status === "pending" ? (
+                    <>
+                      <button
+                        class="small"
+                        type="button"
+                        disabled={busy || anyRunning}
+                        title="Run this item now"
+                        onClick={() => void act(() => api.queueRunItem(i.id))}
+                      >
+                        run
+                      </button>
+                      <button
+                        class="small"
+                        type="button"
+                        disabled={busy}
+                        title="Remove from the queue"
+                        onClick={() => void act(() => api.queueRemove(i.id))}
+                      >
+                        remove
+                      </button>
+                    </>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <ErrorText error={error} />
+    </Card>
+  );
+}
+
 function RunProgressBar(props: { progress: RunProgress }) {
   const { done, total, label } = props.progress;
   const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
