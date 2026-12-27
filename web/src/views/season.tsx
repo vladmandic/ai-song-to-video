@@ -48,6 +48,25 @@ const liveLog = signal("");
 const liveTruncated = signal(false);
 const liveRunId = signal("");
 const logFetchSeq = { value: 0 };
+// Multi-step run-chain state lives at module scope: the chain closure keeps
+// running while the user switches tabs (which unmounts WorkspaceTab), so
+// per-mount useState would hide its busy/current/failed state after a
+// remount. chainOwner ties the state to the season it started for, so it
+// never bleeds into a different season's workspace.
+const chainOwner = signal("");
+const chainBusy = signal(false);
+const chainCurrent = signal<Workflow | "">("");
+const chainFailed = signal("");
+
+/** Chain writes go through this module-scope helper: the react-hooks
+ *  immutability rule rejects direct signal writes from the run-chain
+ *  event handler, but not writes performed here at module level. */
+function setChainState(patch: { owner?: string; busy?: boolean; current?: Workflow | ""; failed?: string }) {
+  if (patch.owner !== undefined) chainOwner.value = patch.owner;
+  if (patch.busy !== undefined) chainBusy.value = patch.busy;
+  if (patch.current !== undefined) chainCurrent.value = patch.current;
+  if (patch.failed !== undefined) chainFailed.value = patch.failed;
+}
 
 export function SeasonView(props: SeasonViewProps) {
   // the active tab lives in the URL (via the nav store): refresh (F5), deep
@@ -181,38 +200,38 @@ export function SeasonView(props: SeasonViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveRunId.value, props.account, props.season, status, setLiveState, reload]);
 
-  /** Wait until run *id* reaches a terminal state by watching the live status
-   *  signal (kept fresh by the poller above). Used for multi-step chains so
-   *  the chain keeps its sequencing while the run state lives in this view:
-   *  a props snapshot captured by the child would go stale, because Preact
-   *  replaces component props objects on every parent re-render. */
-  const settleRun = useCallback(
-    async (runId: string): Promise<RunStatus> => {
-      const find = (): RunStatus | undefined => status.value?.runs.find((r) => r.id === runId);
-      const current = find();
-      if (current && isTerminal(current)) return current;
-      const deadline = Date.now() + 3 * 60 * 60 * 1000; // give up after ~3h
-      while (Date.now() < deadline) {
-        const run = find();
-        if (run && isTerminal(run)) return run;
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+  /** Wait until run *id* reaches a terminal state by polling the server
+   *  directly. The live status signal cannot drive this: App keys SeasonView
+   *  by account/season, so navigating away mid-chain remounts a fresh instance
+   *  and the OLD signal freezes (its poller stopped on unmount) - a signal-
+   *  driven wait would burn the whole deadline and hand the chain a stale
+   *  non-terminal state. Fetch errors are tolerated: the next tick retries. */
+  const settleRun = useCallback(async (runId: string): Promise<RunStatus> => {
+    const deadline = Date.now() + 3 * 60 * 60 * 1000; // give up after ~3h
+    let last: RunStatus | undefined;
+    while (Date.now() < deadline) {
+      try {
+        const run = await api.run(runId);
+        last = run;
+        if (isTerminal(run)) return run;
+      } catch {
+        // transient fetch failure: keep waiting, the deadline still applies
       }
-      const last = find();
-      return (
-        last ?? {
-          id: runId,
-          workflow: "",
-          account: "",
-          season: "",
-          status: "lost",
-          started_at: "",
-          finished_at: "",
-          error: "timed out",
-        }
-      );
-    },
-    [status]
-  );
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    return (
+      last ?? {
+        id: runId,
+        workflow: "",
+        account: "",
+        season: "",
+        status: "lost",
+        started_at: "",
+        finished_at: "",
+        error: "timed out",
+      }
+    );
+  }, []);
 
   const s = status.value;
 
@@ -369,9 +388,12 @@ function WorkspaceTab(props: {
   const [useLyrics, setUseLyrics] = useState(true); // on by default
   const [refVocals, setRefVocals] = useState(true); // on by default
   const [episodes, setEpisodes] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [current, setCurrent] = useState<Workflow | "">("");
-  const [failed, setFailed] = useState("");
+  // chain state lives in module-scope signals scoped to this season (above),
+  // so its busy/failed display survives a mid-chain tab switch
+  const chainMine = `${s.account}/${s.season}`;
+  const busy = chainBusy.value && chainOwner.value === chainMine;
+  const current = chainOwner.value === chainMine ? chainCurrent.value : "";
+  const failed = chainOwner.value === chainMine ? chainFailed.value : "";
   const activeRun = props.liveRun;
   const logText = props.liveLog;
   const logTruncated = props.liveTruncated;
@@ -406,12 +428,11 @@ function WorkspaceTab(props: {
   async function runSelected() {
     const steps = pipes.filter((w) => include[w]);
     if (!steps.length) return;
-    setBusy(true);
-    setFailed("");
+    setChainState({ owner: chainMine, busy: true, failed: "" });
     setStickToTail(true);
     try {
       for (const step of steps) {
-        setCurrent(step);
+        setChainState({ current: step });
         const run0 = await api.startRun(s.account, s.season, {
           workflow: step,
           force,
@@ -431,15 +452,14 @@ function WorkspaceTab(props: {
         const final = await props.settleRun(run0.id);
         props.reload();
         if (final.status !== "succeeded") {
-          setFailed(`${step}: ${final.error || final.status}`);
+          setChainState({ failed: `${step}: ${final.error || final.status}` });
           break;
         }
       }
     } catch (err) {
-      setFailed((err as Error).message);
+      setChainState({ failed: (err as Error).message });
     } finally {
-      setBusy(false);
-      setCurrent("");
+      setChainState({ busy: false, current: "" });
       props.reload();
     }
   }
@@ -879,7 +899,13 @@ function RunProgressBar(props: { progress: RunProgress }) {
   const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
   return (
     <div class="run-progress">
-      <div class="run-progress-track" role="progressbar" aria-valuenow={done} aria-valuemax={total}>
+      <div
+        class="run-progress-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuenow={done}
+        aria-valuemax={total}
+      >
         <div class="run-progress-fill" style={{ width: `${pct}%` }} />
       </div>
       <span class="run-progress-label">
@@ -1263,10 +1289,39 @@ function ConfigCard(props: { account: string; season: string }) {
     e.preventDefault();
     setError("");
     setMessage("");
+    const c = config as SeasonConfig;
+    // validate the tela size knobs here: a 0/NaN from a cleared field would
+    // otherwise 422 the WHOLE save (pydantic ge=64 / ge=1) and lose the edit
+    if (
+      c.tela_width < 64 ||
+      c.tela_width > 8192 ||
+      c.tela_height < 64 ||
+      c.tela_height > 8192 ||
+      c.tela_steps < 1 ||
+      c.tela_steps > 64
+    ) {
+      setError("tela size must be 64-8192 px and steps 1-64");
+      return;
+    }
     setBusy(true);
     try {
+      // partial PUT: only the keys this card owns survive, so a stale snapshot
+      // of the rest of the config can never clobber newer server-side values
       const res = await api.putSeasonConfig(props.account, props.season, {
-        ...(config as SeasonConfig),
+        provider: c.provider,
+        provider_model: c.provider_model,
+        resolution: c.resolution,
+        aspect_ratio: c.aspect_ratio,
+        video_backend: c.video_backend,
+        tela_models_dir: c.tela_models_dir,
+        tela_checkpoint: c.tela_checkpoint,
+        tela_lora: c.tela_lora,
+        tela_width: c.tela_width,
+        tela_height: c.tela_height,
+        tela_steps: c.tela_steps,
+        tela_spark: c.tela_spark,
+        tela_upscaler: c.tela_upscaler,
+        tela_extra_args: c.tela_extra_args,
       });
       setMessage(res.message);
     } catch (err) {
@@ -1608,6 +1663,13 @@ function AudioTab(props: { status: SeasonStatus }) {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [songPath, s.account, s.season]);
+
+  // the keyed <audio> element is recreated whenever src changes: re-apply the
+  // slider volume so a song reload does not silently reset it to full while
+  // the transport still shows the old value
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.volume = volume;
+  }, [src, volume]);
 
   if (!s.analysis_exists) {
     return (
@@ -2620,7 +2682,9 @@ function AsrTab(props: { status: SeasonStatus }) {
       stemRefs.current.forEach((slave) => {
         slave.currentTime = el.currentTime;
       });
-      void el.play();
+      // an autoplay-policy block or decode failure would otherwise surface as
+      // an unhandled rejection with the UI stuck on the "play" state
+      el.play().catch(() => setPlaying(false));
       stemRefs.current.forEach((slave) => void slave.play().catch(() => undefined));
     } else {
       el.pause();
@@ -3231,12 +3295,51 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
     load(ep.id === selected ? "" : ep.id);
   }
 
+  /** The three min/max tweak pairs; dragging one end past the other pushes
+   *  the pair along instead of leaving an invalid (min > max) state that
+   *  would 400 the whole config save with an unnamed field. */
+  const RANGE_PAIRS: [RangeKey, RangeKey][] = [
+    ["text_share_min", "text_share_max"],
+    ["cuts_min", "cuts_max"],
+    ["character_min", "character_max"],
+  ];
+
   function setRange(key: RangeKey, value: number) {
-    setCfg((prev) => (prev ? { ...prev, [key]: value } : prev));
+    setCfg((prev) => {
+      if (!prev) return prev;
+      const next: SeasonConfig = { ...prev, [key]: value };
+      for (const [lo, hi] of RANGE_PAIRS) {
+        if (next[lo] > next[hi]) {
+          if (key === lo) next[hi] = next[lo];
+          else next[lo] = next[hi];
+        }
+      }
+      return next;
+    });
   }
 
   function setConfigField<K extends keyof SeasonConfig>(key: K, value: SeasonConfig[K]) {
     setCfg((prev) => (prev ? { ...prev, [key]: value } : prev));
+  }
+
+  /** Only the keys this tab edits: a full-object PUT would clobber newer
+   *  server-side values (init re-tile, other editors) with this stale
+   *  snapshot. */
+  function guidesKeys(source: SeasonConfig) {
+    return {
+      prompt_hints: source.prompt_hints,
+      system_instructions: source.system_instructions,
+      prompt_instructions: source.prompt_instructions,
+      story_tone: source.story_tone,
+      sound_direction: source.sound_direction,
+      arc_style: source.arc_style,
+      text_share_min: source.text_share_min,
+      text_share_max: source.text_share_max,
+      cuts_min: source.cuts_min,
+      cuts_max: source.cuts_max,
+      character_min: source.character_min,
+      character_max: source.character_max,
+    };
   }
 
   /** The prompt-steering text fields do not affect the guides themselves, so
@@ -3247,7 +3350,7 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
     setError("");
     setSaveNote("");
     try {
-      const res = await api.putSeasonConfig(s.account, s.season, cfg);
+      const res = await api.putSeasonConfig(s.account, s.season, guidesKeys(cfg));
       setSaveNote(res.message);
       setLastSaved({ ...cfg });
     } catch (err) {
@@ -3263,7 +3366,7 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
     setBusy("guides");
     setError("");
     try {
-      if (cfg) await api.putSeasonConfig(s.account, s.season, cfg);
+      if (cfg) await api.putSeasonConfig(s.account, s.season, guidesKeys(cfg));
       const run0 = await api.startRun(s.account, s.season, { workflow: "guides", force: true });
       const final = await pollRun(run0.id, undefined, 1500);
       // a failed run must surface here too: silently clearing "busy" would
@@ -4699,13 +4802,27 @@ function DlssTab(props: {
     );
   }
 
+  /** Only the dlss keys this tab owns: a full-object PUT would clobber newer
+   *  server-side values with this stale snapshot. */
+  function dlssKeys(source: SeasonConfig) {
+    return {
+      dlss_ops: source.dlss_ops,
+      dlss_vsr_scale: source.dlss_vsr_scale,
+      dlss_fg_factor: source.dlss_fg_factor,
+      dlss_nr_intensity: source.dlss_nr_intensity,
+      dlss_nr_colour: source.dlss_nr_colour,
+      dlss_nr_local_tone: source.dlss_nr_local_tone,
+      dlss_nr_skin_structure: source.dlss_nr_skin_structure,
+    };
+  }
+
   async function save() {
     if (!cfg) return;
     setBusy("save");
     setError("");
     setSaveNote("");
     try {
-      const res = await api.putSeasonConfig(s.account, s.season, cfg);
+      const res = await api.putSeasonConfig(s.account, s.season, dlssKeys(cfg));
       setSaveNote(res.message);
     } catch (err) {
       setError((err as Error).message);
@@ -4720,7 +4837,7 @@ function DlssTab(props: {
     setBusy("run");
     setError("");
     try {
-      if (cfg) await api.putSeasonConfig(s.account, s.season, cfg);
+      if (cfg) await api.putSeasonConfig(s.account, s.season, dlssKeys(cfg));
       const run0 = await api.startRun(s.account, s.season, { workflow: "dlss" });
       props.setLiveRun(run0);
       const final = await pollRun(run0.id, undefined, 1500);
@@ -4868,8 +4985,8 @@ function WatermarkTab(props: {
         : file.size < 1024 * 1024
           ? `${(file.size / 1024).toFixed(1)} kB`
           : `${(file.size / (1024 * 1024)).toFixed(2)} MB`;
+    const url = URL.createObjectURL(file);
     try {
-      const url = URL.createObjectURL(file);
       const img = new Image();
       await new Promise<void>((resolve, reject) => {
         img.onload = () => resolve();
@@ -4893,7 +5010,6 @@ function WatermarkTab(props: {
           }
         }
       }
-      URL.revokeObjectURL(url);
       setImgInfo({
         ok: hasAlpha,
         text: hasAlpha
@@ -4902,6 +5018,9 @@ function WatermarkTab(props: {
       });
     } catch {
       setImgInfo(null);
+    } finally {
+      // the decode-error path must release the blob URL too
+      URL.revokeObjectURL(url);
     }
   }
 
@@ -4925,13 +5044,22 @@ function WatermarkTab(props: {
     }
   }
 
+  /** Only the watermark keys this tab owns: a full-object PUT would clobber
+   *  newer server-side values with this stale snapshot. */
   async function save() {
     if (!cfg) return;
     setBusy("save");
     setError("");
     setSaveNote("");
     try {
-      const res = await api.putSeasonConfig(s.account, s.season, cfg);
+      const res = await api.putSeasonConfig(s.account, s.season, {
+        watermark_enabled: cfg.watermark_enabled,
+        watermark_image: cfg.watermark_image,
+        watermark_position: cfg.watermark_position,
+        watermark_scale: cfg.watermark_scale,
+        watermark_opacity: cfg.watermark_opacity,
+        watermark_padding: cfg.watermark_padding,
+      });
       setSaveNote(res.message);
     } catch (err) {
       setError((err as Error).message);

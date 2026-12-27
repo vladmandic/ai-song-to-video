@@ -883,7 +883,13 @@ def _load_or_request_episodes(
             # auto seasons re-tile the whole track; manual picks re-snap
             spans = [(float(entry["start"]), float(entry["end"])) for entry in existing]
             cut_points = _cut_points(cfg, dirs, song, video_only)
-            if len(spans) == cfg.episode_count and getattr(cfg, "auto_episodes", False):
+            if getattr(cfg, "auto_episodes", False) and len(spans) != cfg.episode_count:
+                # the stored plan predates an episode_count change: no in-place
+                # patch can resize it, so re-tile deterministically from scratch
+                # (writes the new plan and prunes the stale segment files)
+                tiles = tile_episodes(cut_points, cfg.episode_count, cfg.episode_duration, total)
+                return _entries_from_spans(dirs, tiles, episodes_path)
+            if getattr(cfg, "auto_episodes", False):
                 snapped = tile_episodes(cut_points, cfg.episode_count, cfg.episode_duration, total)
             else:
                 snapped = snap_to_cuts(cut_points, spans, cfg.episode_duration)

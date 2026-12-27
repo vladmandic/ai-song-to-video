@@ -351,6 +351,21 @@ class TestEndpoints:
         assert saved["text_share_max"] == 90
         assert saved["provider"] == "pixverse"
 
+    def test_season_config_partial_put_validates_the_merged_view(self, project: Path, client: TestClient):
+        # a one-sided edit that breaks a cross-field constraint against a STORED
+        # value must 400, not brick every later load_season_config
+        path = project / "acc" / "s01" / "config.json"
+        path.write_text(
+            json.dumps({"version": 1, "text_share_min": 80}),
+            encoding="utf-8",
+        )
+        response = client.put("/api/v1/projects/acc/seasons/s01/config", json={"text_share_max": 50})
+        assert response.status_code == 400  # 50 < stored text_share_min 80
+        assert json.loads(path.read_text(encoding="utf-8")) == {"version": 1, "text_share_min": 80}
+        response = client.put("/api/v1/projects/acc/seasons/s01/config", json={"text_share_max": 90})
+        assert response.status_code == 200
+        assert json.loads(path.read_text(encoding="utf-8"))["text_share_max"] == 90
+
     def test_season_status(self, client: TestClient):
         response = client.get("/api/v1/projects/acc/seasons/s01/status")
         assert response.status_code == 200

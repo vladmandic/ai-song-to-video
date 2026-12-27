@@ -101,9 +101,12 @@ def _random_position(seed: str) -> tuple[int, int]:
     watermark, so the placement is seeded from the file name instead.
     """
     rng = random.Random(seed)
+    # both percentages feed (W-w)*pct/100 and (H-h)*pct/100: valid offsets
+    # span 0..100 percent of the travel range, so anything above 100 would
+    # push the mark off-screen (ffmpeg's overlay does not clamp)
     return (
-        rng.randint(0, 90) * 10,  # percent of the frame width
-        rng.randint(0, 85) * 2,  # percent of the frame height
+        rng.randint(0, 100),  # percent of the frame-width travel range
+        rng.randint(0, 100),  # percent of the frame-height travel range
     )
 
 
@@ -297,6 +300,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     dirs = season_dirs(Path(args.project_root), args.account, args.season)
     selected = video_tools.parse_episodes_filter(args.episodes)
+    if not selected:
+        # empty filter = every episode, like the other workflows: fall back to
+        # the manifest entries (the watermark pass only does anything for
+        # completed ones anyway)
+        manifest = video_tools.load_manifest(dirs)
+        selected = sorted(manifest.entries)
     done = 0
     for episode in selected:
         if watermark_episode(cfg, dirs, episode, args.force):

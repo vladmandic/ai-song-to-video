@@ -59,6 +59,9 @@ class InitRequest(BaseModel):
     aspect_ratio: str = "9:16"
     # video render backend (docs/PLAN-10.md): online = provider API, local = tela
     video_backend: Literal["online", "local"] = "online"
+    # prompt_hints matches SeasonConfigRequest's 500-char cap: init accepts a
+    # longer string but EVERY later config PUT would 422 on it, stranding the
+    # season as permanently unsavable
     # tela local-render knobs (app/tela.py consumes them)
     tela_models_dir: str = "/mnt/models/tela"
     tela_checkpoint: str = "minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors"
@@ -69,7 +72,7 @@ class InitRequest(BaseModel):
     tela_spark: bool = True
     tela_upscaler: bool = False
     tela_extra_args: str = Field(default="", max_length=8000)
-    prompt_hints: str = ""
+    prompt_hints: str = Field(default="", max_length=500)
     system_instructions: str = Field(default="", max_length=4000)
     prompt_instructions: str = Field(default="", max_length=4000)
     character_name: str = Field(default="", max_length=200)
@@ -202,10 +205,12 @@ class MessageResponse(BaseModel):
 class SeasonConfigRequest(BaseModel):
     """Editable season config fields (PLAN-UI phase 2)."""
 
-    provider: str = Field(min_length=1, max_length=100)
-    provider_model: str = Field(min_length=1, max_length=100)
-    resolution: str = Field(min_length=1, max_length=50)
-    aspect_ratio: str = Field(min_length=1, max_length=20)
+    # all optional: the UI editors PUT only the keys they own, and the
+    # handler updates exactly the fields present in the body
+    provider: str | None = Field(default=None, min_length=1, max_length=100)
+    provider_model: str | None = Field(default=None, min_length=1, max_length=100)
+    resolution: str | None = Field(default=None, min_length=1, max_length=50)
+    aspect_ratio: str | None = Field(default=None, min_length=1, max_length=20)
     # video render backend (docs/PLAN-10.md); omitted keys stay untouched
     video_backend: Literal["online", "local"] | None = None
     # tela local-render knobs (app/tela.py consumes them)

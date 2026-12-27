@@ -123,10 +123,12 @@ class TestRandomPosition:
         assert wm._random_position("name") == wm._random_position("name")
 
     def test_stays_inside_the_frame(self):
+        # the percentages feed (W-w)*pct/100 and (H-h)*pct/100, so anything
+        # above 100 would push the overlay past the frame (overlay never clamps)
         for seed in ("a", "b", "s01-e99.mp4"):
             x, y = wm._random_position(seed)
-            assert 0 <= x <= 900
-            assert 0 <= y <= 170
+            assert 0 <= x <= 100
+            assert 0 <= y <= 100
 
 
 class TestBurnArgv:

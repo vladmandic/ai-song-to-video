@@ -416,6 +416,18 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
     app.state.queue_busy = False
     api_key = os.environ.get("SOCIALS_API_KEY", "")
 
+    def _queue_holds(key: tuple[str, str]) -> bool:
+        """True when a pending/running queue item still targets this season.
+
+        Queued items register their season in in_flight (like direct runs) so
+        delete/copy stay 409-busy; this is the shared release predicate that
+        keeps the flag only while something is actually waiting or running.
+        """
+        return any(
+            (item["account"], item["season"]) == key and item["status"] in ("pending", "running")
+            for item in app.state.queue
+        )
+
     @app.middleware("http")
     async def auth(request: Request, call_next: Any):  # type: ignore[no-untyped-def]
         path = request.url.path
@@ -991,7 +1003,11 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         updates = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
         # pylint: disable=protected-access
         try:
-            config._validate_season_fields(path, updates)
+            # validate the MERGED view, not just the sent keys: the min<=max
+            # tweak pairs and the story ceil(total/episode_duration) check are
+            # cross-field, so a one-sided edit that breaks them must 400 here
+            # instead of bricking every later load_season_config
+            config._validate_season_fields(path, {**data, **updates})
         except ConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         data.update(updates)
@@ -1252,7 +1268,9 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             finally:
                 if acquired:
                     lock.release()
-                in_flight.discard(key)
+                # a queued item for this season keeps the busy flag until it runs
+                if not _queue_holds(key):
+                    in_flight.discard(key)
 
         asyncio.get_running_loop().create_task(task())
         return run
@@ -1309,6 +1327,10 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 final = registry.runs[run.id]
                 item["status"] = final.status
                 item["error"] = final.error
+                # free the season's busy flag once nothing else waits on it
+                season_key = (account, season)
+                if not _queue_holds(season_key):
+                    app.state.in_flight.discard(season_key)
                 if final.status != "succeeded":
                     break  # stop the queue: fix, then run again
         finally:
@@ -1350,13 +1372,21 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 "options": body.options.model_dump(),
             }
         )
+        # the queued season counts as busy until it runs or is removed:
+        # delete/copy must 409 instead of pulling the config out from under it
+        app.state.in_flight.add((body.account, body.season))
         return [_queue_item(item) for item in app.state.queue]
 
     @app.delete(f"{API_PREFIX}/queue", response_model=list[models.QueueItem])
     async def queue_clear() -> list[models.QueueItem]:
         # finished and pending items go; an in-flight one stays until its
         # worker writes its final outcome (the UI drops it on the next poll)
+        cleared = [i for i in app.state.queue if i["status"] != "running"]
         app.state.queue = [i for i in app.state.queue if i["status"] == "running"]
+        for item in cleared:
+            key = (item["account"], item["season"])
+            if not _queue_holds(key):
+                app.state.in_flight.discard(key)
         return [_queue_item(item) for item in app.state.queue]
 
     @app.delete(f"{API_PREFIX}/queue/{{item_id}}", response_model=list[models.QueueItem])
@@ -1367,6 +1397,9 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         if item["status"] == "running":
             raise HTTPException(status_code=409, detail="this item is running; cancel its run instead")
         app.state.queue.remove(item)
+        key = (item["account"], item["season"])
+        if not _queue_holds(key):
+            app.state.in_flight.discard(key)
         return [_queue_item(item) for item in app.state.queue]
 
     @app.post(f"{API_PREFIX}/queue/run", response_model=list[models.QueueItem])

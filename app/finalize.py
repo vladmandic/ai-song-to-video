@@ -206,11 +206,15 @@ def finalize(
                 # this watermark already" from "the pass just burned it": only
                 # an actual change under a delivered entry re-arms compress,
                 # so unchanged runs never rewrite every final video
-                was_final = entry.compress == "done"
                 was_watermarked = watermark_tools.episode_watermarked(dirs, wm_options, entry.file)
+                # re-arm ANY non-manual entry, not only fully-compressed ones:
+                # a --no-compress ("skipped") or retry-pending entry also
+                # carries a delivered video the re-burn must replace (is_final
+                # would otherwise skip it forever); only user-placed ("manual")
+                # artifacts are left alone
                 if (
                     watermark_tools.watermark_episode(cfg, dirs, episode, force)
-                    and was_final
+                    and entry.compress != "manual"
                     and not was_watermarked
                     and not force
                 ):

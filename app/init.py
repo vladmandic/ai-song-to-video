@@ -470,7 +470,9 @@ def re_init(root: Path, account: str, season: str, force: bool) -> int:
         video="",
         image=char_image,
         style_image=_first_of("style", dirs["image"]),
-        episodes=str(cfg.episode_count),
+        # keep the auto-tiling semantics: passing the stored count would flip
+        # auto_episodes to False and silently re-plan the season as manual
+        episodes="auto" if cfg.auto_episodes else str(cfg.episode_count),
         total_duration=cfg.story_total_duration,
         episode_duration=cfg.episode_duration,
         story_tone=cfg.story_tone,

@@ -533,10 +533,12 @@ export const api = {
   getSeasonConfig: (account: string, season: string): Promise<SeasonConfig> =>
     request(`/projects/${account}/seasons/${season}/config`),
 
+  /** Partial update: the server only touches the keys present in the body,
+   *  so each editor should PUT just the fields it owns. */
   putSeasonConfig: (
     account: string,
     season: string,
-    body: SeasonConfig
+    body: Partial<SeasonConfig>
   ): Promise<MessageResponse> =>
     request(`/projects/${account}/seasons/${season}/config`, {
       method: "PUT",

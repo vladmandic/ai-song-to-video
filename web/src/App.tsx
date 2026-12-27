@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { Component } from "preact";
 import { useComputed } from "@preact/signals";
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 import { api, setApiKey } from "./api";
 import { Icon } from "./components";
@@ -40,13 +40,22 @@ class ErrorBoundary extends Component<{ children?: ComponentChildren }, { error:
 
 export function App() {
   const [llmOk, setLlmOk] = useState<boolean | null>(null);
+  // request sequence guard: a focus-triggered fetch racing the 10s poll must
+  // not resolve out of order (an older response overwriting a newer one)
+  const healthSeqRef = useRef(0);
 
   const checkHealth = useCallback(() => {
-    setLlmOk(null);
+    const my = ++healthSeqRef.current;
+    // the null ("checking…") state only shows on the FIRST check: refreshing
+    // must not blank the pill every poll tick
     api
       .health()
-      .then((h) => setLlmOk(h.llm_reachable))
-      .catch(() => setLlmOk(false));
+      .then((h) => {
+        if (healthSeqRef.current === my) setLlmOk(h.llm_reachable);
+      })
+      .catch(() => {
+        if (healthSeqRef.current === my) setLlmOk(false);
+      });
   }, []);
 
   useEffect(() => {

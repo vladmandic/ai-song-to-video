@@ -271,14 +271,16 @@ def build_audio_references(ref_audio: Path | None, vocals: Path | None = None) -
 
     refs: list[dict[str, Any]] = []
     for ref_name, path, _duration in clips:
-        cached = _AUDIO_MEDIA_ID_CACHE.get(str(path))
-        if cached is None:
-            if _UPLOADER is None:
-                from cli.pixverse import Pixverse  # local import: pixverse-only path
+        key = str(path)
+        with _UPLOAD_LOCK:  # shared with _upload_img_id: one upload per file
+            cached = _AUDIO_MEDIA_ID_CACHE.get(key)
+            if cached is None:
+                if _UPLOADER is None:
+                    from cli.pixverse import Pixverse  # local import: pixverse-only path
 
-                _UPLOADER = Pixverse()
-            cached = _UPLOADER.upload_media_file(str(path))
-            _AUDIO_MEDIA_ID_CACHE[str(path)] = cached
+                    _UPLOADER = Pixverse()
+                cached = _UPLOADER.upload_media_file(key)
+                _AUDIO_MEDIA_ID_CACHE[key] = cached
         refs.append({"ref_name": ref_name, "audio_media_id": cached})
     return refs
 
@@ -348,21 +350,26 @@ def find_vocals_stem(dirs: dict[str, Path], preferred_stem: str = "") -> Path | 
 _UPLOADER: Any = None
 _IMG_ID_CACHE: dict[str, int] = {}
 _AUDIO_MEDIA_ID_CACHE: dict[str, int] = {}
+# worker threads check-then-act on the upload caches below; without the lock
+# two workers can both miss and upload the same file twice (wasted bytes)
+_UPLOAD_LOCK = threading.Lock()
 
 
 def _upload_img_id(char_image: Path) -> int:
     """Upload the character image once per path; every caller shares the id."""
     global _UPLOADER
-    cached = _IMG_ID_CACHE.get(str(char_image))
-    if cached is not None:
-        return cached
-    from cli.pixverse import Pixverse  # local import: pixverse-only fallback path
+    key = str(char_image)
+    with _UPLOAD_LOCK:
+        cached = _IMG_ID_CACHE.get(key)
+        if cached is not None:
+            return cached
+        from cli.pixverse import Pixverse  # local import: pixverse-only fallback path
 
-    if _UPLOADER is None:
-        _UPLOADER = Pixverse()
-    img_id = _UPLOADER.upload_image_file(str(char_image))
-    _IMG_ID_CACHE[str(char_image)] = img_id
-    return img_id
+        if _UPLOADER is None:
+            _UPLOADER = Pixverse()
+        img_id = _UPLOADER.upload_image_file(key)
+        _IMG_ID_CACHE[key] = img_id
+        return img_id
 
 
 def capture_wire_request(
