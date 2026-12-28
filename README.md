@@ -114,6 +114,14 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Generates the episodes with the media provider (parallelized); provider
   concurrency-limit errors are retried with backoff instead of failing the
   episode
+- Online providers: `pixverse` (v7 fusion) by default, and `vidlab`
+  reference models (`magi-2`, `seedance-2.6`/`seedance-2.6-flash`,
+  `wan-4-preview`/`wan-4-prime`, `muse-video-2`/`muse-video-2-enhanced`,
+  `pixverse-v7`); set `provider`/`provider_model` on the season config. The
+  character image, song segment and vocals clip ride as reference media on
+  both (vidlab prompts cite them positionally as `@Image 1`/`@Audio 1`/
+  `@Audio 2`; the prompt files keep the `@character`/`@sound`/`@vocals`
+  tokens)
 - Per-season render backend switch (web UI provider card and the new-project
   form): `online` (default) submits to the provider API through the `client`
   submodule; `local` runs `tela render` directly on this machine

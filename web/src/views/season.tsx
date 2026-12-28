@@ -646,9 +646,10 @@ function WorkspaceTab(props: {
           </button>
         </div>
         <p class="muted">
-          Runs the selected workflows in chain order ({pipes.join(" → ")}); a failed
-          step stops the chain (fix, then run again to resume). Steps already
-          completed are skipped fast by the workflows.
+          Runs the selected workflows in chain order<br />
+          <b>{pipes.join(" → ")}</b><br />
+          a failed step stops the chain (fix, then run again to resume)<br />
+          Steps already completed are skipped fast by the workflows.
         </p>
         <ErrorText error={failed} />
         {activeRun ? (

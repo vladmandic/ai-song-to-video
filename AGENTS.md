@@ -127,8 +127,13 @@ Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format ap
   Settings resolve from project `config.json` first, then env overrides
   (`SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY`, `SOCIALS_LLM_MODEL`).
 - Video generation uses the `client` submodule; the test project uses pixverse
-  (`v7`, 1080p, 9:16). Song audio is never uploaded to the provider - the
-  original mp3 segment is re-muxed onto generated video after the fact (7b).
+  (`v7`, 1080p, 9:16). `provider: "vidlab"` seasons render with the vidlab
+  reference models (magi-2, seedance-2.6(-flash), wan-4-preview/prime,
+  muse-video-2(-enhanced), pixverse-v7 - PLAN-11); prompt tokens
+  `@character`/`@sound`/`@vocals` are rewritten to vidlab's positional
+  `@Image 1`/`@Audio 1`/`@Audio 2` on the wire only. Song audio is never
+  uploaded to the provider - the original mp3 segment is re-muxed onto
+  generated video after the fact (7b).
   Seasons with `video_backend: "local"` bypass `client` and render with the
   `tela` binary via `app/tela.py` (serial, one GPU).
 

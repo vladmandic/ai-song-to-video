@@ -1,6 +1,7 @@
 """Workflow 7 - generate the episode video renders (docs/PLAN-4.md phase B).
 
-Per episode: one pixverse v7 reference-to-video call (character image as
+Per episode: one provider reference-to-video call (pixverse v7 by default;
+vidlab reference models supported - docs/PLAN-11.md), character image as
 subject reference; base64 data URI first, upload fallback once on provider
 error); the raw render lands in video/raw/. All local post-processing lives in
 the finalize workflow (app/finalize.py): 7b reattach the original song segment
@@ -53,6 +54,17 @@ DURATION_MAX = 60
 # provider's verdict is final (shorten the episodes or run the video step
 # without --ref-vocals / --ref-audio if it rejects).
 AUDIO_TOTAL_MAX_SECONDS = 30.0
+# Prompts cite references with the literal tokens @character/@sound/@vocals.
+# VidLab reference models instead cite attached media positionally, so the
+# submitted body rewrites the tokens: @Image 1 is the character image,
+# @Audio 1 the song segment, @Audio 2 the vocals clip (the order
+# build_audio_references returns). The prompt FILE keeps its provider-agnostic
+# tokens and sha; only the wire body differs.
+VIDLAB_TOKEN_REPLACEMENTS = (
+    ("@character", "@Image 1"),
+    ("@sound", "@Audio 1"),
+    ("@vocals", "@Audio 2"),
+)
 MANIFEST_NAME = "manifest.json"
 RAW_DIR = "raw"
 REF_STRATEGY = "data-uri"  # set once any episode succeeds with it (logged)
@@ -235,22 +247,30 @@ def build_references(char_image: Path, strategy: str) -> list[dict[str, Any]]:
     ]
 
 
-def build_audio_references(ref_audio: Path | None, vocals: Path | None = None) -> list[dict[str, Any]]:
+def build_audio_references(
+    ref_audio: Path | None,
+    vocals: Path | None = None,
+    provider: str = "pixverse",
+) -> list[Any]:
     """Reference audio entries for the episode (@sound, optional @vocals).
 
     The song segment (@sound) and - when a vocals stem is available - the
-    separated vocal track (@vocals, for lip-sync) are uploaded once per file
-    to POST /media/upload (ids are account-scoped, so the same client that
-    uploads then submits); prompts should mention each token to steer how the
-    model uses the audio.
+    separated vocal track (@vocals, for lip-sync) are reference audio for the
+    provider; prompts mention each token to steer how the model uses it.
+
+    PixVerse: both clips are uploaded once per file to POST /media/upload
+    (ids are account-scoped, so the same client that uploads then submits)
+    and returned as ``audio_media_id`` entries. VidLab: the local paths are
+    returned as-is and the client adapter uploads them at submit time.
 
     PixVerse V7 requires every audio reference clip to be at most 30 s and
     all references together to total at most AUDIO_TOTAL_MAX_SECONDS (its own
-    docs, live-verified: two ~19s clips -> 400017 "invalid param"). Both refs
-    are cut across the episode's full span, so episodes longer than half the
-    budget usually exceed it: log a warning with the measured durations and
-    still submit - the provider's verdict is final (the user can pick shorter
-    episodes or drop a reference via the --ref-vocals/--ref-audio flags).
+    docs, live-verified: two ~19s clips -> 400017 "invalid param"); most
+    vidlab reference models cap the same way. Both refs are cut across the
+    episode's full span, so episodes longer than half the budget usually
+    exceed it: log a warning with the measured durations and still submit -
+    the provider's verdict is final (the user can pick shorter episodes or
+    drop a reference via the --ref-vocals/--ref-audio flags).
     """
     global _UPLOADER
     clips: list[tuple[str, Path, float]] = []
@@ -280,6 +300,12 @@ def build_audio_references(ref_audio: Path | None, vocals: Path | None = None) -
             detail,
             AUDIO_TOTAL_MAX_SECONDS,
         )
+
+    if provider == "vidlab":
+        # the vidlab adapter uploads local files itself at submit time
+        # (POST /v1/uploads); the clips ride positionally as @Audio 1,
+        # @Audio 2 in the rewritten prompt (VIDLAB_TOKEN_REPLACEMENTS)
+        return [str(path) for _name, path, _duration in clips]
 
     refs: list[dict[str, Any]] = []
     for ref_name, path, _duration in clips:
@@ -402,27 +428,39 @@ def capture_wire_request(
     so the file stays readable. Returns the file name for the manifest entry.
     """
     name = f"{season}-{episode}.request.json"
-    references: list[dict[str, Any]] = []
-    # capture records the request submit_episode ACTUALLY sends first (always
-    # data-uri; the global REF_STRATEGY only tracks what logged last)
-    for ref in build_references(char_image, "data-uri"):
-        entry: dict[str, Any] = {"type": ref["type"], "ref_name": ref["ref_name"]}
-        if "img_id" in ref:
-            entry["img_id"] = ref["img_id"]
-        if "image_url" in ref:
-            entry["image_url"] = llm_tools.stub_data_uri(ref["image_url"])
-        references.append(entry)
-    payload = {
-        "endpoint": f"{cfg.provider}.submit",
-        "model": cfg.provider_model,
-        "workflow": "reference-to-video",
-        "prompt": prompt_body,
-        "image_references": references,
-        **request_kwargs(cfg, duration, quality),
-    }
-    audio_refs = build_audio_references(ref_audio, vocals)
-    if audio_refs:
-        payload["audio_references"] = audio_refs
+    audio_refs = build_audio_references(ref_audio, vocals, provider=cfg.provider)
+    if cfg.provider == "vidlab":
+        # capture records the request submit_episode ACTUALLY sends first
+        # (always data-uri; the global REF_STRATEGY only tracks what logged last)
+        payload = {
+            "endpoint": f"{cfg.provider}.submit",
+            "model": cfg.provider_model,
+            "workflow": "reference-to-video",
+            "prompt": _vidlab_prompt(prompt_body),
+            "image": [llm_tools.stub_data_uri(ref) for ref in _vidlab_references(char_image, "data-uri")],
+            **request_kwargs(cfg, duration, quality),
+        }
+        if audio_refs:
+            payload["audios"] = audio_refs
+    else:
+        references: list[dict[str, Any]] = []
+        for ref in build_references(char_image, "data-uri"):
+            entry: dict[str, Any] = {"type": ref["type"], "ref_name": ref["ref_name"]}
+            if "img_id" in ref:
+                entry["img_id"] = ref["img_id"]
+            if "image_url" in ref:
+                entry["image_url"] = llm_tools.stub_data_uri(ref["image_url"])
+            references.append(entry)
+        payload = {
+            "endpoint": f"{cfg.provider}.submit",
+            "model": cfg.provider_model,
+            "workflow": "reference-to-video",
+            "prompt": prompt_body,
+            "image_references": references,
+            **request_kwargs(cfg, duration, quality),
+        }
+        if audio_refs:
+            payload["audio_references"] = audio_refs
     path = dirs["video"] / name
     config.save_json(path, payload)
     return name
@@ -525,15 +563,32 @@ def backfill_wire_responses(dirs: dict[str, Path], season: str) -> Manifest:
 
 def request_kwargs(cfg: Any, duration: int, quality: str) -> dict[str, Any]:
     """Kwargs merged into the provider submit body (single source of truth)."""
+    # pixverse names the output preset `quality`, vidlab names it `resolution`
+    preset_key = "resolution" if cfg.provider == "vidlab" else "quality"
     return {
         "duration": duration,
-        "quality": quality,
+        preset_key: quality,
         "aspect_ratio": cfg.aspect_ratio,
         # audio seasons reattach the song segment in 7b (finalize) and never
         # generate audio; story seasons have no song to reattach, so the
         # provider's generated audio IS the soundtrack and is preserved
         "generate_audio": getattr(cfg, "mode", "audio") == "story",
     }
+
+
+def _vidlab_prompt(prompt_body: str) -> str:
+    """Rewrite @character/@sound/@vocals to vidlab's positional reference names."""
+    for token, replacement in VIDLAB_TOKEN_REPLACEMENTS:
+        prompt_body = prompt_body.replace(token, replacement)
+    return prompt_body
+
+
+def _vidlab_references(char_image: Path, strategy: str) -> list[str]:
+    """Character reference for the vidlab adapter: data URI inline (preferred),
+    or the local path on the fallback strategy - the adapter uploads it."""
+    if strategy == "img-id":
+        return [str(char_image)]
+    return [llm_tools.image_data_uri(char_image)]
 
 
 def _is_busy_error(exc: Exception) -> bool:
@@ -564,19 +619,26 @@ def _submit_with_refs(
     Backs off exponentially (jittered, capped) while the provider reports its
     concurrent-generation limit; any other exception propagates immediately.
     """
-    references = build_references(char_image, strategy)
     base_kwargs = request_kwargs(cfg, duration, quality)
-    audio_refs = build_audio_references(ref_audio, vocals)
-    if audio_refs:
-        base_kwargs["audio_references"] = audio_refs
+    audio_refs = build_audio_references(ref_audio, vocals, provider=cfg.provider)
+    if cfg.provider == "vidlab":
+        prompt = _vidlab_prompt(prompt_body)
+        media_kwargs: dict[str, Any] = {"image": _vidlab_references(char_image, strategy)}
+        if audio_refs:
+            base_kwargs["audios"] = audio_refs
+    else:
+        prompt = prompt_body
+        media_kwargs = {"image_references": build_references(char_image, strategy)}
+        if audio_refs:
+            base_kwargs["audio_references"] = audio_refs
     delay = SUBMIT_RETRY_MIN_DELAY
     for attempt in range(1, SUBMIT_MAX_ATTEMPTS + 1):
         try:
             return adapter.submit(
                 model=cfg.provider_model,
-                prompt=prompt_body,
+                prompt=prompt,
                 workflow="reference-to-video",
-                image_references=references,
+                **media_kwargs,
                 **base_kwargs,
             )
         except Exception as exc:  # pylint: disable=broad-exception-caught
@@ -635,7 +697,7 @@ def submit_episode(
         # provider errors can embed the whole request (the base64 data URI is
         # megabytes); keep only the error type and message head.
         log.warning(
-            "data-URI reference rejected (%s: %.120s); retrying with uploaded img_id",
+            "data-URI reference rejected (%s: %.120s); retrying with an uploaded reference",
             type(exc).__name__,
             str(exc),
         )

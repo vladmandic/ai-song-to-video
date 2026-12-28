@@ -1404,10 +1404,10 @@ p.warn-text {
 
 .stepper {
   display: flex;
-  gap: 8px;
   margin: 6px 0 18px;
-  padding: 0;
   list-style: none;
+  padding: 10px;
+  gap: 64px;
 }
 
 .step {
@@ -1424,8 +1424,8 @@ p.warn-text {
   content: "";
   position: absolute;
   top: 28px; /* vertically centered on the 44px toggle node */
-  left: calc(-50% + 22px);
-  right: calc(50% + 22px);
+  left: calc(-76%);
+  right: calc(64%);
   height: 4px;
   border-radius: 2px;
   background: var(--line);

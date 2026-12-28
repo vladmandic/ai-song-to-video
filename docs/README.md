@@ -15,6 +15,7 @@ project documentation. kept up to date with every change.
 - [PLAN-8.md](PLAN-8.md) - implementation plan for the watermark burn-in step
 - [PLAN-9.md](PLAN-9.md) - implementation plan for story mode (text-driven seasons without input audio)
 - [PLAN-10.md](PLAN-10.md) - implementation plan for the local video-render backend (tela)
+- [PLAN-11.md](PLAN-11.md) - implementation plan for vidlab reference-media support (client + app)
 
 conventions:
 

@@ -3,9 +3,10 @@
 No ffmpeg/LLM/network: workflow functions are monkeypatched.
 """
 
-# fixtures shadow module names, signature-mirroring fakes ignore params, and
-# ruff/pylint disagree on which section the app package lives in
-# pylint: disable=redefined-outer-name,unused-argument,wrong-import-order
+# fixtures shadow module names, signature-mirroring fakes ignore params, ruff/
+# pylint disagree on which section the app package lives in, and one test class
+# legitimately carries many per-endpoint helpers
+# pylint: disable=redefined-outer-name,unused-argument,wrong-import-order,too-many-public-methods
 
 from __future__ import annotations
 

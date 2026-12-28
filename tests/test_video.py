@@ -226,6 +226,13 @@ class TestRequestKwargs:
             "generate_audio": False,
         }
 
+    def test_vidlab_maps_quality_to_resolution(self):
+        cfg = FakeCfg()
+        cfg.provider = "vidlab"
+        kwargs = request_kwargs(cfg, duration=12, quality="480p")  # type: ignore[arg-type]
+        assert kwargs["resolution"] == "480p"
+        assert "quality" not in kwargs
+
 
 class TestCaptureWireRequest:
     def test_writes_json_with_stubbed_image(self, tmp_path):
@@ -253,6 +260,33 @@ class TestCaptureWireRequest:
         assert "64 bytes" in ref["image_url"]
         assert "base64," in ref["image_url"]
         assert payload["generate_audio"] is False
+
+    def test_vidlab_capture_shape(self, tmp_path):
+        cfg = FakeCfg()
+        cfg.provider = "vidlab"
+        cfg.provider_model = "magi-2"
+        image = tmp_path / "char.jpg"
+        image.write_bytes(b"y" * 64)
+        dirs = {"video": tmp_path}
+        name = video_module.capture_wire_request(
+            dirs,
+            "e01",
+            "s01",
+            cfg,
+            "@character sings @sound",
+            image,
+            15,
+            "1080p",  # type: ignore[arg-type]
+        )
+        payload = json.loads((tmp_path / name).read_text())
+        assert payload["endpoint"] == "vidlab.submit"
+        assert payload["model"] == "magi-2"
+        assert payload["prompt"] == "@Image 1 sings @Audio 1"
+        assert len(payload["image"]) == 1
+        assert "64 bytes" in payload["image"][0]
+        assert payload["resolution"] == "1080p"
+        assert "quality" not in payload
+        assert "image_references" not in payload
 
 
 class TestBackfillWireResponses:
@@ -304,6 +338,7 @@ class TestBackfillWireResponses:
 
 @dataclass
 class SubmitCfg:
+    provider: str = "pixverse"
     provider_model: str = "v7"
     aspect_ratio: str = "9:16"
     episode_duration: float = 15.0
@@ -363,6 +398,76 @@ class TestSubmitEpisodeRetries:
         assert len(adapter.calls) == 2
         assert any("img_id" in ref for ref in adapter.calls[1])
         assert video_module.REF_STRATEGY == "img-id"
+
+
+@dataclass
+class VidlabSubmitCfg:
+    provider: str = "vidlab"
+    provider_model: str = "magi-2"
+    aspect_ratio: str = "9:16"
+    episode_duration: float = 15.0
+
+
+class RecordingAdapter:
+    """Records every submit kwargs dict; replays queued exceptions first."""
+
+    def __init__(self, errors: list[Exception] | None = None):
+        self.errors = list(errors or [])
+        self.calls: list[dict] = []
+
+    def submit(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        if self.errors:
+            raise self.errors.pop(0)
+        return object()
+
+
+class TestVidlabSubmit:
+    """The vidlab provider submits native reference media kwargs (PLAN-11)."""
+
+    def test_reference_kwargs_and_token_rewriting(self, tmp_path, monkeypatch) -> None:
+        image = tmp_path / "char.png"
+        image.write_bytes(b"\x89PNG-fake")
+        segment = tmp_path / "e01-seg.mp3"
+        segment.write_bytes(b"ID3")
+        vocals = tmp_path / "e01-vocals.mp3"
+        vocals.write_bytes(b"ID3")
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_duration", lambda _p: 12.0)
+        adapter = RecordingAdapter()
+        result = video_module.submit_episode(
+            adapter,
+            VidlabSubmitCfg(),
+            "@character sings @sound with @vocals",
+            image,
+            duration=10,
+            quality="1080p",
+            ref_audio=segment,
+            vocals=vocals,
+        )
+        assert result is not None
+        assert len(adapter.calls) == 1
+        call = adapter.calls[0]
+        assert call["model"] == "magi-2"
+        assert call["workflow"] == "reference-to-video"
+        # the prompt keeps its sha-tracked tokens on disk; only the wire body cites the attachments positionally
+        assert call["prompt"] == "@Image 1 sings @Audio 1 with @Audio 2"
+        assert call["image"] == [video_module.llm_tools.image_data_uri(image)]
+        assert call["audios"] == [str(segment), str(vocals)]  # the adapter uploads them
+        assert call["resolution"] == "1080p"
+        assert "quality" not in call
+        assert "image_references" not in call
+        assert "audio_references" not in call
+
+    def test_data_uri_failure_falls_back_to_local_path(self, tmp_path) -> None:
+        image = tmp_path / "char.png"
+        image.write_bytes(b"\x89PNG-fake")
+        adapter = RecordingAdapter([OSError(36, "File name too long")])
+        result = video_module.submit_episode(adapter, VidlabSubmitCfg(), "@character", image, duration=10, quality="1080p")
+        assert result is not None
+        assert len(adapter.calls) == 2
+        assert adapter.calls[0]["image"][0].startswith("data:")
+        # the fallback hands the LOCAL PATH to the vidlab adapter, which uploads it
+        assert adapter.calls[1]["image"] == [str(image)]
 
 
 class FullEpCfg:
@@ -531,6 +636,13 @@ class TestInterruptedRunRecovery:
 
 
 class TestRefAudio:
+    def test_build_audio_references_vidlab_returns_paths(self, tmp_path, monkeypatch) -> None:
+        segment = tmp_path / "seg.mp3"
+        segment.write_bytes(b"ID3")
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_duration", lambda _p: 12.0)
+        refs = video_module.build_audio_references(segment, provider="vidlab")
+        assert refs == [str(segment)]  # the vidlab adapter uploads at submit time
+
     def test_build_audio_references_cached_upload(self, tmp_path, monkeypatch) -> None:
         segment = tmp_path / "e01-seg.mp3"
         segment.write_bytes(b"ID3-fake")
