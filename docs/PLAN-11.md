@@ -59,3 +59,12 @@ the authoritative `GET /v1/models/{id}`:
   story seasons still ask for `generate_audio: true`.
 - Tests: client `test_vidlab_refs.py` 20 (7 new param-validation cases);
   app `tests/test_video.py` 64 (2 new request_kwargs cases).
+
+Follow-up (2026-12-29, kling-4.0 end-to-end): `kling-4.0` is now validated
+(`GET /v1/models/kling-4.0` + docs.vidlab.ai/models/kling-4.0) and in
+`MODEL_LIMITS`: 720p/1080p, 3-30 s, ratios 16:9/9:16/1:1, 10 image refs, a
+SINGULAR `video` reference clip (the adapter sends `video`, not `videos`,
+when a known model caps at one clip), no `audios` (refs dropped with a log
+line; the app skips them up front via `vidlab_takes_audios` so the wire
+capture stays truthful), no `generate_audio` (dropped like the muse models).
+Tests: client `test_vidlab_refs.py` 24; app `tests/test_video.py` +4 cases.

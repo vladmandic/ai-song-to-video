@@ -16,6 +16,7 @@ project documentation. kept up to date with every change.
 - [PLAN-9.md](PLAN-9.md) - implementation plan for story mode (text-driven seasons without input audio)
 - [PLAN-10.md](PLAN-10.md) - implementation plan for the local video-render backend (tela)
 - [PLAN-11.md](PLAN-11.md) - implementation plan for vidlab reference-media support (client + app)
+- [PLAN-12.md](PLAN-12.md) - implementation plan for kie reference-to-video support (client + app)
 
 conventions:
 

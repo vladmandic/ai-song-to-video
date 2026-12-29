@@ -302,6 +302,33 @@ class TestCaptureWireRequest:
         assert "quality" not in payload
         assert "image_references" not in payload
 
+    def test_vidlab_capture_omits_audios_for_models_that_take_none(self, tmp_path, monkeypatch) -> None:
+        # kling-4.0 has no audio-reference fields: the capture must not record
+        # audios the adapter would drop anyway
+        cfg = FakeCfg()
+        cfg.provider = "vidlab"
+        cfg.provider_model = "kling-4.0"
+        image = tmp_path / "char.jpg"
+        image.write_bytes(b"y" * 64)
+        segment = tmp_path / "e01-seg.mp3"
+        segment.write_bytes(b"ID3")
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_duration", lambda _p: 12.0)
+        dirs = {"video": tmp_path}
+        name = video_module.capture_wire_request(
+            dirs,
+            "e01",
+            "s01",
+            cfg,
+            "@character sings @sound",
+            image,
+            15,
+            "720p",  # type: ignore[arg-type]
+            ref_audio=segment,
+        )
+        payload = json.loads((tmp_path / name).read_text())
+        assert "audios" not in payload
+        assert len(payload["image"]) == 1
+
 
 class TestBackfillWireResponses:
     def test_reconstructs_from_manifest(self, tmp_path):
@@ -482,6 +509,198 @@ class TestVidlabSubmit:
         assert adapter.calls[0]["image"][0].startswith("data:")
         # the fallback hands the LOCAL PATH to the vidlab adapter, which uploads it
         assert adapter.calls[1]["image"] == [str(image)]
+
+    def test_kling40_omits_audio_references(self, tmp_path, monkeypatch) -> None:
+        # kling-4.0 takes no audio-reference fields: the app skips them so the
+        # recorded request matches what the adapter would actually send
+        image = tmp_path / "char.png"
+        image.write_bytes(b"\x89PNG-fake")
+        segment = tmp_path / "e01-seg.mp3"
+        segment.write_bytes(b"ID3")
+        vocals = tmp_path / "e01-vocals.mp3"
+        vocals.write_bytes(b"ID3")
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_duration", lambda _p: 12.0)
+        adapter = RecordingAdapter()
+        cfg = VidlabSubmitCfg()
+        cfg.provider_model = "kling-4.0"
+        result = video_module.submit_episode(
+            adapter,
+            cfg,
+            "@character sings @sound with @vocals",
+            image,
+            duration=10,
+            quality="720p",
+            ref_audio=segment,
+            vocals=vocals,
+        )
+        assert result is not None
+        call = adapter.calls[0]
+        assert call["model"] == "kling-4.0"
+        assert "audios" not in call
+        assert call["image"] == [video_module.llm_tools.image_data_uri(image)]
+        assert call["resolution"] == "720p"
+
+
+class TestVidlabTakesAudios:
+    def test_model_without_audio_refs(self) -> None:
+        assert video_module.vidlab_takes_audios("kling-4.0") is False
+
+    def test_models_with_audio_refs(self) -> None:
+        assert video_module.vidlab_takes_audios("magi-2") is True
+        assert video_module.vidlab_takes_audios("muse-video-2") is True
+
+    def test_unknown_models_opt_in_to_audios(self) -> None:
+        # unknown models keep the legacy pass-through behaviour
+        assert video_module.vidlab_takes_audios("vidlab-video-2") is True
+
+
+class TestKieRequestKwargs:
+    """The kie provider drives its submit params from cli.kie.MODEL_LIMITS."""
+
+    def test_pixverse_v7_renames_preset_and_switch(self):
+        cfg = FakeCfg(provider="kie", provider_model="pixverse-v7/reference-to-video")
+        kwargs = request_kwargs(cfg, duration=12, quality="1080p")  # type: ignore[arg-type]
+        assert kwargs == {
+            "duration": 12,
+            "quality": "1080p",
+            "aspect_ratio": "9:16",
+            "generate_audio_switch": False,
+        }
+
+    def test_muse_renames_aspect_field_and_has_no_switch(self):
+        cfg = FakeCfg(provider="kie", provider_model="muse/video-2-0", mode="story")
+        kwargs = request_kwargs(cfg, duration=10, quality="720p")  # type: ignore[arg-type]
+        assert kwargs["ratio"] == "9:16"
+        assert "aspect_ratio" not in kwargs
+        # muse always generates sound and refuses a switch field
+        assert "generate_audio" not in kwargs
+
+    def test_kling40_has_no_audio_switch(self):
+        cfg = FakeCfg(provider="kie", provider_model="kling-4.0/reference-to-video")
+        kwargs = request_kwargs(cfg, duration=10, quality="480p")  # type: ignore[arg-type]
+        assert kwargs["resolution"] == "480p"
+        assert kwargs["aspect_ratio"] == "9:16"
+        for key in ("generate_audio", "generate_audio_switch", "audio"):
+            assert key not in kwargs
+
+    def test_happywan_story_season_requests_generated_audio(self):
+        cfg = FakeCfg(provider="kie", provider_model="happywan/video", mode="story")
+        kwargs = request_kwargs(cfg, duration=10, quality="1080p")  # type: ignore[arg-type]
+        assert kwargs["audio"] is True
+
+    def test_unknown_model_sends_shared_params_only(self):
+        cfg = FakeCfg(provider="kie", provider_model="sora-2")
+        kwargs = request_kwargs(cfg, duration=10, quality="1080p")  # type: ignore[arg-type]
+        assert kwargs == {"duration": 10, "quality": "1080p", "aspect_ratio": "9:16"}
+
+
+class TestKiePrompt:
+    def test_pixverse_v7_named_references(self):
+        prompt = video_module._kie_prompt(  # pylint: disable=protected-access
+            "pixverse-v7/reference-to-video", "@character sings @sound with @vocals", True, True
+        )
+        assert prompt == "@Image1 sings @Audio1 with @Audio2"
+
+    def test_vocals_only_takes_first_audio_slot(self):
+        prompt = video_module._kie_prompt("muse/video-2-0", "@character with @vocals", False, True)  # pylint: disable=protected-access
+        assert prompt == "@Image1 with @Audio1"
+
+    def test_kling40_mentions(self):
+        prompt = video_module._kie_prompt("kling-4.0/reference-to-video", "@character sings @sound", True, False)  # pylint: disable=protected-access
+        assert prompt == "@image_1 sings @Voice1"
+
+    def test_happywan_bare_names(self):
+        prompt = video_module._kie_prompt("happywan/video", "@character with @sound", True, False)  # pylint: disable=protected-access
+        assert prompt == "Image1 with Audio1"
+
+    def test_magi2_prose(self):
+        prompt = video_module._kie_prompt(  # pylint: disable=protected-access
+            "magi-2/reference-to-video", "@character sings @sound with @vocals", True, True
+        )
+        assert prompt == "the first reference image sings the first reference audio with the second reference audio"
+
+    def test_unknown_model_untouched(self):
+        prompt = video_module._kie_prompt("sora-2", "@character sings @sound", True, True)  # pylint: disable=protected-access
+        assert prompt == "@character sings @sound"
+
+
+@dataclass
+class KieSubmitCfg:
+    provider: str = "kie"
+    provider_model: str = "pixverse-v7/reference-to-video"
+    aspect_ratio: str = "9:16"
+    episode_duration: float = 15.0
+
+
+class TestKieSubmit:
+    """The kie provider submits local paths; its adapter uploads them (PLAN-12)."""
+
+    def test_reference_kwargs_and_token_rewriting(self, tmp_path, monkeypatch) -> None:
+        image = tmp_path / "char.png"
+        image.write_bytes(b"\x89PNG-fake")
+        segment = tmp_path / "e01-seg.mp3"
+        segment.write_bytes(b"ID3")
+        vocals = tmp_path / "e01-vocals.mp3"
+        vocals.write_bytes(b"ID3")
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_duration", lambda _p: 12.0)
+        adapter = RecordingAdapter()
+        result = video_module.submit_episode(
+            adapter,
+            KieSubmitCfg(),
+            "@character sings @sound with @vocals",
+            image,
+            duration=10,
+            quality="1080p",
+            ref_audio=segment,
+            vocals=vocals,
+        )
+        assert result is not None
+        # kie references must be public URLs: no data-URI strategy, one call
+        assert len(adapter.calls) == 1
+        call = adapter.calls[0]
+        assert call["model"] == "pixverse-v7/reference-to-video"
+        assert call["workflow"] == "reference-to-video"
+        # the prompt keeps its sha-tracked tokens on disk; only the wire body cites the attachments
+        assert call["prompt"] == "@Image1 sings @Audio1 with @Audio2"
+        assert call["image"] == [str(image)]  # the adapter uploads the local file
+        assert call["audios"] == [str(segment), str(vocals)]  # the adapter uploads them
+        assert call["quality"] == "1080p"
+        assert call["generate_audio_switch"] is False
+        assert "resolution" not in call
+        assert "image_references" not in call
+        assert "audio_references" not in call
+
+    def test_kling40_capture_shape(self, tmp_path, monkeypatch) -> None:
+        cfg = FakeCfg()
+        cfg.provider = "kie"
+        cfg.provider_model = "kling-4.0/reference-to-video"
+        image = tmp_path / "char.jpg"
+        image.write_bytes(b"y" * 64)
+        segment = tmp_path / "e01-seg.mp3"
+        segment.write_bytes(b"ID3")
+        monkeypatch.setattr(video_module.ffmpeg_tools, "probe_duration", lambda _p: 12.0)
+        dirs = {"video": tmp_path}
+        name = video_module.capture_wire_request(
+            dirs,
+            "e01",
+            "s01",
+            cfg,
+            "@character sings @sound",
+            image,
+            15,
+            "720p",  # type: ignore[arg-type]
+            ref_audio=segment,
+        )
+        payload = json.loads((tmp_path / name).read_text())
+        assert payload["endpoint"] == "kie.submit"
+        assert payload["model"] == "kling-4.0/reference-to-video"
+        assert payload["prompt"] == "@image_1 sings @Voice1"
+        assert payload["image"] == [str(image)]
+        assert payload["audios"] == [str(segment)]
+        assert payload["resolution"] == "720p"
+        assert payload["aspect_ratio"] == "9:16"
+        for key in ("generate_audio", "generate_audio_switch", "audio"):
+            assert key not in payload
 
 
 class FullEpCfg:

@@ -129,11 +129,18 @@ Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format ap
 - Video generation uses the `client` submodule; the test project uses pixverse
   (`v7`, 1080p, 9:16). `provider: "vidlab"` seasons render with the vidlab
   reference models (magi-2, seedance-2.6(-flash), wan-4-preview/prime,
-  muse-video-2(-enhanced), pixverse-v7 - PLAN-11); prompt tokens
+  muse-video-2(-enhanced), pixverse-v7, kling-4.0 - PLAN-11);
+  prompt tokens
   `@character`/`@sound`/`@vocals` are rewritten to vidlab's positional
   `@Image 1`/`@Audio 1`/`@Audio 2` on the wire only. Song audio is never
   uploaded to the provider - the original mp3 segment is re-muxed onto
   generated video after the fact (7b).
+  `provider: "kie"` seasons render with the KIE market models
+  (`magi-2/reference-to-video`, `muse/video-2-0`,
+  `pixverse-v7/reference-to-video`, `kling-4.0/reference-to-video`,
+  `happywan/video`/`video-prime`; per-model caps in `cli.kie.MODEL_LIMITS`,
+  prompt tokens rewritten per model as with vidlab); Kie has no seedance
+  family - `wan-4-preview`/`prime` map to `happywan/video`/`video-prime`.
   Seasons with `video_backend: "local"` bypass `client` and render with the
   `tela` binary via `app/tela.py` (serial, one GPU).
 

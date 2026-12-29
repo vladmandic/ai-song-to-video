@@ -65,6 +65,20 @@ VIDLAB_TOKEN_REPLACEMENTS = (
     ("@sound", "@Audio 1"),
     ("@vocals", "@Audio 2"),
 )
+# Kie reference models each cite attached media differently (cli/kie.py names
+# the entries: pixverse v7 / muse Audio1+Image1, kling-4.0 image_1+Voice1,
+# happywan bare Image1/Audio1, magi-2 expects prose). The audio slots follow
+# build_audio_references order (song segment first, vocals second) and are
+# numbered positionally over the references actually sent, so a vocals-only
+# run cites its first slot. Unknown models keep the prompt untouched.
+KIE_TOKEN_STYLES: dict[str, tuple[str, str | None]] = {
+    "magi-2/reference-to-video": ("the first reference image", None),
+    "muse/video-2-0": ("@Image1", "@Audio{}"),
+    "pixverse-v7/reference-to-video": ("@Image1", "@Audio{}"),
+    "kling-4.0/reference-to-video": ("@image_1", "@Voice{}"),
+    "happywan/video": ("Image1", "Audio{}"),
+    "happywan/video-prime": ("Image1", "Audio{}"),
+}
 MANIFEST_NAME = "manifest.json"
 RAW_DIR = "raw"
 REF_STRATEGY = "data-uri"  # set once any episode succeeds with it (logged)
@@ -301,10 +315,11 @@ def build_audio_references(
             AUDIO_TOTAL_MAX_SECONDS,
         )
 
-    if provider == "vidlab":
-        # the vidlab adapter uploads local files itself at submit time
-        # (POST /v1/uploads); the clips ride positionally as @Audio 1,
-        # @Audio 2 in the rewritten prompt (VIDLAB_TOKEN_REPLACEMENTS)
+    if provider in {"vidlab", "kie"}:
+        # both adapters upload local files themselves at submit time (vidlab:
+        # POST /v1/uploads; kie: file-stream upload); the clips ride
+        # positionally under per-model names in the rewritten prompt
+        # (VIDLAB_TOKEN_REPLACEMENTS / KIE_TOKEN_STYLES)
         return [str(path) for _name, path, _duration in clips]
 
     refs: list[dict[str, Any]] = []
@@ -440,7 +455,18 @@ def capture_wire_request(
             "image": [llm_tools.stub_data_uri(ref) for ref in _vidlab_references(char_image, "data-uri")],
             **request_kwargs(cfg, duration, quality),
         }
-        if audio_refs:
+        if audio_refs and vidlab_takes_audios(str(cfg.provider_model)):
+            payload["audios"] = audio_refs
+    elif cfg.provider == "kie":
+        payload = {
+            "endpoint": f"{cfg.provider}.submit",
+            "model": cfg.provider_model,
+            "workflow": "reference-to-video",
+            "prompt": _kie_prompt(str(cfg.provider_model), prompt_body, ref_audio is not None, vocals is not None),
+            "image": [str(char_image)],
+            **request_kwargs(cfg, duration, quality),
+        }
+        if audio_refs:  # every validated kie model takes audio references
             payload["audios"] = audio_refs
     else:
         references: list[dict[str, Any]] = []
@@ -563,31 +589,88 @@ def backfill_wire_responses(dirs: dict[str, Path], season: str) -> Manifest:
 
 def request_kwargs(cfg: Any, duration: int, quality: str) -> dict[str, Any]:
     """Kwargs merged into the provider submit body (single source of truth)."""
+    provider = str(cfg.provider)
+    story = getattr(cfg, "mode", "audio") == "story"
+    if provider == "kie":
+        # each kie model names its output preset and aspect field differently
+        # (pixverse v7: quality; muse: ratio); the audio-switch field only
+        # exists on some (muse/kling-4.0 always generate sound - audio seasons
+        # must leave it out to render at all)
+        from cli.kie import MODEL_LIMITS  # local import: kie-only caps lookup
+
+        caps = MODEL_LIMITS.get(str(getattr(cfg, "provider_model", "")).lower())
+        if caps is None:
+            # unvalidated models: only the shared params ride; the provider
+            # rejects whatever its schema does not take
+            return {"duration": duration, "quality": quality, "aspect_ratio": cfg.aspect_ratio}
+        kwargs: dict[str, Any] = {
+            "duration": duration,
+            caps.preset_field: quality,
+            caps.aspect_field: cfg.aspect_ratio,
+        }
+        # audio seasons reattach the song segment in 7b (finalize) and never
+        # need provider audio; story seasons have no song to reattach, so the
+        # provider's generated audio IS the soundtrack and is preserved.
+        if caps.audio_switch:
+            kwargs[caps.audio_switch] = story
+        return kwargs
     # pixverse names the output preset `quality`, vidlab names it `resolution`
-    vidlab = cfg.provider == "vidlab"
+    vidlab = provider == "vidlab"
     preset_key = "resolution" if vidlab else "quality"
     kwargs = {
         "duration": duration,
         preset_key: quality,
         "aspect_ratio": cfg.aspect_ratio,
     }
-    # audio seasons reattach the song segment in 7b (finalize) and never
-    # need provider audio; story seasons have no song to reattach, so the
-    # provider's generated audio IS the soundtrack and is preserved.
-    # VidLab reference models always generate sound (they refuse the
-    # generate_audio field entirely - e.g. both muse models), so audio
-    # seasons must leave it out to render at all.
     if vidlab:
-        if getattr(cfg, "mode", "audio") == "story":
+        if story:
             kwargs["generate_audio"] = True
     else:
-        kwargs["generate_audio"] = getattr(cfg, "mode", "audio") == "story"
+        kwargs["generate_audio"] = story
     return kwargs
+
+
+def vidlab_takes_audios(model: str) -> bool:
+    """True when the vidlab model's validated caps take audio references.
+
+    Models without audio-reference fields (kling-4.0) would have the refs
+    dropped by the client adapter anyway; skipping them here keeps the
+    request-capture sidecar truthful and avoids the upload work.
+    """
+    from cli.vidlab import MODEL_LIMITS
+
+    caps = MODEL_LIMITS.get(model.lower())
+    return caps is None or caps.max_audios > 0
 
 
 def _vidlab_prompt(prompt_body: str) -> str:
     """Rewrite @character/@sound/@vocals to vidlab's positional reference names."""
     for token, replacement in VIDLAB_TOKEN_REPLACEMENTS:
+        prompt_body = prompt_body.replace(token, replacement)
+    return prompt_body
+
+
+def _kie_prompt(model: str, prompt_body: str, has_sound: bool, has_vocals: bool) -> str:
+    """Rewrite @character/@sound/@vocals for the selected KIE model.
+
+    Audio slots are numbered positionally over the references actually sent
+    (song segment first, vocals second). Models without a validated style
+    (KIE_TOKEN_STYLES/cli.kie.MODEL_LIMITS) keep the prompt untouched.
+    """
+    from cli.kie import MODEL_LIMITS  # local import: kie-only style lookup
+
+    model = model.lower()
+    if model not in KIE_TOKEN_STYLES or MODEL_LIMITS.get(model) is None:
+        return prompt_body
+    character, audio_pattern = KIE_TOKEN_STYLES[model]
+    prompt_body = prompt_body.replace("@character", character)
+    slots = [token for token, present in (("@sound", has_sound), ("@vocals", has_vocals)) if present]
+    for index, token in enumerate(slots):
+        if audio_pattern is None:
+            ordinal = ("first", "second", "third")[index] if index < 3 else str(index + 1)
+            replacement = f"the {ordinal} reference audio"
+        else:
+            replacement = audio_pattern.format(index + 1)
         prompt_body = prompt_body.replace(token, replacement)
     return prompt_body
 
@@ -633,6 +716,14 @@ def _submit_with_refs(
     if cfg.provider == "vidlab":
         prompt = _vidlab_prompt(prompt_body)
         media_kwargs: dict[str, Any] = {"image": _vidlab_references(char_image, strategy)}
+        if audio_refs and vidlab_takes_audios(str(cfg.provider_model)):
+            base_kwargs["audios"] = audio_refs
+    elif cfg.provider == "kie":
+        # kie references must be public URLs: the adapter uploads the local
+        # files itself (file-stream upload) and cites them positionally under
+        # per-model names (cli.kie.MODEL_LIMITS + KIE_TOKEN_STYLES)
+        prompt = _kie_prompt(str(cfg.provider_model), prompt_body, ref_audio is not None, vocals is not None)
+        media_kwargs = {"image": [str(char_image)]}
         if audio_refs:
             base_kwargs["audios"] = audio_refs
     else:
