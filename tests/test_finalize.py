@@ -167,9 +167,7 @@ class TestWatermarkPass:
         (season_dir / "config.json").write_text(json.dumps({"version": cfg_mod.CONFIG_VERSION}), encoding="utf-8")
         dirs = cfg_mod.season_dirs(tmp_path, "acct", "s01")
         dirs["analysis"].mkdir(parents=True)
-        (dirs["analysis"] / "episodes.json").write_text(
-            json.dumps({"episodes": [{"id": ep} for ep in episodes]}), encoding="utf-8"
-        )
+        (dirs["analysis"] / "episodes.json").write_text(json.dumps({"episodes": [{"id": ep} for ep in episodes]}), encoding="utf-8")
         dirs["video"].mkdir(parents=True)
         dirs["raw"].mkdir(parents=True)
         manifest = video_module.Manifest()

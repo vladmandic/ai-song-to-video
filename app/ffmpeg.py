@@ -177,10 +177,10 @@ def run_full(
         if proc.stderr and not quiet:
             log.error(
                 "ffmpeg failed: '%s'\n%s",
-                " ".join(args),
+                _log_cmd(args),
                 proc.stderr.strip(),
             )
-        msg = f"command failed ({proc.returncode}): {' '.join(args)}"
+        msg = f"command failed ({proc.returncode}): {_log_cmd(args)}"
         raise FfmpegError(msg)
     # no-summary callers emit a single result line themselves after parsing;
     # only the command fallback would double-log here
@@ -423,9 +423,7 @@ def probe_video_info(path: Path) -> dict[str, Any]:
         raise FfmpegError(msg) from exc
     video = next((s for s in streams if s.get("codec_type") == "video"), {})
     audio = next((s for s in streams if s.get("codec_type") == "audio"), {})
-    info: dict[str, Any] = {
-        key: fmt[key] for key in ("format_name", "duration", "size", "bit_rate") if fmt.get(key) is not None
-    }
+    info: dict[str, Any] = {key: fmt[key] for key in ("format_name", "duration", "size", "bit_rate") if fmt.get(key) is not None}
     for key in ("codec_name", "width", "height", "r_frame_rate"):
         if video.get(key) is not None:
             info[f"video_{key}"] = video[key]
@@ -471,24 +469,30 @@ def extract_artwork(path: Path, dst: Path) -> bool:
         if probe is False:
             log.info('no embedded artwork in audio="%s"', path.name)
         return False
-    run(
-        [
-            "ffmpeg",
-            *BASE_FLAGS,
-            "-y",
-            "-i",
-            str(path),
-            "-map",
-            "0:v:0",  # the attached cover image; probe confirmed it exists
-            "-c",
-            "copy",
-            "-update",
-            "1",
-            str(dst),
-        ],
-        summary=f'extract artwork audio="{path.name}"',
-        quiet=True,  # copy failure stays a silent False return
-    )
+    try:
+        run(
+            [
+                "ffmpeg",
+                *BASE_FLAGS,
+                "-y",
+                "-i",
+                str(path),
+                "-map",
+                "0:v:0",  # the attached cover image; probe confirmed it exists
+                "-c",
+                "copy",
+                "-update",
+                "1",
+                str(dst),
+            ],
+            summary=f'extract artwork audio="{path.name}"',
+            quiet=True,  # copy failure stays a silent False return
+        )
+    except FfmpegError:
+        # a cover codec the .jpg muxer rejects (png/webp with -c copy) fails
+        # here as usual; artwork is optional, so degrade instead of raising
+        log.info('artwork copy failed (codec not muxable into jpg) audio="%s"', path.name)
+        return False
     return dst.is_file() and dst.stat().st_size > 0
 
 
@@ -676,9 +680,7 @@ _SPEC_LEGEND_W = 282
 _SPEC_LEGEND_H = 128
 
 
-def spectrogram(
-    src: Path, out: Path, color: str = "magma", pre: str = "", size: tuple[int, int] = (3840, 1440)
-) -> Path:
+def spectrogram(src: Path, out: Path, color: str = "magma", pre: str = "", size: tuple[int, int] = (3840, 1440)) -> Path:
     """Full-track spectrogram: showspectrumpic log scale with a frequency legend.
 
     *color* selects the colormap; *pre* is an optional leading lavfi stage
@@ -768,10 +770,7 @@ def _aggregate_phases(text: str) -> str:
         values.append(float(num.group(0)))
     if not values:
         return "no phase correlation samples found"
-    return (
-        f"phase correlation samples={len(values)} "
-        f"min={min(values):.3f} max={max(values):.3f} avg={sum(values) / len(values):.3f}"
-    )
+    return f"phase correlation samples={len(values)} min={min(values):.3f} max={max(values):.3f} avg={sum(values) / len(values):.3f}"
 
 
 def astats_summary(src: Path) -> str:
@@ -1029,7 +1028,14 @@ def concat_videos(paths: list[Path], out: Path) -> Path:
         shutil.copyfile(paths[0], out)
         return out
     list_file = out.with_name(out.name + ".concat.txt")
-    list_file.write_text("".join(f"file '{p.resolve()}'\n" for p in paths), encoding="utf-8")
+
+    # concat-demuxer quoting: a single quote inside the path must be escaped as
+    # '\'' or the list file stops parsing (an apostrophe in the project root
+    # used to fail both the copy attempt and its re-encode fallback)
+    def _quote(path: Path) -> str:
+        return str(path.resolve()).replace("'", r"'\''")
+
+    list_file.write_text("".join(f"file '{_quote(p)}'\n" for p in paths), encoding="utf-8")
     base = ["ffmpeg", *BASE_FLAGS, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file)]
     try:
         try:
@@ -1076,6 +1082,7 @@ def pix_fmt_for(encoder: str) -> str:
     module's argv); unknown encoders default to 8-bit.
     """
     return _PIX_FMT.get(encoder, "yuv420p")
+
 
 # the 0-10 quality slider mapped onto encoder rates; lower is better, and the
 # middle step (index 5) is the pre-slider default for every encoder

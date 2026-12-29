@@ -137,7 +137,11 @@ def finalize_episode(
             return
     else:
         try:
-            ffmpeg_tools.mux_audio(raw, segment_audio, muxed)
+            # through a temp file like every sibling path: a mux that dies
+            # mid-write used to truncate the delivered artifact in place
+            mux_tmp = dirs[video_tools.RAW_DIR] / (name + ".mux.mp4")
+            ffmpeg_tools.mux_audio(raw, segment_audio, mux_tmp)
+            mux_tmp.replace(muxed)
             entry.file = name
         except ffmpeg_tools.FfmpegError as exc:
             entry.compress = "failed"
@@ -212,12 +216,7 @@ def finalize(
                 # carries a delivered video the re-burn must replace (is_final
                 # would otherwise skip it forever); only user-placed ("manual")
                 # artifacts are left alone
-                if (
-                    watermark_tools.watermark_episode(cfg, dirs, episode, force)
-                    and entry.compress != "manual"
-                    and not was_watermarked
-                    and not force
-                ):
+                if watermark_tools.watermark_episode(cfg, dirs, episode, force) and entry.compress != "manual" and not was_watermarked and not force:
                     entry.compress = "pending"
                     entry.compress_error = ""
             # one bad episode must not abort the season here either: the
@@ -257,7 +256,10 @@ def finalize(
             entry.compress_error = str(exc)
             log.error("%s: unexpected failure: %s", episode, exc, exc_info=True)
         video_tools.save_manifest(dirs, manifest)
-        ok = not needs_compress(entry)
+        # only a recorded completion counts: needs_compress() ignores an entry
+        # with no artifact at all, so a "failed" compress on a file-less entry
+        # used to let the season exit 0 with a missing episode
+        ok = entry.compress in ("done", "skipped")
         if not ok:
             failures += 1
         progress.report(done, steps, f"{episode} {'done' if ok else 'failed'}")

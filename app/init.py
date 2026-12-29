@@ -180,17 +180,14 @@ def _normalized_media_name(src: Path, prefix: str, keep_png: bool = False) -> st
     return f"{prefix}-{base}{ext}"
 
 
-def _place_and_clean(
-    src: Path, image_dir: Path, prefix: str, convert: Callable[[Path, Path], Path], keep_png: bool = False
-) -> Path:
+def _place_and_clean(src: Path, image_dir: Path, prefix: str, convert: Callable[[Path, Path], Path], keep_png: bool = False) -> Path:
     """Place src into image_dir under its canonical name, then drop a left-behind
     duplicate of the SAME artwork under the old extension convention (e.g. a
     `char-x.jpg` superseded by `char-x.png`) so one artwork never lingers as two
-    images. Sources from elsewhere are left untouched."""
+    images. The dedupe runs for sources from anywhere: a previously uploaded
+    duplicate living in image/ is just as stale as a left-behind one."""
     dst = image_dir / _normalized_media_name(src, prefix, keep_png)
     placed = _place_media(src, dst, convert)
-    if src.parent.resolve() != image_dir.resolve():
-        return placed
     # stale duplicate of the placed artwork under another extension (e.g. a
     # left-behind watermark.jpg when the watermark is a watermark.png): same
     # stem, different extension. Files with other stems (char-old.jpg vs
@@ -255,6 +252,14 @@ def initialize(args: argparse.Namespace) -> Path:
         msg = f"--episode-duration must be in (0, 600], got {args.episode_duration}"
         raise ConfigError(msg)
     ffmpeg_tools.ensure_available()
+
+    # fail before ANY media work: the re-init cleanup below unlinks the old
+    # episode segments, so a missing input file would leave the season with
+    # its old config and zero segments (and analyze then fails on find_segment)
+    for candidate in (getattr(args, "audio", ""), getattr(args, "video", ""), args.image, args.style_image or ""):
+        if candidate and not Path(candidate).is_file():
+            msg = f"input file not found: {candidate}"
+            raise ConfigError(msg)
 
     dirs = season_dirs(root, account, season)
     season_config_path = dirs["base"] / "config.json"
@@ -329,6 +334,10 @@ def initialize(args: argparse.Namespace) -> Path:
             shutil.copy2(video_src, video_dst)
         ffmpeg_tools.normalize_song(video_dst, dirs["audio"] / f"{song_stem}.mp3")
         song, song_file = video_dst.stem, f"{song_stem}.mp3"
+        # analyze() cuts the episode video segments from this file and measures
+        # coverage on it; without the name recorded here the whole video path
+        # in analyze stays dead
+        video_file = video_dst.name
     else:
         audio_src = Path(args.audio)
         _place_media(audio_src, dirs["audio"] / f"{song_stem}.mp3", ffmpeg_tools.normalize_song)
@@ -345,10 +354,7 @@ def initialize(args: argparse.Namespace) -> Path:
         # total; the 99 cap matches episode_id's hard limit
         episodes = math.ceil(args.total_duration / args.episode_duration)
         if episodes > 99:
-            msg = (
-                f"story total duration {args.total_duration}s / episode duration "
-                f"{args.episode_duration}s derives {episodes} episodes (> 99)"
-            )
+            msg = f"story total duration {args.total_duration}s / episode duration {args.episode_duration}s derives {episodes} episodes (> 99)"
             raise ConfigError(msg)
         log.info(
             "story mode: episodes=%d (total=%.1fs target=%.1fs)",
@@ -372,8 +378,7 @@ def initialize(args: argparse.Namespace) -> Path:
         )
         if song_duration < 0.5 * args.episode_duration:
             log.warning(
-                "song much shorter than the episode target: duration=%.1fs target=%.1fs;"
-                " tiling will produce short segments",
+                "song much shorter than the episode target: duration=%.1fs target=%.1fs; tiling will produce short segments",
                 song_duration,
                 args.episode_duration,
             )
@@ -473,15 +478,26 @@ def re_init(root: Path, account: str, season: str, force: bool) -> int:
         msg = f"no character image on disk for {account}/{season}; upload one and re-init"
         raise ConfigError(msg)
     song_path = ""
+    video_path = ""
     if cfg.mode != "story" and cfg.song_file and (dirs["audio"] / cfg.song_file).is_file():
         song_path = str(dirs["audio"] / cfg.song_file)
+        # a video-sourced season stays video-sourced on re-init: the source
+        # video (not the extracted mp3) is what analyze cuts episodes from
+        video_src = dirs["audio"] / cfg.video_file if cfg.video_file else None
+        if video_src is not None and video_src.is_file():
+            video_path = str(video_src)
+    elif cfg.mode != "story":
+        # targeted error instead of "init needs exactly one of --audio or
+        # --video", which is nonsense for a re-init that supplies nothing
+        msg = f"song file missing for {account}/{season}; re-upload the media and re-init"
+        raise ConfigError(msg)
     args = argparse.Namespace(
         project_root=str(root),
         account=account,
         season=season,
         mode=cfg.mode,
-        audio=song_path,
-        video="",
+        audio="" if video_path else song_path,
+        video=video_path,
         image=char_image,
         style_image=_first_of("style", dirs["image"]),
         # keep the auto-tiling semantics: passing the stored count would flip

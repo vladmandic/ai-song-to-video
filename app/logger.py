@@ -75,7 +75,9 @@ def init(log_file: str = "socials.log"):
             # console shows HH:MM:SS-<6-digit microseconds> (rich %f = time
             # microseconds field); logging's msecs float rounds imprecisely,
             # so rebuild the value from the exact record.created fraction.
-            microseconds = round(record.created % 1 * 1_000_000)
+            # Truncated, not rounded: rounding 0.9999996 up would print
+            # -1000000 (7 digits) against an un-carried-over second.
+            microseconds = int(record.created % 1 * 1_000_000)
             return f"{text}-{microseconds:06d}"
 
     console_fmt = ConsoleFormatter("%(asctime)s %(levelname)s %(module)s %(message)s")
@@ -170,8 +172,12 @@ def init(log_file: str = "socials.log"):
     # discarded connection - harmless (a fresh one is opened), so keep it quiet
     logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
     install_traceback()
+    # a second init() (standalone workflow mains re-enter it) must not leak the
+    # RotatingFileHandler's file descriptor: close what it removes
     while log.hasHandlers() and len(log.handlers) > 0:
-        log.removeHandler(log.handlers[0])
+        stale = log.handlers[0]
+        log.removeHandler(stale)
+        stale.close()
 
     log_filter = LogFilter()
     # handlers

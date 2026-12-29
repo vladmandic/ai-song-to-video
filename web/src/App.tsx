@@ -17,12 +17,19 @@ const TOKEN_KEY = "socials_api_key";
 /** Render-time fault containment: one throwing view (a malformed payload
  *  reaching the 4800-line season component) must not blank the whole app —
  *  the topbar stays usable and the error offers a reload. */
-class ErrorBoundary extends Component<{ children?: ComponentChildren }, { error: Error | null }> {
+class ErrorBoundary extends Component<{ children?: ComponentChildren; resetKey?: string }, { error: Error | null; key?: string }> {
   componentDidCatch(error: Error) {
     this.setState({ error });
   }
 
-  render(props: { children?: ComponentChildren }, state: { error: Error | null }) {
+  // navigating to another view must not keep showing the previous view's
+  // error card: the topbar stays usable, but a stuck boundary would swallow
+  // every later view too
+  static getDerivedStateFromProps(props: { resetKey?: string }, state: { error: Error | null; key?: string }) {
+    return props.resetKey !== state.key ? { error: null, key: props.resetKey } : null;
+  }
+
+  render(props: { children?: ComponentChildren; resetKey?: string }, state: { error: Error | null }) {
     if (!state.error) return props.children;
     return (
       <div class="card">
@@ -145,7 +152,7 @@ export function App() {
         </div>
       </header>
       <div class="app">
-      <ErrorBoundary>
+      <ErrorBoundary resetKey={nav.value.view === "season" ? `season/${nav.value.account}/${nav.value.season}` : nav.value.view}>
       {nav.value.view === "projects" ? <ProjectsView /> : null}
       {nav.value.view === "season" && nav.value.account ? (
         <SeasonView

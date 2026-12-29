@@ -35,15 +35,16 @@ def _rename_files(base: Path, old: str, new: str) -> list[Path]:
 
     Matches the copy-season remap so both paths behave identically: the
     account-prefixed song (`acc-s01-song.mp3`) contains 's01-' and remaps in
-    the same pass. Files already using the new id are skipped.
+    the same pass. Only the FIRST token is rewritten, so a name that already
+    carries the new id elsewhere is never prefixed twice.
     """
     renamed: list[Path] = []
     src_tok = f"{old}-"
     dst_tok = f"{new}-"
     for path in sorted(base.rglob("*"), reverse=True):
-        if not path.is_file() or src_tok not in path.name or dst_tok in path.name.split(src_tok)[0]:
+        if not path.is_file() or src_tok not in path.name:
             continue
-        target = path.with_name(path.name.replace(src_tok, dst_tok))
+        target = path.with_name(path.name.replace(src_tok, dst_tok, 1))
         if target.exists():
             log.warning("skip rename (target exists): %s -> %s", path.name, target.name)
             continue
@@ -53,12 +54,17 @@ def _rename_files(base: Path, old: str, new: str) -> list[Path]:
 
 
 def _remap_json_strings(value: object, old: str, new: str) -> tuple[object, bool]:
-    """Replace '{old}-' tokens in strings inside a JSON subtree; return new
-    value + whether anything changed. Skips values already carrying '{new}-'."""
+    """Replace the first '{old}-' token in strings inside a JSON subtree; return
+    the new value + whether anything changed.
+
+    First occurrence only: a value that legitimately mentions both ids (a
+    manifest path referencing another season, an account named after the new
+    id) keeps its other tokens instead of being skipped wholesale.
+    """
     if isinstance(value, str):
-        if f"{old}-" not in value or f"{new}-" in value:
+        if f"{old}-" not in value:
             return value, False
-        return value.replace(f"{old}-", f"{new}-"), True
+        return value.replace(f"{old}-", f"{new}-", 1), True
     if isinstance(value, list):
         out, changed = [], False
         for item in value:
@@ -114,7 +120,7 @@ def remap_season(root: Path, account: str, old: str, new: str, moved: bool = Fal
     song_file = data.get("song_file")
     changed = False
     if isinstance(song_file, str) and f"{old}-" in song_file:
-        data["song_file"] = song_file.replace(f"{old}-", f"{new}-")
+        data["song_file"] = song_file.replace(f"{old}-", f"{new}-", 1)
         changed = True
     if data.get("season") == new or changed:
         config.save_config(cfg_path, data)
@@ -136,9 +142,7 @@ def remap_season(root: Path, account: str, old: str, new: str, moved: bool = Fal
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="socials rename", description="Rename a season and remap its artifact pointers"
-    )
+    parser = argparse.ArgumentParser(prog="socials rename", description="Rename a season and remap its artifact pointers")
     parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
     parser.add_argument("--account", required=True, help="account name [a-z0-9_-]+")
     parser.add_argument("--from", dest="old", required=True, help="current season id")
@@ -156,7 +160,11 @@ def main(argv: list[str] | None = None) -> int:
 
     log_init()
     args = build_parser().parse_args(argv)
-    remap_season(Path(args.project_root), args.account, args.old, args.new, moved=args.moved)
+    try:
+        remap_season(Path(args.project_root), args.account, args.old, args.new, moved=args.moved)
+    except ConfigError as exc:
+        log.error("%s", exc)
+        return 1
     return 0
 
 

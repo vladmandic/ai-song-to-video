@@ -93,6 +93,22 @@ def _as_float_list(values: Any) -> list[float]:
     return [float(v) for v in values if isinstance(v, (int, float))]
 
 
+def _as_int_list(values: Any) -> list[int]:
+    """Numeric-only int cast: bool and stringified/None junk are dropped.
+
+    Same reason `_as_float_list` filters: a foreign or hand-edited result must
+    not crash the cast before validate_madmom_result ever runs.
+    """
+    return [int(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+
+
+def _as_number(value: Any, fallback: float) -> float:
+    """*value* as a float when it is numeric, else *fallback*."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return fallback
+    return float(value)
+
+
 def validate_madmom_result(data: Any) -> dict[str, Any]:
     """Validate the artifact shape before it is written / consumed downstream."""
     if not isinstance(data, dict):
@@ -161,12 +177,17 @@ def run_analysis(song: Path) -> dict[str, Any]:
     artifact: dict[str, Any] = {
         "version": config.CONFIG_VERSION,
         "song": song.name,
+        # the artifact carries its own staleness key: the shared song.sha256
+        # sidecar is also written by app.analyze for its own insights.json, so
+        # a song swap would otherwise re-certify THIS artifact for the wrong
+        # song and merge its beat grid into the new one
+        "song_sha256": song_sha(song),
         "bpm": round(float(meta["bpm"]), 1),
         "time_signature": str(meta.get("time_signature") or "unknown"),
-        "beats_per_bar": int(beat_grid.get("beats_per_bar") or 4),
-        "bar_length_sec": round(float(beat_grid.get("bar_length_sec") or 60.0 / float(meta["bpm"])), 3),
+        "beats_per_bar": int(_as_number(beat_grid.get("beats_per_bar"), 4.0)),
+        "bar_length_sec": round(_as_number(beat_grid.get("bar_length_sec"), 60.0 / float(meta["bpm"])), 3),
         "beats": _as_float_list(beat_grid.get("all_beats")),
-        "beat_positions": [int(p) for p in (beat_grid.get("all_beat_positions") or [])],
+        "beat_positions": _as_int_list(beat_grid.get("all_beat_positions")),
         "downbeats": _as_float_list(beat_grid.get("downbeats")),
         "energy_momentary": {
             "times": _as_float_list(momentary.get("times")),
@@ -180,22 +201,41 @@ def run_analysis(song: Path) -> dict[str, Any]:
     return validate_madmom_result(artifact)
 
 
+def _recorded_sha(path: Path, data: dict[str, Any]) -> str:
+    """The song sha this artifact claims to describe.
+
+    The artifact's own `song_sha256` wins; the sidecar is the fallback for
+    artifacts written before it existed.
+    """
+    recorded = data.get("song_sha256")
+    if isinstance(recorded, str) and recorded.strip():
+        return recorded.strip()
+    sha_path = path.parent / SONG_SHA_NAME
+    try:
+        return sha_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 def artifact_is_fresh(path: Path, song: Path, force: bool) -> bool:
     """True only when madmom.json exists, validates, and the song sha matches."""
     if force or not path.is_file():
         return False
-    sha_path = path.parent / SONG_SHA_NAME
-    if not sha_path.is_file():
-        return False
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (ValueError, OSError):
         return False
     try:
         validate_madmom_result(data)
     except ValueError:
         return False
-    return sha_path.read_text(encoding="utf-8").strip() == song_sha(song)
+    recorded = _recorded_sha(path, data)
+    if not recorded:
+        return False
+    try:
+        return recorded == song_sha(song)
+    except OSError:
+        return False
 
 
 def load_artifact(path: Path) -> dict[str, Any] | None:
@@ -205,7 +245,7 @@ def load_artifact(path: Path) -> dict[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return validate_madmom_result(data)
-    except (json.JSONDecodeError, OSError, ValueError):
+    except (ValueError, OSError):
         return None
 
 
@@ -218,20 +258,16 @@ def load_fresh_artifact(path: Path, song: Path) -> dict[str, Any] | None:
     """
     if not path.is_file() or not song.is_file():
         return None
-    sha_path = path.parent / SONG_SHA_NAME
-    try:
-        expected = sha_path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    if not expected:
+    data = load_artifact(path)
+    if data is None or not _recorded_sha(path, data):
         return None
     try:
-        if song_sha(song) != expected:
+        if song_sha(song) != _recorded_sha(path, data):
             log.info('madmom artifact stale for "%s" (song sha differs); ignoring', path.name)
             return None
     except OSError:
         return None
-    return load_artifact(path)
+    return data
 
 
 def madmom(root: Path, account: str, season: str, force: bool) -> int:

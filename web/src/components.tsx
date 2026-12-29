@@ -29,6 +29,10 @@ export function useTelaCatalog(modelsDir: string): { models: string[]; loras: st
   const [catalog, setCatalog] = useState({ models: [] as string[], loras: [] as string[] });
   useEffect(() => {
     let cancelled = false;
+    // drop the previous folder's listings immediately: during the debounce +
+    // fetch window the dropdown would otherwise offer checkpoints that do not
+    // exist in the folder the user just typed
+    setCatalog({ models: [], loras: [] });
     const timer = setTimeout(() => {
       api
         .telaModels(modelsDir)
@@ -67,6 +71,16 @@ export function splitLoraSpec(spec: string): { name: string; suffix: string } {
   return { name: match[1], suffix: match[2] ? `:${match[2]}` : "" };
 }
 
+/**Whether a card's collapse preference is stored (best-effort: private-mode
+ * and disabled storage simply read as "expanded"). */
+function readCollapsed(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function Card(props: {
   title?: string;
   /** optional element rendered next to the title (e.g. a cancel action) */
@@ -78,14 +92,14 @@ export function Card(props: {
   children: ComponentChildren;
 }) {
   // collapse state remembered per card title across reloads
+  // collapse state remembered per card title across reloads
   const key = `card-collapsed:${props.title ?? "?"}`;
-  const [collapsed, setCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(key) === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [collapsed, setCollapsed] = useState<boolean>(() => readCollapsed(key));
+  // the storage key follows the title: re-read it when the title changes, or a
+  // card that renames itself keeps showing the previous card's state
+  useEffect(() => {
+    setCollapsed(readCollapsed(key));
+  }, [key]);
   const toggle = () => {
     setCollapsed((prev) => {
       const next = !prev;

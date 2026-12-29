@@ -109,9 +109,7 @@ class TestPlanJobs:
         prompt_dir = self._setup(tmp_path)
         (prompt_dir / "s01-e02.txt").unlink()
         manifest = Manifest()
-        jobs, failures = video_module.plan_jobs(
-            ["e01", "e02"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False
-        )
+        jobs, failures = video_module.plan_jobs(["e01", "e02"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False)
         assert failures == 1
         assert [job.episode for job in jobs] == ["e01"]
 
@@ -125,9 +123,7 @@ class TestPlanJobs:
         entry.file = "s01-e01-testacc-song.mp4"
         entry.compress = "done"
         (tmp_path / entry.file).write_bytes(b"x")
-        jobs, failures = video_module.plan_jobs(
-            ["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False
-        )
+        jobs, failures = video_module.plan_jobs(["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False)
         assert failures == 0
         assert not jobs
 
@@ -135,9 +131,7 @@ class TestPlanJobs:
         prompt_dir = self._setup(tmp_path)
         manifest = Manifest()
         manifest.entry("e01").status = "failed"
-        jobs, failures = video_module.plan_jobs(
-            ["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False
-        )
+        jobs, failures = video_module.plan_jobs(["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False)
         assert failures == 0
         assert [job.episode for job in jobs] == ["e01"]
 
@@ -153,9 +147,7 @@ class TestPlanJobs:
         entry.file = "s01-e01-testacc-song.mp4"
         entry.compress = "failed"
         (tmp_path / entry.file).write_bytes(b"x")
-        jobs, failures = video_module.plan_jobs(
-            ["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False
-        )
+        jobs, failures = video_module.plan_jobs(["e01"], manifest, prompt_dir, FakeCfg(), {"video": tmp_path}, False, False)
         assert failures == 0
         assert not jobs
 
@@ -815,9 +807,11 @@ class TestInterruptedRunRecovery:
         episodes = [{"id": "e01", "start": 0.0, "end": 12.0, "file": "e01-seg.mp3"}]
         manifest = Manifest()
         entry = manifest.entry("e01")
-        # the crashed-run state: submitted + rendered, never marked completed
+        # the crashed-run state: submitted + rendered, never marked completed.
+        # prompt_sha256 records the prompt the raw render was made from
         entry.status = "pending"
         entry.request_id = "42"
+        entry.prompt_sha256 = video_module.prompt_sha256(prompt_file)
         entry.credits = 480.0
         adapter = FakeBusyAdapter([])
         ok = video_module.run_episode(
@@ -841,6 +835,51 @@ class TestInterruptedRunRecovery:
         assert entry.compress == "pending"
         assert not (dirs["video"] / "s01-e01.mp4").exists()
 
+    def test_pending_raw_render_is_not_adopted_after_a_prompt_edit(self, tmp_path) -> None:
+        # an interrupted render is only adoptable for the prompt it came from:
+        # once the prompt file changes, the stale raw file must re-render
+        dirs = {
+            "audio": tmp_path / "audio",
+            "asr": tmp_path / "asr",
+            "video": tmp_path / "video",
+            video_module.RAW_DIR: tmp_path / "raw",
+        }
+        for path in dirs.values():
+            path.mkdir(parents=True)
+        (dirs["audio"] / "e01-seg.mp3").write_bytes(b"seg")
+        (dirs[video_module.RAW_DIR] / "s01-e01.mp4").write_bytes(b"raw")
+        prompt_dir = tmp_path / "prompt"
+        prompt_dir.mkdir()
+        prompt_file = prompt_dir / "s01-e01.txt"
+        prompt_file.write_text(f"header: x\n{BODY_SEP}edited body", encoding="utf-8")
+        episodes = [{"id": "e01", "start": 0.0, "end": 12.0, "file": "e01-seg.mp3"}]
+        manifest = Manifest()
+        entry = manifest.entry("e01")
+        entry.status = "pending"
+        entry.request_id = "42"
+        entry.prompt_sha256 = "sha-of-the-prompt-the-raw-render-was-made-from"
+        # the adapter fails on submit: what matters is that a submit happened
+        # at all (the stale raw render was NOT adopted)
+        adapter = FakeBusyAdapter([RuntimeError("provider down")])
+        ok = video_module.run_episode(
+            adapter,
+            RunCfg(),
+            dirs,
+            manifest,
+            "e01",
+            prompt_file,
+            prompt_file,
+            episodes,
+            preview=False,
+            force=False,
+        )
+        # it went to the provider instead of adopting the stale file: the
+        # adapter has no media, so the episode fails - that is the point
+        assert not ok
+        assert entry.status == "failed"
+        assert entry.file == "" or entry.file != "s01-e01.mp4"
+        assert adapter.calls  # a fresh submit was made, not an adoption
+
     def test_missing_deliverable_with_raw_skips_generation(self, tmp_path) -> None:
         # the finalized file is gone but the raw render survived: the video
         # step skips (no credits), finalize redoes the local steps
@@ -861,9 +900,7 @@ class TestInterruptedRunRecovery:
         entry.status = "completed"
         entry.file = "s01-e01.mp4"
         entry.prompt_sha256 = sha
-        jobs, failures = video_module.plan_jobs(
-            ["e01"], manifest, prompt_dir, RunCfg(), dirs, preview=False, force=False
-        )
+        jobs, failures = video_module.plan_jobs(["e01"], manifest, prompt_dir, RunCfg(), dirs, preview=False, force=False)
         assert failures == 0
         assert not jobs
 
@@ -1127,9 +1164,7 @@ class TestCaptionStaleness:
         assert caption_module.captions(tmp_path, "acc", "s01", force=False) == 0
         assert "fresh caption" in (prompt.parent / "s01-e01.caption.txt").read_text(encoding="utf-8")
         # the sidecar now records the new prompt's sha
-        assert caption_module.caption_sha_path(prompt.parent, "s01", "e01").read_text(
-            encoding="utf-8"
-        ).strip() == prompt_sha256(prompt)
+        assert caption_module.caption_sha_path(prompt.parent, "s01", "e01").read_text(encoding="utf-8").strip() == prompt_sha256(prompt)
 
     def test_no_sidecar_keeps_legacy_caption(self, tmp_path, monkeypatch):
         # an old caption without a recorded sha is not provably stale: keep it

@@ -59,6 +59,9 @@ export function SettingsView() {
   // recovers in place once the user fixes the key (matches projects view)
   useEffect(() => {
     let cancelled = false;
+    // clear the previous failure: a refetch that succeeds must not leave the
+    // old error banner rendering next to a working form
+    setError("");
     api
       .getSettings()
       .then((s) => {
@@ -118,8 +121,14 @@ export function SettingsView() {
     setTesting(true);
     setLlmOk(null);
     try {
-      const health = await api.health();
-      setLlmOk(health.llm_reachable);
+      // send the drafted values: /health would answer for the stored config and
+      // report on the endpoint that was there before this edit
+      const res = await api.testSettings({
+        ...(model.trim() ? { model: model.trim() } : {}),
+        ...(baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
+        api_key: llmKey,
+      });
+      setLlmOk(res.llm_reachable);
     } catch {
       setLlmOk(false);
     } finally {

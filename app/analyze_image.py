@@ -3,12 +3,15 @@
 Feeds image/char-*.jpg (required) and image/style-*.jpg (optional) to the
 vision LLM; writes image/analysis/character.json (series bible + separate
 short character-description for PixVerse) and image/analysis/style.json.
+Each artifact gets a `<name>.sha` sidecar recording the sha256 of the images
+it was built from, so replacing, editing or removing an image invalidates it.
 Usage: `python -m app.analyze_image` or `socials image`.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +80,49 @@ def find_style_images(image_dir: Path) -> list[Path]:
     return [p for p in images if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")]
 
 
+def sources_path(artifact: Path) -> Path:
+    """Sidecar recording the images an analysis was built from (`x.json` -> `x.sha`)."""
+    return artifact.with_suffix(".sha")
+
+
+def source_fingerprint(images: list[Path]) -> list[str]:
+    """sha256sum-style lines ("<sha>  <name>") for the images behind an analysis."""
+    return [f"{hashlib.sha256(img.read_bytes()).hexdigest()}  {img.name}" for img in sorted(images, key=lambda p: p.name)]
+
+
+def _recorded_sources(artifact: Path) -> list[str] | None:
+    """The recorded fingerprint lines, or None when absent/unreadable."""
+    try:
+        text = sources_path(artifact).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines or None
+
+
+def analysis_is_fresh(artifact: Path, images: list[Path]) -> bool:
+    """True when *artifact* was built from exactly these images.
+
+    The sidecar carries the sha256 of every source image, so replacing, editing
+    or REMOVING an image invalidates the analysis - the mtime rule alone cannot
+    see a removal at all (fewer images always satisfy "all are older"). An
+    artifact with no sidecar (a project analyzed before this field existed) falls
+    back to the mtime rule, which is weaker but better than re-analyzing.
+    """
+    if not artifact.is_file() or not images:
+        return False
+    recorded = _recorded_sources(artifact)
+    if recorded is not None:
+        return recorded == source_fingerprint(images)
+    artifact_mtime = artifact.stat().st_mtime
+    return all(artifact_mtime >= img.stat().st_mtime for img in images)
+
+
+def record_sources(artifact: Path, images: list[Path]) -> None:
+    """Persist the fingerprints the next staleness check compares against."""
+    sources_path(artifact).write_text("\n".join(source_fingerprint(images)) + "\n", encoding="utf-8")
+
+
 def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     cfg = load_season_config(root, account, config.validate_season(season))
     dirs = season_dirs(root, account, cfg.season)
@@ -89,11 +135,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     steps = 2  # character analysis + style analysis
     done = 0
     progress.begin(steps, "image analysis")
-    fresh = (
-        not force
-        and character_path.is_file()
-        and all(character_path.stat().st_mtime >= img.stat().st_mtime for img in char_images)
-    )
+    fresh = not force and analysis_is_fresh(character_path, char_images)
     if fresh:
         log.info("reusing %s (--force to redo)", character_path.name)
         done += 1
@@ -112,9 +154,10 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
         if cfg.character_name:
             character["name"] = cfg.character_name
         config.save_json(character_path, character)
+        record_sources(character_path, char_images)
         log.info("character: %s", character_path)
-    done += 1
-    progress.report(done, steps, "character analysis")
+        done += 1
+        progress.report(done, steps, "character analysis")
 
     # config.name override can change after an analysis was already cached
     if cfg.character_name and character_path.is_file():
@@ -128,14 +171,11 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     if not style_images:
         log.info("no style images (style-*); skipping style analysis")
         return 0
-    fresh_style = (
-        not force
-        and style_path.is_file()
-        and all(style_path.stat().st_mtime >= img.stat().st_mtime for img in style_images)
-    )
+    fresh_style = not force and analysis_is_fresh(style_path, style_images)
     if fresh_style:
         log.info("reusing %s (--force to redo)", style_path.name)
-        progress.report(steps, steps, "style reused")
+        done += 1
+        progress.report(done, steps, "style reused")
         return 0
     style = llm_tools.chat_json(
         project.llm,
@@ -146,8 +186,10 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
         capture=dirs["image_analysis"],
     )
     config.save_json(style_path, style)
+    record_sources(style_path, style_images)
     log.info("style: %s", style_path)
-    progress.report(steps, steps, "style analysis")
+    done += 1
+    progress.report(done, steps, "style analysis")
     return 0
 
 

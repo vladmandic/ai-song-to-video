@@ -136,10 +136,7 @@ def test_compress_args_maps_quality_and_family(tmp_path) -> None:
 
 def test_encoder_for_falls_back_without_hardware(monkeypatch: pytest.MonkeyPatch) -> None:
     """hw off never probes for and never returns a hardware encoder."""
-    both = (
-        "-encoders output:\n V....D av1_nvenc  NVIDIA NVENC av1 encoder (codec av1)\n"
-        " V..... libsvtav1  SVT-AV1 (codec av1)\n"
-    )
+    both = "-encoders output:\n V....D av1_nvenc  NVIDIA NVENC av1 encoder (codec av1)\n V..... libsvtav1  SVT-AV1 (codec av1)\n"
     software_only = "-encoders output:\n V..... libsvtav1  SVT-AV1 (codec av1)\n"
     none = "-encoders output:\n V..... mpeg4  MPEG4 (codec mpeg4)\n"
     monkeypatch.setattr(ffmpeg_tools, "ensure_available", lambda: "ffmpeg")

@@ -5,8 +5,9 @@ from __future__ import annotations
 import base64
 import json
 
+from app import llm as llm_tools
 from app.config import LlmConfig
-from app.llm import build_client, write_request_capture, write_response_capture
+from app.llm import build_client, is_local_endpoint, server_root, write_request_capture, write_response_capture
 
 
 def _llm() -> LlmConfig:
@@ -58,6 +59,61 @@ def test_response_capture_handles_none_text(tmp_path):
     path = write_response_capture(tmp_path, _llm(), None)
     assert path is not None
     assert json.loads(path.read_text())["raw_text"] is None
+
+
+def test_is_local_endpoint():
+    for url in (
+        "http://localhost:8080",
+        "http://localhost:8080/v1",
+        "http://127.0.0.1:8080",
+        "http://LOCAL:8080",  # hostname is case-normalized
+        "http://local:8080",
+        "http://[::1]:8080",
+    ):
+        assert is_local_endpoint(url), url
+    for url in ("https://api.openai.com/v1", "http://gpu.tailnet:8080", "not a url", ""):
+        assert not is_local_endpoint(url), url
+
+
+def test_server_root_strips_version_segment():
+    assert server_root("http://localhost:8080") == "http://localhost:8080"
+    assert server_root("http://localhost:8080/v1") == "http://localhost:8080"
+    assert server_root("http://localhost:8080/v1beta/") == "http://localhost:8080"
+    assert server_root("http://localhost:8080/v1/chat") == "http://localhost:8080/v1/chat"
+
+
+def test_unload_posts_to_root_with_bearer(monkeypatch):
+    calls: list = []
+
+    class _Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, **kwargs):
+        calls.append((request, kwargs))
+        return _Response()
+
+    monkeypatch.setattr(llm_tools, "urlopen", fake_urlopen)
+    ok = llm_tools.unload(LlmConfig(base_url="http://localhost:8080/v1"))
+    assert ok
+    request, kwargs = calls[0]
+    assert request.full_url == "http://localhost:8080/unload"
+    assert request.get_method() == "POST"
+    assert request.get_header("Authorization") == "Bearer test"  # DEFAULT_LLM_API_KEY
+    assert kwargs["timeout"] > 0
+
+
+def test_unload_never_raises(monkeypatch):
+    def boom(request, **kwargs):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(llm_tools, "urlopen", boom)
+    assert llm_tools.unload(LlmConfig(base_url="http://localhost:8080")) is False
 
 
 def test_build_client_appends_v1_only_when_unversioned():

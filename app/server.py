@@ -24,6 +24,7 @@ import time
 import zipfile
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -134,6 +135,8 @@ def _run_workflow(registry: RunRegistry, request: Request, run: models.RunStatus
         log.removeHandler(handler)
         handler.close()
         worker.name = original_name
+        # the registry records are terminal by now: drop their progress record
+        progress.forget(run.id)
 
 
 def _invoke(workflow: str, root: Path, account: str, season: str, body: models.RunRequest) -> int:
@@ -276,7 +279,7 @@ def _optional_json(path: Path) -> dict[str, Any]:
     """Best-effort JSON dict load; corrupt/unreadable files degrade to {}."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+    except (ValueError, OSError) as exc:  # JSONDecodeError and UnicodeDecodeError alike
         log.warning("%s: unreadable (%s); treating as empty", path.name, exc)
         return {}
     return data if isinstance(data, dict) else {}
@@ -293,10 +296,7 @@ def _account_character(account_base: Path) -> str:
     for season_dir in sorted(account_base.iterdir() if account_base.is_dir() else []):
         if not (season_dir / "config.json").is_file():
             continue
-        try:
-            cfg = _optional_json(season_dir / "config.json")
-        except OSError:
-            continue
+        cfg = _optional_json(season_dir / "config.json")
         name = str(cfg.get("character_name") or "").strip()
         if name:
             return name
@@ -423,10 +423,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         delete/copy stay 409-busy; this is the shared release predicate that
         keeps the flag only while something is actually waiting or running.
         """
-        return any(
-            (item["account"], item["season"]) == key and item["status"] in ("pending", "running")
-            for item in app.state.queue
-        )
+        return any((item["account"], item["season"]) == key and item["status"] in ("pending", "running") for item in app.state.queue)
 
     @app.middleware("http")
     async def auth(request: Request, call_next: Any):  # type: ignore[no-untyped-def]
@@ -628,9 +625,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/copy",
         response_model=models.MessageResponse,
     )
-    async def copy_season(
-        account: str, season: str, body: models.SeasonCopyRequest, request: Request
-    ) -> models.MessageResponse:
+    async def copy_season(account: str, season: str, body: models.SeasonCopyRequest, request: Request) -> models.MessageResponse:
         """Duplicate a season without re-running the LLM (PLAN-UI phase 7).
 
         Copies config.json plus prompt/image/analysis dirs; audio/video and
@@ -668,13 +663,17 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 if src_dirs[key].is_dir():
                     shutil.copytree(src_dirs[key], dirs[key])
             shutil.copy2(src_dirs["base"] / "config.json", dirs["base"] / "config.json")
-            # season ids embed in artifact filenames (s01-e01.txt, acc-s01-song.mp3)
+            # season ids embed in artifact filenames (s01-e01.txt, acc-s01-song.mp3).
+            # list() the tree first (renaming during a lazy rglob can skip
+            # entries) and rewrite only the first token occurrence, so a name
+            # that already carries the target id is never rewritten twice
+            prefix = f"{src}-"
             for key in copy_dirs:
-                for path in dirs[key].rglob("*"):
-                    if not path.is_file():
+                for path in sorted(dirs[key].rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                    if not path.is_file() or prefix not in path.name:
                         continue
-                    if f"{src}-" in path.name:
-                        path.rename(path.with_name(path.name.replace(f"{src}-", f"{target}-")))
+                    rewritten = path.name.replace(prefix, f"{target}-", 1)
+                    path.rename(path.with_name(rewritten))
             # rewrite the copied config to the new season identity (the season
             # id itself lives in the directory name; song_file embeds it).
             # the replacement must match the rename loop above ("{src}-" ->
@@ -740,11 +739,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                             continue
                         # audio/analysis is JSON artefacts, not media: the
                         # include_analysis flag keeps exactly that subtree
-                        if (
-                            not include_manifest
-                            and arc.startswith(media_prefixes)
-                            and not (include_analysis and arc.startswith("audio/analysis/"))
-                        ):
+                        if not include_manifest and arc.startswith(media_prefixes) and not (include_analysis and arc.startswith("audio/analysis/")):
                             continue
                         if arc not in written:
                             written.add(arc)
@@ -768,6 +763,8 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         root = Path(app.state.project_root)
         for entry in sorted(root.glob("*/config.json")):
             account_name = entry.parent.name
+            if account_name.startswith("_") and not show_hidden:
+                continue  # same hidden-account rule as the projects listing
             summary = models.AccountSummary(account=account_name)
             for season_base in sorted(entry.parent.glob("*/config.json")):
                 summary.seasons += 1
@@ -782,9 +779,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 for value in (manifest.get("entries") or {}).values():
                     if isinstance(value, dict) and value.get("status") == "completed":
                         summary.videos_done += 1
-            summary.failed_runs = len(
-                [run for run in registry.snapshot() if run.account == account_name and run.status == "failed"]
-            )
+            summary.failed_runs = len([run for run in registry.snapshot() if run.account == account_name and run.status == "failed"])
             rows.append(summary)
         return rows
 
@@ -923,6 +918,10 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         dirs["audio"].mkdir(parents=True, exist_ok=True)
         dirs["image"].mkdir(parents=True, exist_ok=True)
         results: list[models.UploadResponse] = []
+        # validate every field BEFORE storing anything: a 400 in the middle of
+        # the store loop would leave earlier files on disk (and a persisted
+        # char-<stem> image is picked up by the thumbnail scan)
+        targets: list[tuple[str, UploadFile, Path]] = []
         for field, upload in items:
             if field not in ("audio", "image", "style_image", "watermark"):
                 msg = f"unknown upload field {field!r}: expected audio, image, style_image or watermark"
@@ -946,6 +945,8 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             else:
                 stem_style = Path(upload.filename or "").stem.strip() or "upload"
                 dst = dirs["image"] / f"style-{stem_style}{suffix}"
+            targets.append((field, upload, dst))
+        for field, upload, dst in targets:
             size = await _store_upload(upload, dst)
             results.append(models.UploadResponse(field=field, path=str(dst.relative_to(root)), size=size))
         return models.UploadListResponse(uploads=results)
@@ -1017,9 +1018,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/config",
         response_model=models.MessageResponse,
     )
-    async def put_season_config(
-        account: str, season: str, body: models.SeasonConfigRequest, request: Request
-    ) -> models.MessageResponse:
+    async def put_season_config(account: str, season: str, body: models.SeasonConfigRequest, request: Request) -> models.MessageResponse:
         dirs = _season_dirs(request, account, season)
         path = dirs["base"] / "config.json"
         try:
@@ -1058,14 +1057,16 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             except (TypeError, ValueError):
                 return fallback
 
+        # `or` (not a dict default): a stored null must read as "unset", never
+        # as the literal string "None"
         return {
-            "model": str(llm.get("model", config.DEFAULT_LLM_MODEL)),
-            "base_url": str(llm.get("base_url", config.DEFAULT_LLM_BASE_URL)),
-            "api_key": str(llm.get("api_key_fallback", "")),
-            "api_key_env": str(llm.get("api_key_env", config.DEFAULT_LLM_API_KEY_ENV)),
-            "device": str(data.get("device") or data.get("asr_device", config.DEFAULT_DEVICE)),
-            "ffmpeg_path": str(data.get("ffmpeg_path", config.DEFAULT_FFMPEG_PATH)),
-            "codec": str(codecs.get("codec", config.DEFAULT_CODEC_NAME)),
+            "model": str(llm.get("model") or config.DEFAULT_LLM_MODEL),
+            "base_url": str(llm.get("base_url") or config.DEFAULT_LLM_BASE_URL),
+            "api_key": str(llm.get("api_key_fallback") or ""),
+            "api_key_env": str(llm.get("api_key_env") or config.DEFAULT_LLM_API_KEY_ENV),
+            "device": str(data.get("device") or data.get("asr_device") or config.DEFAULT_DEVICE),
+            "ffmpeg_path": str(data.get("ffmpeg_path") or config.DEFAULT_FFMPEG_PATH),
+            "codec": str(codecs.get("codec") or config.DEFAULT_CODEC_NAME),
             "codec_hw": bool(codecs.get("hw", config.DEFAULT_CODEC_HW)),
             "codec_quality": _as_int(codecs.get("quality"), config.DEFAULT_CODEC_QUALITY),
         }
@@ -1082,8 +1083,10 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         codecs = data.get("codecs")
         llm = dict(llm) if isinstance(llm, dict) else {}
         codecs = dict(codecs) if isinstance(codecs, dict) else {}
-        # partial updates: every omitted field keeps the stored value
-        updates = body.model_dump(exclude_unset=True)
+        # partial updates: every omitted field keeps the stored value. An
+        # explicit null in the body counts as "not supplied" too, otherwise a
+        # null would be persisted and read back as the string "None"/False
+        updates = {key: value for key, value in body.model_dump(exclude_unset=True).items() if value is not None}
         for key in ("model", "base_url"):
             if key in updates:
                 llm[key] = updates[key]
@@ -1124,6 +1127,27 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         )
         return models.MessageResponse(message="saved settings (env overrides still win): llm + compute + codecs")
 
+    @app.post(f"{API_PREFIX}/settings/test", response_model=models.HealthResponse)
+    async def test_settings(body: models.SettingsRequest) -> models.HealthResponse:
+        """Reachability of the LLM the caller is looking at, drafted values included.
+
+        GET /health answers for the STORED config, so pressing "test connection"
+        after typing a new endpoint would report on the previous one. The same
+        partial-override rules as PUT /settings apply here, minus the write: an
+        omitted field keeps the stored value. A drafted endpoint/model wins over
+        the env override too, because it is what the caller asked to test; the
+        api key keeps its usual env-first resolution (LlmConfig.api_key).
+        """
+        try:
+            llm = config.load_project_config(Path(app.state.project_root)).llm
+        except (ConfigError, OSError, ValueError):
+            # no/broken project config: test the drafted values against the defaults
+            llm = config.LlmConfig()
+        drafted = {"model": body.model, "base_url": body.base_url, "api_key_fallback": body.api_key}
+        llm = replace(llm, **{name: value for name, value in drafted.items() if value is not None})
+        llm_ok = await asyncio.to_thread(llm_tools.ping, llm)
+        return models.HealthResponse(llm_reachable=llm_ok)
+
     @app.get(
         f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/status",
         response_model=models.SeasonStatus,
@@ -1139,9 +1163,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         manifest_entries: dict[str, Any] = {}
         if manifest_file.is_file():
             data = _optional_json(manifest_file)
-            manifest_entries = {
-                key: value for key, value in (data.get("entries") or {}).items() if isinstance(value, dict)
-            }
+            manifest_entries = {key: value for key, value in (data.get("entries") or {}).items() if isinstance(value, dict)}
         config_exists = (dirs["base"] / "config.json").is_file()
         # dlss freshness needs the season options; a missing/invalid config
         # simply reports every episode as not enhanced
@@ -1188,9 +1210,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                     )
                 )
         caption_files = sorted(dirs["prompt"].glob(f"{season}-e*.caption.txt"))
-        prompt_files = [
-            p for p in sorted(dirs["prompt"].glob(f"{season}-e*.txt")) if not p.name.endswith(".caption.txt")
-        ]
+        prompt_files = [p for p in sorted(dirs["prompt"].glob(f"{season}-e*.txt")) if not p.name.endswith(".caption.txt")]
         manifest_by_file = {}
         for value in manifest_entries.values():
             name = str(value.get("file", "") or "")
@@ -1226,28 +1246,18 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             "character": (dirs["image_analysis"] / "character.json").is_file(),
             "style": (dirs["image_analysis"] / "style.json").is_file(),
         }
-        image_files = [
-            p
-            for p in sorted(dirs["image"].glob("*"))
-            if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and p.is_file()
-        ]
+        image_files = [p for p in sorted(dirs["image"].glob("*")) if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and p.is_file()]
         # char.jpg + char-<stem>.jpg is ONE character (web upload + the copy
         # init makes from it): when a char-* exists, hide the bare char.* so
         # the image tab never shows the same picture twice
         has_char_prefixed = any(p.name.startswith("char-") for p in image_files)
-        images = [
-            {"name": p.name, "size": p.stat().st_size}
-            for p in image_files
-            if not (has_char_prefixed and p.name.split(".")[0] == "char")
-        ]
+        images = [{"name": p.name, "size": p.stat().st_size} for p in image_files if not (has_char_prefixed and p.name.split(".")[0] == "char")]
         from app import madmom as madmom_module
 
         asr_exists = any(dirs["asr"].glob("*-lyrics*.json"))
         # guides are complete only when the season bible AND every episode
         # guideline exist; partial sets keep the step red
-        guides_exist = (dirs["prompt"] / f"{season}-summary.json").is_file() and all(
-            (dirs["prompt"] / f"{season}-{ep.id}-summary.json").is_file() for ep in episodes
-        )
+        guides_exist = (dirs["prompt"] / f"{season}-summary.json").is_file() and all((dirs["prompt"] / f"{season}-{ep.id}-summary.json").is_file() for ep in episodes)
         return models.SeasonStatus(
             account=account,
             season=season,
@@ -1380,12 +1390,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
     async def queue_add(request: Request, body: models.QueueAddRequest) -> list[models.QueueItem]:
         _season_dirs(request, body.account, body.season)
         for item in app.state.queue:
-            if (
-                item["status"] == "pending"
-                and item["account"] == body.account
-                and item["season"] == body.season
-                and item["workflow"] == body.options.workflow
-            ):
+            if item["status"] == "pending" and item["account"] == body.account and item["season"] == body.season and item["workflow"] == body.options.workflow:
                 msg = f"{body.account}/{body.season} {body.options.workflow} is already queued"
                 raise HTTPException(status_code=409, detail=msg)
         app.state.queue.append(
@@ -1656,20 +1661,13 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/videos")
     async def list_videos(account: str, season: str, request: Request) -> list[dict[str, Any]]:
         dirs = _season_dirs(request, account, season)
-        rows = [
-            {"name": p.name, "size": p.stat().st_size, "modified": p.stat().st_mtime, "where": "final"}
-            for p in sorted(dirs["video"].glob("*.mp4"))
-        ]
+        rows = [{"name": p.name, "size": p.stat().st_size, "modified": p.stat().st_mtime, "where": "final"} for p in sorted(dirs["video"].glob("*.mp4"))]
         listed = {row["name"] for row in rows}
         raw_dir = dirs.get("raw")
         if raw_dir is not None and raw_dir.is_dir():
             # not-yet-finalized renders are listable too (same names as the
             # delivered files they will become)
-            rows += [
-                {"name": p.name, "size": p.stat().st_size, "modified": p.stat().st_mtime, "where": "raw"}
-                for p in sorted(raw_dir.glob("*.mp4"))
-                if p.name not in listed
-            ]
+            rows += [{"name": p.name, "size": p.stat().st_size, "modified": p.stat().st_mtime, "where": "raw"} for p in sorted(raw_dir.glob("*.mp4")) if p.name not in listed]
         return rows
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/videos/{{name}}")

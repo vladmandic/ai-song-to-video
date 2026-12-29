@@ -86,9 +86,7 @@ def episode_watermarked(
         return False
     provider = dirs[video_tools.RAW_DIR] / (file + PROVIDER_SUFFIX)
     try:
-        return file_sha256(raw) == data.get("output_sha256") and (
-            not provider.is_file() or file_sha256(provider) == data.get("provider_sha256")
-        )
+        return file_sha256(raw) == data.get("output_sha256") and (not provider.is_file() or file_sha256(provider) == data.get("provider_sha256"))
     except OSError:
         return False
 
@@ -155,11 +153,7 @@ def burn_watermark(
     alpha = ""
     if opacity < 1.0:
         alpha = f"[1:v]format=rgba,colorchannelmixer=aa={opacity}[wm0];"
-    vf = (
-        f"{alpha}{'[wm0]' if alpha else '[1:v]'}[0:v]"
-        f"scale2ref=w='{width}':h=-2:flags=lanczos[wm][mv];"
-        f"[mv][wm]overlay={x}:{y}"
-    )
+    vf = f"{alpha}{'[wm0]' if alpha else '[1:v]'}[0:v]scale2ref=w='{width}':h=-2:flags=lanczos[wm][mv];[mv][wm]overlay={x}:{y}"
     encoder, _ = ffmpeg_tools.dlss_encode()
     ffmpeg_tools.run(
         [
@@ -279,8 +273,7 @@ def watermark_episode(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="socials watermark",
-        description="Burn the watermark into the season's raw renders "
-        "(normally run as the first step of the finalize workflow)",
+        description="Burn the watermark into the season's raw renders (normally run as the first step of the finalize workflow)",
     )
     parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
     parser.add_argument("--account", required=True)
@@ -301,6 +294,17 @@ def main(argv: list[str] | None = None) -> int:
         log.info("watermark disabled for %s/%s; nothing to do", args.account, args.season)
         return 0
     dirs = season_dirs(Path(args.project_root), args.account, args.season)
+    # the project-level ffmpeg path + codec settings apply process-wide, exactly
+    # like the finalize workflow does before it burns: without them a standalone
+    # run uses PATH ffmpeg and the default codec, so the same season produces a
+    # different intermediate than the finalize pass would
+    try:
+        project_cfg = config.load_project_config(Path(args.project_root))
+    except (ConfigError, OSError, ValueError):
+        project_cfg = None
+    if project_cfg is not None:
+        ffmpeg_tools.set_tool_path(project_cfg.ffmpeg_path)
+        ffmpeg_tools.set_codecs(project_cfg.codecs)
     selected = video_tools.parse_episodes_filter(args.episodes)
     if not selected:
         # empty filter = every episode, like the other workflows: fall back to

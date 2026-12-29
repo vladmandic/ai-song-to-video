@@ -74,6 +74,7 @@ DEFAULT_ASPECT_RATIO = "9:16"
 # directly on this machine (app/tela.py)
 VIDEO_BACKENDS = ("online", "local")
 DEFAULT_VIDEO_BACKEND = "online"
+VIDEO_BACKEND_LOCAL = "local"  # the only backend that bypasses the provider API
 # local-backend sub-modes (app/tela.py): "serve" boots a `tela serve` daemon
 # once per run and submits every episode to it; "render" runs `tela render`
 # directly for each episode
@@ -252,9 +253,19 @@ class LlmConfig:
         return asdict(self)
 
     @staticmethod
-    def from_dict(data: dict[str, Any]) -> LlmConfig:
+    def from_dict(data: dict[str, Any], path: Path | None = None) -> LlmConfig:
+        """Load an llm block; unknown fields are dropped, mistyped ones fail.
+
+        Without the type check a hand-edited `"base_url": 8080` sails through
+        and blows up much later inside urlsplit(), far from the offending file.
+        """
         known = {f.name for f in fields(LlmConfig)}
-        return LlmConfig(**{k: v for k, v in data.items() if k in known})
+        extra = {k: v for k, v in data.items() if k in known}
+        for name, value in extra.items():
+            if not isinstance(value, str):
+                msg = f"'{name}' must be a str, got {type(value).__name__}"
+                raise ConfigError(f"{path}: {msg}" if path else msg)
+        return LlmConfig(**extra)
 
 
 @dataclass
@@ -379,11 +390,7 @@ def load_project_config(root: Path) -> ProjectConfig:
     llm = LlmConfig.from_dict(data.get("llm", {})).apply_env_overrides()
     # renamed from asr_device (docs/PLAN-7.md): the legacy key and the
     # SOCIALS_ASR_DEVICE env var still resolve so old configs keep working
-    device = (
-        os.environ.get("SOCIALS_DEVICE")
-        or os.environ.get("SOCIALS_ASR_DEVICE")
-        or str(data.get("device") or data.get("asr_device", ""))
-    )
+    device = os.environ.get("SOCIALS_DEVICE") or os.environ.get("SOCIALS_ASR_DEVICE") or str(data.get("device") or data.get("asr_device", ""))
     ffmpeg_path = os.environ.get("SOCIALS_FFMPEG_PATH") or str(data.get("ffmpeg_path", ""))
     codecs = CodecConfig.from_dict(data.get("codecs", {}), path)
     return ProjectConfig(
@@ -465,7 +472,6 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
         "provider_model",
         "resolution",
         "aspect_ratio",
-        "theme",
         "prompt_hints",
         "character_name",
         "system_instructions",

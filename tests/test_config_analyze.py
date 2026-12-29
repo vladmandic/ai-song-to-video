@@ -1,6 +1,7 @@
 """Unit tests for pure logic: ids, names, timecodes, JSON validation (PLAN-1/2)."""
 
 import json
+import os
 
 import pytest
 from app.analyze import snap_to_cuts, summarize_ebur128, validate_episodes, validate_insights
@@ -237,9 +238,7 @@ def test_parse_telemetry_section() -> None:
         "phase correlation samples=1234 min=-1.000 max=1.000 avg=0.812\n",
     )
     assert phase == {"samples": 1234, "min": -1.0, "max": 1.0, "avg": 0.812}
-    time_domain = _parse_telemetry_section(
-        "time_domain", "rms_level: -21.6 dB\npeak_level: -1.2 dB\ncrest_factor: 20.4 dB\n"
-    )
+    time_domain = _parse_telemetry_section("time_domain", "rms_level: -21.6 dB\npeak_level: -1.2 dB\ncrest_factor: 20.4 dB\n")
     assert time_domain == {"rms_level_db": -21.6, "peak_level_db": -1.2, "crest_factor_db": 20.4}
     spectral = _parse_telemetry_section("spectral", "centroid: avg=3664.63 max=4050.56\nflux: avg=12.5 max=99.0\n")
     assert spectral == {
@@ -354,10 +353,7 @@ def test_validate_style() -> None:
 
 
 def test_summarize_ebur128() -> None:
-    text = (
-        "[Parsed_ebur128] t: 0.1 TARGET:-23 LUFS    M:-23.4 S:-120.7 I: -37.0 LUFS\n"
-        "[Parsed_ebur128] t: 0.2 TARGET:-23 LUFS    M:-19.1 S:-23.4 I: -28.0 LUFS\n"
-    )
+    text = "[Parsed_ebur128] t: 0.1 TARGET:-23 LUFS    M:-23.4 S:-120.7 I: -37.0 LUFS\n[Parsed_ebur128] t: 0.2 TARGET:-23 LUFS    M:-19.1 S:-23.4 I: -28.0 LUFS\n"
     summary = summarize_ebur128(text)
     assert "samples=2" in summary
     assert "min=-23.4" in summary
@@ -481,6 +477,67 @@ def test_place_and_clean_removes_superseded_extension(tmp_path) -> None:
     assert placed.name == "wm-mark.png"
     assert (image_dir / "wm-mark.jpg").exists() is False  # superseded copy removed
     assert placed.exists()
+
+
+def test_place_and_clean_cleans_for_an_externally_sourced_artwork(tmp_path) -> None:
+    """A leftover duplicate is dropped even when the source lives elsewhere."""
+    from app.init import _place_and_clean
+
+    image_dir = tmp_path / "image"
+    image_dir.mkdir()
+    outside = tmp_path / "uploads"
+    outside.mkdir()
+    # a transparent png arrives from outside; image/ still holds the old jpg copy
+    (image_dir / "char-mark.jpg").write_bytes(b"old-jpeg")
+    src = outside / "char-mark.png"
+    src.write_bytes(b"new-png")
+
+    def passthrough(source, dst):  # no-op convert: only the dedupe matters here
+        dst.write_bytes(source.read_bytes())
+        return dst
+
+    placed = _place_and_clean(src, image_dir, "char", passthrough, keep_png=True)
+    assert placed.name == "char-mark.png"
+    assert (image_dir / "char-mark.jpg").exists() is False
+    assert src.exists()  # the uploaded original is never touched
+
+
+def test_image_analysis_freshness_tracks_removals(tmp_path) -> None:
+    """Recorded image shas invalidate on replace AND on removal; no sidecar falls back."""
+    from app.analyze_image import analysis_is_fresh, record_sources
+
+    image_dir = tmp_path / "image"
+    image_dir.mkdir()
+    analysis = image_dir / "analysis"
+    analysis.mkdir()
+    artifact = analysis / "character.json"
+    artifact.write_text("{}", encoding="utf-8")
+    first = image_dir / "char-a.png"
+    first.write_bytes(b"a")
+    second = image_dir / "char-b.png"
+    second.write_bytes(b"b")
+    images = [first, second]
+    # the artifact is the newest file: an mtime-only rule calls it fresh
+    future = artifact.stat().st_mtime + 60
+    os.utime(artifact, (future, future))
+
+    # no sidecar yet: the legacy mtime rule decides
+    assert analysis_is_fresh(artifact, images) is True
+
+    # a replaced image is invisible to mtimes yet caught by the recorded shas
+    record_sources(artifact, images)
+    assert analysis_is_fresh(artifact, images) is True
+    second.write_bytes(b"b-changed")
+    assert analysis_is_fresh(artifact, images) is False
+
+    # a removed image is invisible to mtimes and caught by the recorded shas
+    record_sources(artifact, images)
+    second.unlink()
+    assert analysis_is_fresh(artifact, [first]) is False
+    assert future >= first.stat().st_mtime  # the old rule would still have passed
+
+    # a missing artifact is never fresh
+    assert analysis_is_fresh(analysis / "missing.json", [first]) is False
 
 
 def test_init_request_episodes_auto() -> None:

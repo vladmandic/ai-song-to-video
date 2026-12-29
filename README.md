@@ -83,6 +83,9 @@ A CLI, REST API and Web client manage the whole pipeline.
 
 - Analyzes character and style images to create a "series bible" for the
   season
+- Every analysis writes a `<name>.sha` sidecar (`character.sha`, `style.sha`)
+  recording the sha256 of the images it was built from, so replacing, editing
+  or removing an image invalidates it; `--force` re-analyzes
 
 ### Guides
 
@@ -158,6 +161,10 @@ A CLI, REST API and Web client manage the whole pipeline.
   payload) is captured in the episode's wire-request sidecar
 - Local mode ignores the reference-audio options (tela generates its own
   audio) and warns when the `tela` binary is not on PATH
+- When both the LLM endpoint and the render backend are local, the LLM is
+  asked to unload its weights (`POST /unload` on the server root) right
+  before a local render so the two do not contend for VRAM; a failed
+  unload only logs and the render proceeds
 - Optionally sends each episode's song segment as a
   reference audio (`@sound`)
 - Tracks progress in the video manifest; the raw renders stay in
@@ -334,6 +341,9 @@ JSON request sent to the video provider — and plays finished videos.
 - LLM endpoint resolution: project config first, then env overrides:
   `SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY` (wins over the stored
   fallback), `SOCIALS_LLM_MODEL`.
+- "test connection" in the settings UI (`POST /api/v1/settings/test`) tests
+  the endpoint/model currently in the form, not the stored config; a drafted
+  value wins over the env override for that one check.
 - Provider keys via environment (e.g. `PIXVERSE_API_KEY`).
 - API auth is off by default; set `SOCIALS_API_KEY` to require a bearer
   token on all endpoints except `/health`.

@@ -183,6 +183,18 @@ def clamp_duration(episode_duration: float) -> int:
     return clamped
 
 
+def episode_video_duration(source: list[dict[str, Any]], cfg: Any) -> int:
+    """Clamped duration for one episode from its episodes.json span.
+
+    Falls back to the configured target when the entry carries no numeric
+    start/end (a hand-edited or partial episodes file): indexing the raw keys
+    directly would raise KeyError and fail the whole run.
+    """
+    if source and all(isinstance(source[0].get(key), (int, float)) for key in ("start", "end")):
+        return clamp_duration(float(source[0]["end"]) - float(source[0]["start"]))
+    return clamp_duration(cfg.episode_duration)
+
+
 def parse_episodes_filter(text: str) -> list[str]:
     """'e01,e03' -> ['e01', 'e03']; empty/blank yields []."""
     ids = [config.validate_episode(part.strip()) for part in text.split(",") if part.strip()]
@@ -296,8 +308,7 @@ def build_audio_references(
     for ref_name, _path, duration in clips:
         if duration > AUDIO_TOTAL_MAX_SECONDS:
             log.warning(
-                "audio reference @%s is %.1fs; the provider caps every audio "
-                "reference clip at %.0fs (attempting anyway)",
+                "audio reference @%s is %.1fs; the provider caps every audio reference clip at %.0fs (attempting anyway)",
                 ref_name,
                 duration,
                 AUDIO_TOTAL_MAX_SECONDS,
@@ -880,12 +891,7 @@ def plan_jobs(
         # a completed entry whose artifact was deleted (or whose file field is
         # empty) must also regenerate, not skip
         missing_render = entry.status == "completed" and not entry_is_current(entry, sha, dirs)
-        if (
-            not force
-            and not preview_stale
-            and not missing_render
-            and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha))
-        ):
+        if not force and not preview_stale and not missing_render and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha)):
             log.info("%s: up to date (skip; --force to redo)", episode)
             continue
         jobs.append(EpisodeJob(episode, sha_source, force=force or preview_stale or missing_render))
@@ -913,6 +919,9 @@ def run_episode(
     """
     entry = manifest.entry(episode)
     sha = prompt_sha256(prompt_file)
+    # the sha an interrupted render was made from: adopting its raw file is only
+    # correct while the prompt has not changed underneath it
+    prior_sha = entry.prompt_sha256
     stale = needs_generation(entry, sha)
     entry.provider = cfg.provider
     entry.model = cfg.provider_model
@@ -930,7 +939,7 @@ def run_episode(
     # sha is compared against the manifest)
     body = prompt_body_text(prompt_file) + sound_direction_note(cfg)
     source = [e for e in episodes if e.get("id") == episode]
-    duration = clamp_duration(source[0]["end"] - source[0]["start"]) if source else clamp_duration(cfg.episode_duration)
+    duration = episode_video_duration(source, cfg)
     quality = PREVIEW_QUALITY if preview else cfg.resolution
 
     # trim the full-song vocals stem down to this episode's full window; the
@@ -954,13 +963,7 @@ def run_episode(
     # it completed (an unexpected error after the raw file was written): adopt
     # that raw render instead of re-spending credits on a fresh generation
     raw_path = dirs[RAW_DIR] / video_name(cfg, episode)
-    adopt_raw = (
-        not force
-        and entry.status == "pending"
-        and entry.request_id is not None
-        and entry.preview == preview
-        and raw_path.is_file()
-    )
+    adopt_raw = not force and entry.status == "pending" and entry.request_id is not None and entry.preview == preview and prior_sha == sha and raw_path.is_file()
     if adopt_raw:
         entry.file = raw_path.name
         entry.status = "completed"
@@ -1054,6 +1057,9 @@ def run_local_episode(
     """
     entry = manifest.entry(episode)
     sha = prompt_sha256(prompt_file)
+    # see run_episode: an adopted render is only valid for the prompt it was
+    # rendered from
+    prior_sha = entry.prompt_sha256
     stale = needs_generation(entry, sha)
     entry.provider = tela.TELA_PROVIDER
     entry.model = cfg.tela_checkpoint
@@ -1074,18 +1080,13 @@ def run_local_episode(
     render_prompt.write_text(body, encoding="utf-8")
 
     source = [e for e in episodes if e.get("id") == episode]
-    duration = clamp_duration(source[0]["end"] - source[0]["start"]) if source else clamp_duration(cfg.episode_duration)
+    duration = episode_video_duration(source, cfg)
 
     raw_path = dirs[RAW_DIR] / video_name(cfg, episode)
     # an earlier local run may have written the render but died before marking
     # it completed: adopt that file instead of rendering again
-    if (
-        not force
-        and entry.status == "pending"
-        and entry.wire_request
-        and entry.preview == preview
-        and raw_path.is_file()
-    ):
+    interrupted = not force and entry.status == "pending" and entry.wire_request and entry.preview == preview
+    if interrupted and prior_sha == sha and raw_path.is_file():
         entry.file = raw_path.name
         entry.status = "completed"
         entry.finished_at = _iso_now()
@@ -1164,7 +1165,7 @@ def video(
     cfg = load_season_config(root, account, config.validate_season(season))
     # local backend (docs/PLAN-10.md): render with the tela binary instead of
     # the client submodule's provider API
-    local = getattr(cfg, "video_backend", "online") == "local"
+    local = tela.is_local(cfg)
     # story seasons have no song/vocals stems to reference
     story = getattr(cfg, "mode", "audio") == "story"
     if local:
@@ -1263,6 +1264,11 @@ def video(
             done += 1
             progress.report(done, steps, f"{episode} up to date")
     if jobs:
+        # contention check (docs/PLAN-10.md): local LLM endpoint + local
+        # render backend means one box shares its memory between both -> ask
+        # the LLM server to unload its weights right before the render step
+        if local and llm_tools.is_local_endpoint(project_cfg.llm.base_url):
+            llm_tools.unload(project_cfg.llm)
         # local backend renders on a single GPU: one episode at a time
         workers = 1 if local else min(MAX_WORKERS, len(jobs))
         if local:
@@ -1282,7 +1288,13 @@ def video(
         serve_server: Any = None
         if local and getattr(cfg, "tela_mode", "serve") == "serve":
             serve_server = tela.ServeServer(cfg)
-            serve_server.start()
+            try:
+                serve_server.start()
+            except Exception:
+                # a daemon that dies at boot must not leak its client/log handle:
+                # the `finally` below only protects an already-started server
+                serve_server.close()
+                raise
 
         def run_job(job: EpisodeJob) -> bool:
             nonlocal done

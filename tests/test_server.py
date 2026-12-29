@@ -317,6 +317,38 @@ class TestEndpoints:
         assert body["codec"] == "x265"
         assert body["codec_quality"] == 7
 
+    def test_settings_test_uses_the_drafted_values(self, client: TestClient, monkeypatch):
+        """/settings/test reports on the rendered form, not on the stored config.
+
+        /health answers for the STORED llm block, so "test connection" after
+        typing a new endpoint would otherwise report on the previous one.
+        """
+        from app import llm as llm_tools
+
+        for name in ("SOCIALS_LLM_BASE_URL", "SOCIALS_LLM_MODEL"):
+            monkeypatch.delenv(name, raising=False)
+        client.put("/api/v1/settings", json={"model": "stored-model", "base_url": "http://stored:8080"})
+        seen: list[llm_tools.LlmConfig] = []
+
+        def fake_ping(llm: llm_tools.LlmConfig, timeout_s: float = 5.0) -> bool:
+            seen.append(llm)
+            return True
+
+        monkeypatch.setattr(llm_tools, "ping", fake_ping)
+
+        response = client.post("/api/v1/settings/test", json={"model": "drafted-model", "base_url": "http://drafted:1234"})
+        assert response.status_code == 200
+        assert response.json()["llm_reachable"] is True
+        assert seen[-1].model == "drafted-model"
+        assert seen[-1].base_url == "http://drafted:1234"
+        # the stored config is left alone: testing is not a save
+        assert client.get("/api/v1/settings").json()["model"] == "stored-model"
+
+        # an omitted field keeps its stored value
+        client.post("/api/v1/settings/test", json={"base_url": "http://drafted:1234"})
+        assert seen[-1].model == "stored-model"
+        assert seen[-1].base_url == "http://drafted:1234"
+
     def test_settings_env_wins_over_stored_ffmpeg_path(self, project: Path, client: TestClient, monkeypatch):
         from app import ffmpeg as ffmpeg_tools
 
@@ -475,9 +507,7 @@ class TestRunTrigger:
 
         seen: list[str] = []
 
-        def fake_captions(
-            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
-        ) -> int:
+        def fake_captions(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
             seen.append(f"{account}/{season}:{force}")
             return 0
 
@@ -586,9 +616,7 @@ class TestRunTrigger:
         gate = threading.Event()
         deadline = time.monotonic() + 5.0
 
-        def fake_captions(
-            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
-        ) -> int:
+        def fake_captions(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
             while not gate.is_set() and time.monotonic() < deadline:
                 time.sleep(0.02)
             ran.append(progress.current() or "?")
@@ -727,9 +755,7 @@ class TestPhase7Endpoints:
 
         listed = client.get("/api/v1/projects/acc/seasons/s01/videos")
         assert listed.status_code == 200
-        assert listed.json() == [
-            {"name": "s01-e01.mp4", "size": 6, "where": "raw", "modified": listed.json()[0]["modified"]}
-        ]
+        assert listed.json() == [{"name": "s01-e01.mp4", "size": 6, "where": "raw", "modified": listed.json()[0]["modified"]}]
         served = client.get("/api/v1/projects/acc/seasons/s01/videos/s01-e01.mp4")
         assert served.status_code == 200
         assert served.content == b"render"
@@ -923,9 +949,7 @@ class TestQueue:
 
         order: list[str] = []
 
-        def fake_captions(
-            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
-        ) -> int:
+        def fake_captions(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
             order.append(f"{account}/{season}")
             return 0
 
@@ -989,9 +1013,7 @@ class TestQueue:
 
         seen: list[str] = []
 
-        def fake_captions(
-            root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = ""
-        ) -> int:
+        def fake_captions(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
             seen.append(f"{account}/{season}")
             return 0
 
@@ -1047,9 +1069,7 @@ class TestApiModels:
         # (0, 600] like config._validate_season_fields: the UI must be able to
         # PUT what the config itself accepts
         assert InitRequest(season="s01", audio="a", image="b", episode_duration=120).episode_duration == 120
-        season = SeasonConfigRequest(
-            provider="p", provider_model="m", resolution="1080p", aspect_ratio="9:16", episode_duration=600
-        )
+        season = SeasonConfigRequest(provider="p", provider_model="m", resolution="1080p", aspect_ratio="9:16", episode_duration=600)
         assert season.episode_duration == 600
         with pytest.raises(ValidationError):
             InitRequest(season="s01", audio="a", image="b", episode_duration=601)

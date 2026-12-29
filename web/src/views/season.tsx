@@ -95,7 +95,14 @@ export function SeasonView(props: SeasonViewProps) {
       const trackedId = liveRunId.value;
       const mine = trackedId ? fresh.runs.find((r) => r.id === trackedId) : undefined;
       let next: RunStatus | null = null;
-      if (inFlight) {
+      // the run the user attached (workspace chain, videos tab, dlss tab) wins
+      // over any other in-flight run: otherwise the next tick displaces it with
+      // the queue's run and the pane's stop button cancels the wrong one while
+      // the chain keeps submitting
+      const mineActive = mine && activeRunOf([mine]);
+      if (mine && mineActive) {
+        next = mine;
+      } else if (inFlight) {
         next = inFlight;
       } else if (mine && (!liveRun.value || mine.finished_at !== liveRun.value.finished_at)) {
         next = mine; // the followed run just finished: keep its outcome
@@ -203,6 +210,24 @@ export function SeasonView(props: SeasonViewProps) {
     // cannot see that, hence the disable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveRunId.value, props.account, props.season, status, setLiveState, reload]);
+
+  // slow heartbeat: the fast poller above is pinned to the tracked run and
+  // stops once it goes terminal, so a run started from another tab/browser
+  // would never be adopted into this pane. Adopt in-flight runs from here.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const tracked = liveRun.value;
+      if (tracked && !isTerminal(tracked)) return; // the fast poller covers it
+      api
+        .seasonStatus(props.account, props.season)
+        .then((fresh) => {
+          status.value = fresh;
+          if (activeRunOf(fresh.runs)) setLiveState(fresh);
+        })
+        .catch(() => undefined); // offline/blip: the next tick tries again
+    }, 10000);
+    return () => window.clearInterval(id);
+  }, [props.account, props.season, status, setLiveState]);
 
   /** Wait until run *id* reaches a terminal state by polling the server
    *  directly. The live status signal cannot drive this: App keys SeasonView
@@ -338,8 +363,22 @@ export function SeasonView(props: SeasonViewProps) {
       {tab === "audio" ? <AudioTab status={s} /> : null}
       {tab === "asr" ? <AsrTab status={s} /> : null}
       {tab === "image" ? <ImageTab status={s} /> : null}
-      {tab === "guides" ? <GuidesTab status={s} reload={reload} /> : null}
-      {tab === "prompts" ? <PromptsTab status={s} reload={reload} /> : null}
+      {tab === "guides" ? (
+        <GuidesTab
+          status={s}
+          reload={reload}
+          liveRun={liveRun.value}
+          setLiveRun={setLiveRun}
+        />
+      ) : null}
+      {tab === "prompts" ? (
+        <PromptsTab
+          status={s}
+          reload={reload}
+          liveRun={liveRun.value}
+          setLiveRun={setLiveRun}
+        />
+      ) : null}
       {tab === "videos" ? (
         <VideosTab
           status={s}
@@ -666,6 +705,7 @@ function WorkspaceTab(props: {
         account={s.account}
         season={s.season}
         include={include}
+        pipeline={pipes}
         options={{
           force,
           preview,
@@ -734,6 +774,10 @@ function QueueCard(props: {
   account: string;
   season: string;
   include: Record<string, boolean>;
+  /** the season's pipeline in order: the queue drains serially, so the selected
+   *  steps must be enqueued in PIPELINE order, not in the order the pills
+   *  happened to be clicked */
+  pipeline: Workflow[];
   options: {
     force: boolean;
     preview: boolean;
@@ -783,7 +827,7 @@ function QueueCard(props: {
   }
 
   function enqueueSelected() {
-    const steps = (Object.keys(props.include) as Workflow[]).filter((w) => props.include[w]);
+    const steps = props.pipeline.filter((w) => props.include[w]);
     if (!steps.length) return;
     void act(async () => {
       for (const w of steps) {
@@ -2780,6 +2824,13 @@ function AsrTab(props: { status: SeasonStatus }) {
     });
   };
 
+  /** The master slider reflects the whole mix, not whichever stem happens to
+   *  sort first: binding it to stems[0] made the master snap to 0 when the
+   *  first stem was muted and silently un-mute it when the master was dragged. */
+  const masterVolume = stems.length
+    ? Math.min(...stems.map((path) => stemVolumes[path] ?? 1))
+    : 1;
+
   // seek by clicking/dragging anywhere on a stem image (x = track time)
   const stemFraction = duration > 0 ? currentTime / duration : 0;
   const stemSeekFrom = (event: { clientX: number; currentTarget: HTMLElement }) => {
@@ -2831,7 +2882,7 @@ function AsrTab(props: { status: SeasonStatus }) {
           playing={playing}
           currentTime={currentTime}
           duration={duration}
-          volume={stemVolumes[stems[0]] ?? 1}
+          volume={masterVolume}
           onToggle={togglePlay}
           onVolume={setMasterVolume}
           hint="stems play synchronized — click or drag a stem image to move position"
@@ -3245,6 +3296,12 @@ function PromptSegments(props: { body: string }) {
   const parsed = parsePromptSegments(props.body);
   // index of the cut block flashed after a timeline-segment click (-1: none)
   const [flash, setFlash] = useState(-1);
+  const flashTimerRef = useRef(0);
+  // one timer at a time, and none left firing into an unmounted view
+  useEffect(
+    () => () => window.clearTimeout(flashTimerRef.current),
+    []
+  );
   if (!parsed) {
     return (
       <div class="textpanel mono prompt-body">
@@ -3272,7 +3329,8 @@ function PromptSegments(props: { body: string }) {
   const jump = (i: number) => {
     document.getElementById(`prompt-cut-${i}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
     setFlash(i);
-    window.setTimeout(() => setFlash(-1), 1300);
+    window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setFlash(-1), 1300);
   };
   return (
     <>
@@ -3481,8 +3539,16 @@ function EpisodeTable(props: {
  * guideline of the selected episode - both hand-editable before prompts run -
  * plus the guideline LLM request capture.
  */
-function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
+function GuidesTab(props: {
+  status: SeasonStatus;
+  reload: () => void;
+  liveRun: RunStatus | null;
+  setLiveRun: (r: RunStatus | null) => void;
+}) {
   const s = props.status;
+  // a guides run outlives this tab's mount (switching tabs resets the local
+  // busy state); the module-scope live run is what actually blocks a second one
+  const runBusy = Boolean(props.liveRun && !isTerminal(props.liveRun));
   const [selected, setSelected] = useState<string>("");
   const [cfg, setCfg] = useState<SeasonConfig | null>(null);
   const [summaryRaw, setSummaryRaw] = useState("");
@@ -3608,6 +3674,15 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
     };
   }
 
+  /** Did anything this tab saves change since *saved*? Comparing only the
+   *  three text fields used to miss the story tone/direction/arc fields and
+   *  the tweak ranges, which feed the prompts LLM just the same. */
+  function guidesChanged(saved: SeasonConfig, current: SeasonConfig) {
+    const before = guidesKeys(saved) as Record<string, unknown>;
+    const after = guidesKeys(current) as Record<string, unknown>;
+    return Object.keys(before).some((key) => before[key] !== after[key]);
+  }
+
   /** The prompt-steering text fields do not affect the guides themselves, so
    *  saving them must not re-run the guides LLM. */
   async function saveTextInputs() {
@@ -3634,6 +3709,7 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
     try {
       if (cfg) await api.putSeasonConfig(s.account, s.season, guidesKeys(cfg));
       const run0 = await api.startRun(s.account, s.season, { workflow: "guides", force: true });
+      props.setLiveRun(run0);
       const final = await pollRun(run0.id, undefined, 1500);
       // a failed run must surface here too: silently clearing "busy" would
       // look like success and hide the LLM error
@@ -3801,11 +3877,7 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
               </div>,
             ]
           : null}
-        {cfg &&
-        lastSaved !== null &&
-        (lastSaved.prompt_hints !== cfg.prompt_hints ||
-          lastSaved.system_instructions !== cfg.system_instructions ||
-          lastSaved.prompt_instructions !== cfg.prompt_instructions) ? (
+        {cfg && lastSaved !== null && guidesChanged(lastSaved, cfg) ? (
           <p class="muted">
             hints/instructions changed since last save - regenerate prompts and
             captions so they use the new text.
@@ -3824,7 +3896,7 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
           </button>
           <button
             class="ico-btn"
-            disabled={Boolean(busy) || !cfg || !s.analysis_exists}
+            disabled={Boolean(busy) || runBusy || !cfg || !s.analysis_exists}
             onClick={regenerateGuides}
             title="save the ranges and text inputs above and regenerate every guide"
           >
@@ -3990,8 +4062,15 @@ function GuidesTab(props: { status: SeasonStatus; reload: () => void }) {
  * artifacts and the director LLM request captures. The guides (bible +
  * per-episode guidelines) live on the guides tab; prompts consume them.
  */
-function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
+function PromptsTab(props: {
+  status: SeasonStatus;
+  reload: () => void;
+  liveRun: RunStatus | null;
+  setLiveRun: (r: RunStatus | null) => void;
+}) {
   const s = props.status;
+  // same contract as GuidesTab/VideosTab: the live run blocks a second one
+  const runBusy = Boolean(props.liveRun && !isTerminal(props.liveRun));
   const [selected, setSelected] = useState<string>("");
   const [promptText, setPromptText] = useState("");
   const [captionText, setCaptionText] = useState("");
@@ -4070,6 +4149,7 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
         episodes: episode,
         force: true,
       });
+      props.setLiveRun(promptRun);
       const first = await pollRun(promptRun.id, undefined, 1500);
       if (first.status !== "succeeded") {
         throw new Error(`${episode}: ${first.error || first.status}`);
@@ -4079,6 +4159,7 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
         episodes: episode,
         force: true,
       });
+      props.setLiveRun(captionRun);
       const second = await pollRun(captionRun.id, undefined, 1500);
       if (second.status !== "succeeded") {
         throw new Error(`${episode}: ${second.error || second.status}`);
@@ -4114,6 +4195,7 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
     setError("");
     try {
       const run0 = await api.startRun(s.account, s.season, { workflow: kind, force: true });
+      props.setLiveRun(run0);
       const final = await pollRun(run0.id, undefined, 1500);
       // a failed run must surface here too (same contract as regenerateGuides)
       if (final.status !== "succeeded") throw new Error(final.error || `${kind} run ${final.status}`);
@@ -4163,7 +4245,7 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
           <>
             <button
               class="ico-btn small"
-              disabled={Boolean(busy)}
+              disabled={Boolean(busy) || runBusy}
               title="re-create this episode's prompt and caption"
               onClick={(e) => {
                 e.stopPropagation();
@@ -4194,7 +4276,7 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
       {selected ? (
         <Card title="prompt" icon={<Icon glyph={Ico.text} />}>
           <div class="row" style={{ margin: "0 0 10px" }}>
-            <button class="ico-btn" disabled={Boolean(busy)} onClick={() => regenerate("prompts")}>
+            <button class="ico-btn" disabled={Boolean(busy) || runBusy} onClick={() => regenerate("prompts")}>
               <Icon glyph={Ico.refresh} />
               {busy === "prompts" ? "regenerating…" : "regenerate prompt"}
             </button>
@@ -4242,7 +4324,7 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
       {selected ? (
         <Card title="caption" icon={<Icon glyph={Ico.text} />}>
           <div class="row" style={{ margin: "0 0 10px" }}>
-            <button class="ico-btn" disabled={Boolean(busy)} onClick={() => regenerate("caption")}>
+            <button class="ico-btn" disabled={Boolean(busy) || runBusy} onClick={() => regenerate("caption")}>
               <Icon glyph={Ico.refresh} />
               {busy === "caption" ? "regenerating…" : "regenerate caption"}
             </button>
@@ -4565,11 +4647,11 @@ function VideosTab(props: {
 
   // blob-fetch playback under bearer auth (a <video src> can't send headers)
   useEffect(() => {
+    setVideoSrc("");
+    setVideoError("");
     if (!playing) return;
     let cancelled = false;
     let objectUrl = "";
-    setVideoSrc("");
-    setVideoError("");
     api
       .fetchVideoBlobUrl(s.account, s.season, playing)
       .then((url) => {
@@ -4586,6 +4668,11 @@ function VideosTab(props: {
     return () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
+      // the revoked URL is dead: clearing it here (not only at the start of the
+      // next run) keeps <video src> from pointing at a revoked blob when the
+      // user hides and re-opens the player for the same file
+      setVideoSrc("");
+      setVideoError("");
     };
   }, [playing, s.account, s.season]);
 
@@ -5037,23 +5124,19 @@ function DlssTab(props: {
 
   /** The ops string is the chain and its characters are the slots: slot i
    *  picks which op runs at stage i (left first). Picking an op that is
-   *  already scheduled elsewhere removes the later duplicate, so the chain
-   *  never repeats a stage. */
+   *  already scheduled elsewhere SWAPS the two stages, so the chain keeps its
+   *  length and membership (filtering the duplicate out silently dropped a
+   *  stage and re-labelled the slots behind it). */
   function setSlot(index: number, op: string) {
     if (!cfg) return;
     const slots = [0, 1, 2].map((i) => cfg.dlss_ops[i] ?? "");
-    slots[index] = op;
-    const seen = new Set<string>();
-    set(
-      "dlss_ops",
-      slots
-        .filter((c) => {
-          if (!c || seen.has(c)) return false;
-          seen.add(c);
-          return true;
-        })
-        .join(""),
-    );
+    const other = op ? slots.findIndex((c, i) => c === op && i !== index) : -1;
+    if (other >= 0) {
+      [slots[index], slots[other]] = [slots[other], slots[index]];
+    } else {
+      slots[index] = op;
+    }
+    set("dlss_ops", slots.join(""));
   }
 
   /** Only the dlss keys this tab owns: a full-object PUT would clobber newer

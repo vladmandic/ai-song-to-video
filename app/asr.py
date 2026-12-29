@@ -260,11 +260,7 @@ def ensure_stem_waveforms(out_dir: Path, stem_name: str, stems: dict[str, Path])
             continue
         # skip only when the png carries the CURRENT render tag and is newer
         # than the stem it depicts (re-separated stems must re-render)
-        if (
-            png.is_file()
-            and png.stat().st_mtime >= wav.stat().st_mtime
-            and read_png_text(png, "socials-stem-wave") == "v6"
-        ):
+        if png.is_file() and png.stat().st_mtime >= wav.stat().st_mtime and read_png_text(png, "socials-stem-wave") == "v6":
             continue
         try:
             stem_waveform_png(wav, png, STEM_WAVEFORM_COLORS.get(name, "00e5ff"))

@@ -80,9 +80,7 @@ def validate_insights(data: Any) -> dict[str, Any]:
     # Tier B fields are optional (older insight files stay valid); when
     # present they must have the shape the UI and generation prompts expect
     instrumentation = data.get("instrumentation")
-    if instrumentation is not None and not (
-        isinstance(instrumentation, list) and all(isinstance(item, str) for item in instrumentation)
-    ):
+    if instrumentation is not None and not (isinstance(instrumentation, list) and all(isinstance(item, str) for item in instrumentation)):
         msg = "insights 'instrumentation' must be an array of strings"
         raise ValueError(msg)
     vocals = data.get("vocals")
@@ -137,10 +135,7 @@ def summarize_ebur128(text: str) -> str:
     values = [float(v) for v in _M_LUFS_RE.findall(text)]
     if not values:
         return "no momentary loudness values found"
-    return (
-        f"momentary loudness samples={len(values)} min={min(values):.1f} "
-        f"max={max(values):.1f} avg={sum(values) / len(values):.1f} LUFS"
-    )
+    return f"momentary loudness samples={len(values)} min={min(values):.1f} max={max(values):.1f} avg={sum(values) / len(values):.1f} LUFS"
 
 
 def _parse_telemetry_section(name: str, text: str) -> dict[str, Any]:
@@ -440,7 +435,10 @@ def _cut_points(cfg: Any, dirs: dict[str, Path], song: Path, video_only: bool = 
             frames = pixels.size // frame_size
             samples = pixels[: frames * frame_size].reshape(frames, frame_size)
             cuts = video_cuts_from_samples(samples, frame_rate)
-        except subprocess.SubprocessError as exc:
+        except (subprocess.SubprocessError, ffmpeg_tools.FfmpegError, OSError) as exc:
+            # FfmpegError matters: probe_frame_rate raises it (a plain
+            # Exception, not a SubprocessError), and the docstring promises an
+            # undecodable video degrades instead of killing the whole run
             log.warning(
                 'scene detection failed: video="%s" error=%s stderr="%s"',
                 video_src.name,
@@ -499,9 +497,7 @@ def _open_first_episode(cut_points: list[float], spans: list[tuple[float, float]
     spans[0] = (0.0, end)
 
 
-def tile_episodes(
-    cut_points: list[float], count: int, target_duration: float, total: float
-) -> list[tuple[float, float]]:
+def tile_episodes(cut_points: list[float], count: int, target_duration: float, total: float) -> list[tuple[float, float]]:
     """Contiguous spans covering [0, total]: count episodes of
     total / count seconds each, boundaries moved to the nearest detected cut.
 
@@ -611,9 +607,7 @@ def load_madmom_beats(dirs: dict[str, Path], song: Path) -> dict[str, Any]:
     return data
 
 
-def snap_to_cuts(
-    cut_points: list[float], spans: list[tuple[float, float]], target_duration: float
-) -> list[tuple[float, float]]:
+def snap_to_cuts(cut_points: list[float], spans: list[tuple[float, float]], target_duration: float) -> list[tuple[float, float]]:
     """Move each episode start to the nearest detected cut point within
     +/- SNAP_TOLERANCE of target duration.
 
@@ -669,11 +663,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
         raise ConfigError(msg)
     # when the season started from a video, episode segments are cut from it:
     # coverage is measured over the video, not the (possibly shorter) song
-    video_path = (
-        dirs["audio"] / cfg.video_file
-        if getattr(cfg, "video_file", "") and (dirs["audio"] / cfg.video_file).is_file()
-        else None
-    )
+    video_path = dirs["audio"] / cfg.video_file if getattr(cfg, "video_file", "") and (dirs["audio"] / cfg.video_file).is_file() else None
     media = video_path if video_path is not None else song
     video_only = video_path is not None and getattr(cfg, "auto_episodes", False)
     project = config.load_project_config(root)
@@ -713,10 +703,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
                 log.info('backfilled measured.music into "%s"', insights_path.name)
         _log_insights(insights)
     else:
-        if (
-            not _analysis_is_fresh(dirs["analysis"], song, force=False)
-            and (dirs["analysis"] / "insights.json").is_file()
-        ):
+        if not _analysis_is_fresh(dirs["analysis"], song, force=False) and (dirs["analysis"] / "insights.json").is_file():
             log.info("song changed since last analysis; regenerating")
         analysis = dirs["analysis"]
         ffmpeg_tools.spectrogram(song, analysis / "spec_full.png")
@@ -738,9 +725,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
             "time_domain": ffmpeg_tools.astats_summary(song),
             "spectral": ffmpeg_tools.spectral_stats(song),
         }
-        (analysis / "telemetry.txt").write_text(
-            "\n".join(f"[{name}]\n{text}" for name, text in telemetry.items()), encoding="utf-8"
-        )
+        (analysis / "telemetry.txt").write_text("\n".join(f"[{name}]\n{text}" for name, text in telemetry.items()), encoding="utf-8")
         done += 1
         progress.report(done, steps, "measurements")
         telemetry_lines = "\n".join(f"  {name}: {text.strip()}" for name, text in telemetry.items())
@@ -780,11 +765,11 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     done += 1
     progress.report(done, steps, "insights")
 
-    episodes_data = _load_or_request_episodes(cfg, dirs, song, insights, total, llm, fresh, force, video_only)
-    if episodes_data is None:
-        progress.report(steps, steps, "episodes cached")
-        return 0
-    _extract_episodes(cfg, dirs, song, episodes_data)
+    # every path through _load_or_request_episodes yields a plan (the stored one
+    # re-snapped, a fresh tiling, or a fresh LLM selection): there is no "cached,
+    # nothing to do" outcome to short-circuit on
+    episode_plan = _load_or_request_episodes(cfg, dirs, song, insights, total, llm, fresh, force, video_only)
+    _extract_episodes(cfg, dirs, song, episode_plan)
     progress.report(steps, steps, "episodes")
     return 0
 
@@ -821,14 +806,7 @@ def _beat_snap(cfg: Any, spans: list[tuple[float, float]], grid: dict[str, Any])
     # >= 4 downbeats, a measured bar length consistent with bpm x beats_per_bar,
     # and more bars than beats consumed
     expected_bar = 60.0 / bpm * beats_per_bar if bpm > 0 and beats_per_bar > 0 else 0.0
-    usable_bars = (
-        len(bars) >= 4
-        and beats_per_bar in (2, 3, 4, 6, 9, 12)
-        and bar_length > 0
-        and expected_bar > 0
-        and abs(bar_length - expected_bar) <= 0.05
-        and len(bars) < len(beats)
-    )
+    usable_bars = len(bars) >= 4 and beats_per_bar in (2, 3, 4, 6, 9, 12) and bar_length > 0 and expected_bar > 0 and abs(bar_length - expected_bar) <= 0.05 and len(bars) < len(beats)
     spans, snaps = snap_to_beats(spans, cfg.episode_duration, beats, bars, use_bars=usable_bars)
     if snaps:
         log.info("madmom: snapped %d episode start(s) onto the beat grid", snaps)
@@ -865,16 +843,12 @@ def _load_or_request_episodes(
     fresh: bool,
     force: bool,
     video_only: bool = False,
-) -> list[dict[str, Any]] | None:
+) -> list[dict[str, Any]]:
     episodes_path = dirs["analysis"] / "episodes.json"
     if fresh and episodes_path.is_file() and not force:
         log.info('reusing episodes="%s"', episodes_path.name)
         existing = _load_json_object(episodes_path).get("episodes")
-        if (
-            isinstance(existing, list)
-            and existing
-            and all(isinstance(entry, dict) and _usable_episode(entry) for entry in existing)
-        ):
+        if isinstance(existing, list) and existing and all(isinstance(entry, dict) and _usable_episode(entry) for entry in existing):
             # every stored entry carries a valid id + numeric span, so the
             # rewrite loop below can never half-apply (KeyError mid-rewrite)
             # and the strict zip of entries/snapped spans cannot desync
@@ -954,9 +928,7 @@ def _load_or_request_episodes(
     return _entries_from_spans(dirs, spans, episodes_path)
 
 
-def _entries_from_spans(
-    dirs: dict[str, Path], spans: list[tuple[float, float]], episodes_path: Path
-) -> list[dict[str, Any]]:
+def _entries_from_spans(dirs: dict[str, Path], spans: list[tuple[float, float]], episodes_path: Path) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for index, (start, end) in enumerate(spans, start=1):
         ep = config.episode_id(index)

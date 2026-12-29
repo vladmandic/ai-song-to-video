@@ -12,7 +12,9 @@ standalone CLI runs simply fall back to the main thread and only log.
 from __future__ import annotations
 
 import threading
+from collections.abc import MutableMapping
 from dataclasses import dataclass
+from typing import Any
 
 from app.logger import log
 
@@ -35,6 +37,15 @@ class Aborted(Exception):
 _lock = threading.Lock()
 _latest: dict[str, Progress] = {}
 _cancel: dict[str, threading.Event] = {}
+# a long-lived `socials serve` mints a fresh run id per run; keep both maps
+# bounded instead of growing for the lifetime of the process
+MAX_TRACKED_RUNS = 1024
+
+
+def _evict(mapping: MutableMapping[str, Any]) -> None:  # caller holds _lock
+    """Drop the oldest entries until *mapping* fits the tracked-run cap."""
+    while len(mapping) > MAX_TRACKED_RUNS:
+        mapping.pop(next(iter(mapping)), None)
 
 
 def _current_run_id() -> str | None:
@@ -55,6 +66,18 @@ def report(done: int, total: int, label: str = "") -> None:
     if run_id is not None:
         with _lock:
             _latest[run_id] = progress
+            _evict(_latest)
+
+
+def forget(run_id: str) -> None:
+    """Drop a finished run's progress record.
+
+    The cancel event stays registered: ``cancelled()`` is still meaningful
+    after the run ended (the UI reports "cancelled by user" from it), and an
+    unset event costs far less than a progress record.
+    """
+    with _lock:
+        _latest.pop(run_id, None)
 
 
 def get(run_id: str) -> Progress | None:
@@ -78,6 +101,7 @@ def request_cancel(run_id: str) -> None:
     """Ask run *run_id* to stop at its next checkpoint (idempotent)."""
     with _lock:
         event = _cancel.setdefault(run_id, threading.Event())
+        _evict(_cancel)
     event.set()
 
 

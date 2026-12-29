@@ -54,9 +54,7 @@ def guides(
     steps = 1 + len(ctx.episodes)
     done = 0
     progress.begin(steps, "guides")
-    season_summary = generate_season_summary(
-        cfg, ctx.project.llm, ctx.insights, ctx.character, ctx.style, prompt_dir, force
-    )
+    season_summary = generate_season_summary(cfg, ctx.project.llm, ctx.insights, ctx.character, ctx.style, prompt_dir, force)
     done += 1
     progress.report(done, steps, "season bible")
     failures = 0
@@ -71,9 +69,12 @@ def guides(
             episode_id = config.validate_episode(str(episode.get("id", "")))
             out = prompt_dir / f"{cfg.season}-{episode_id}-summary.json"
             if out.is_file() and not force:
-                log.info('reuse file="%s" (--force to redo)', out.name)
                 cached = _load_json(out)
-                if cached:
+                if cached is not None:
+                    # a corrupt cache must NOT count as reused: the prompts
+                    # stage reads None for the same file and dead-locks the
+                    # season until a --force run. Fall through to generation.
+                    log.info('reuse file="%s" (--force to redo)', out.name)
                     prior.append(
                         {
                             "id": episode_id,
@@ -81,9 +82,10 @@ def guides(
                             "beats": cached.get("beats", []),
                         }
                     )
-                done += 1
-                progress.report(done, steps, f"{episode_id} reused")
-                continue
+                    done += 1
+                    progress.report(done, steps, f"{episode_id} reused")
+                    continue
+                log.warning('%s: unreadable; regenerating file="%s"', episode_id, out.name)
             position = format_arc(episode_id, ctx.episodes)
             prior_lines = format_prior_arc(prior) or None
             start, end = float(episode["start"]), float(episode["end"])
@@ -128,7 +130,9 @@ def guides(
             )
             done += 1
             progress.report(done, steps, f"{episode_id} guideline")
-        except (llm_tools.LlmError, ConfigError, KeyError, ValueError) as exc:
+        except (llm_tools.LlmError, ConfigError, KeyError, ValueError, OSError) as exc:
+            # OSError too: an unwritable prompt dir fails this episode only,
+            # never the whole season loop (the caption workflow does the same)
             failures += 1
             label = episode.get("id", "?") if isinstance(episode, dict) else "?"
             log.error("episode %s: %s", label, exc)
@@ -225,17 +229,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    text_range = (
-        (args.text_share_min, args.text_share_max)
-        if args.text_share_min is not None and args.text_share_max is not None
-        else None
-    )
+    text_range = (args.text_share_min, args.text_share_max) if args.text_share_min is not None and args.text_share_max is not None else None
     cuts_range = (args.cuts_min, args.cuts_max) if args.cuts_min is not None and args.cuts_max is not None else None
-    character_range = (
-        (args.character_min, args.character_max)
-        if args.character_min is not None and args.character_max is not None
-        else None
-    )
+    character_range = (args.character_min, args.character_max) if args.character_min is not None and args.character_max is not None else None
     try:
         return guides(
             Path(args.project_root),

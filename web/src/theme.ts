@@ -26,7 +26,13 @@ function apply(choice: ThemeChoice): void {
   document.documentElement.classList.toggle("dark", dark);
 }
 
-media.addEventListener("change", () => {
+/**Subscribe to the colour-scheme preference, preferring the modern API. */
+function onSchemeChange(handler: (event: MediaQueryListEvent) => void): void {
+  if (typeof media.addEventListener === "function") media.addEventListener("change", handler);
+  else media.addListener(handler); // Safari < 14 ships only the legacy API
+}
+
+onSchemeChange(() => {
   if (theme.value === "system") apply("system");
 });
 

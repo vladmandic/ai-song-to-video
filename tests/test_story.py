@@ -79,11 +79,7 @@ def test_story_init_writes_derived_episode_plan(tmp_path: Path, monkeypatch: pyt
 
 def test_story_init_story_fields_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_media(monkeypatch)
-    init.initialize(
-        init.build_parser().parse_args(
-            _story_args(tmp_path, story_tone="neon noir", sound_direction="pulsing synth", arc_style="serialized")
-        )
-    )
+    init.initialize(init.build_parser().parse_args(_story_args(tmp_path, story_tone="neon noir", sound_direction="pulsing synth", arc_style="serialized")))
     cfg = config.load_season_config(tmp_path, "acc", "s01")
     assert cfg.story_tone == "neon noir"
     assert cfg.sound_direction == "pulsing synth"
@@ -182,9 +178,7 @@ def test_config_validation_rejects_bad_story_fields() -> None:
         _validate_season_fields(Path("x"), {"mode": "story"})
     # episode_count must agree with ceil(total / episode_duration)
     with pytest.raises(ConfigError, match="episode_count"):
-        _validate_season_fields(
-            Path("x"), {"episode_count": 5, "story_total_duration": 100.0, "episode_duration": 15.0}
-        )
+        _validate_season_fields(Path("x"), {"episode_count": 5, "story_total_duration": 100.0, "episode_duration": 15.0})
 
 
 def test_story_season_config_reads_back(tmp_path: Path) -> None:

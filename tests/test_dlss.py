@@ -346,9 +346,7 @@ class TestDeviceRename:
     def test_legacy_asr_device_key_still_loads(self, tmp_path: Path, monkeypatch):
         monkeypatch.delenv("SOCIALS_DEVICE", raising=False)
         monkeypatch.delenv("SOCIALS_ASR_DEVICE", raising=False)
-        (tmp_path / "config.json").write_text(
-            json.dumps({"version": 1, "llm": {}, "asr_device": "cuda"}), encoding="utf-8"
-        )
+        (tmp_path / "config.json").write_text(json.dumps({"version": 1, "llm": {}, "asr_device": "cuda"}), encoding="utf-8")
         assert config.load_project_config(tmp_path).device == "cuda"
 
     def test_new_device_key_and_env_override(self, tmp_path: Path, monkeypatch):

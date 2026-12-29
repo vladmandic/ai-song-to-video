@@ -289,14 +289,20 @@ def dlss_workflow(
             log.info("dlss run cancelled; stopping")
             return 0
         try:
-            dlss_episode(cfg, dirs, episode, device, force)
+            enhanced = dlss_episode(cfg, dirs, episode, device, force)
         # one bad episode must not abort the season: unexpected errors are
         # logged and counted like the per-episode failure paths
         # pylint: disable-next=broad-exception-caught
         except Exception as exc:
             log.error("%s: dlss failed: %s", episode, exc, exc_info=True)
             failures += 1
-        progress.report(done, len(todo), f"{episode} enhanced")
+            progress.report(done, len(todo), f"{episode} failed")
+            continue
+        # dlss_episode returns False for a missing raw render: the step reported
+        # "enhanced" and exited 0 for a season where nothing could be enhanced
+        progress.report(done, len(todo), f"{episode} {'enhanced' if enhanced else 'missing'}")
+        if not enhanced:
+            failures += 1
     if failures:
         log.error("%d of %d episode(s) failed", failures, len(todo))
         return 1

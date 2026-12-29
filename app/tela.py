@@ -35,6 +35,7 @@ from typing import Any
 
 import httpx
 
+from app import config
 from app.logger import log
 
 # manifest provider/model identity for local renders
@@ -89,12 +90,35 @@ def is_installed() -> bool:
     return shutil.which("tela") is not None
 
 
+def is_local(cfg: Any) -> bool:
+    """True when the season renders on this machine instead of a provider API.
+
+    The single predicate every consumer (video dispatch, prompt headers) reads,
+    so "local" never means two different things in two places.
+    """
+    return getattr(cfg, "video_backend", config.DEFAULT_VIDEO_BACKEND) == config.VIDEO_BACKEND_LOCAL
+
+
+def effective_provider(cfg: Any) -> str:
+    """The provider the video step will actually use for this season."""
+    return TELA_PROVIDER if is_local(cfg) else str(cfg.provider)
+
+
+def effective_model(cfg: Any) -> str:
+    """The model the video step will actually use for this season.
+
+    An empty tela checkpoint means "tela's built-in default", so it reports as
+    `default` rather than an empty string a reader would take for missing data.
+    """
+    if is_local(cfg):
+        return str(getattr(cfg, "tela_checkpoint", "") or "default")
+    return str(cfg.provider_model)
+
+
 def warn_if_missing(cfg: Any | None = None) -> None:
     """Warn when local mode is selected but a render would fail anyway."""
     if not is_installed():
-        log.warning(
-            "video backend is 'local' but no `tela` binary is on PATH; renders will fail until tela is installed"
-        )
+        log.warning("video backend is 'local' but no `tela` binary is on PATH; renders will fail until tela is installed")
     models_dir = str(getattr(cfg, "tela_models_dir", "") or "")
     if models_dir and not Path(models_dir).is_dir():
         log.warning('tela models dir missing dir="%s"; renders will fail until the models are there', models_dir)
@@ -352,7 +376,11 @@ class ServeServer:
         deadline = time.monotonic() + SERVE_READY_TIMEOUT
         while True:
             if self._proc.poll() is not None:
-                raise TelaError(f"tela serve exited early (code {self._proc.returncode}): {self._log_tail()}")
+                # capture BEFORE close(): close() drops the log handle, and the
+                # daemon's own output is the only clue why it died
+                tail = self._log_tail()
+                self.close()
+                raise TelaError(f"tela serve exited early (code {self._proc.returncode}): {tail}")
             try:
                 health = self._client.get("/health").json()
             except (httpx.HTTPError, ValueError):
@@ -361,8 +389,9 @@ class ServeServer:
                 log.info("tela serve ready on %s", self.base_url)
                 return
             if time.monotonic() > deadline:
+                tail = self._log_tail()
                 self.close()
-                raise TelaError(f"tela serve not ready after {SERVE_READY_TIMEOUT:.0f}s: {self._log_tail()}")
+                raise TelaError(f"tela serve not ready after {SERVE_READY_TIMEOUT:.0f}s: {tail}")
             time.sleep(0.5)
 
     def prepare_episode(
@@ -374,11 +403,7 @@ class ServeServer:
         preview: bool = False,
     ) -> ServeJob:
         """Build one episode's job payload + the wire-request sidecar record."""
-        width, height = (
-            preview_size(self.cfg.tela_width, self.cfg.tela_height)
-            if preview
-            else (self.cfg.tela_width, self.cfg.tela_height)
-        )
+        width, height = preview_size(self.cfg.tela_width, self.cfg.tela_height) if preview else (self.cfg.tela_width, self.cfg.tela_height)
         payload = build_job_payload(
             prompt_file.read_text(encoding="utf-8"),
             char_image,
@@ -439,9 +464,7 @@ class ServeServer:
         last_report = 0.0
         while True:
             if self._proc is not None and self._proc.poll() is not None:
-                raise TelaError(
-                    f"tela serve exited (code {self._proc.returncode}) while {episode} was rendering: {self._log_tail()}"
-                )
+                raise TelaError(f"tela serve exited (code {self._proc.returncode}) while {episode} was rendering: {self._log_tail()}")
             response = client.get(f"{SERVE_JOB_ENDPOINT}/{job_id}")
             if response.status_code != 200:
                 raise TelaError(f"job {job_id} status fetch failed (HTTP {response.status_code})")
@@ -486,3 +509,8 @@ class ServeServer:
         if self._log_handle is not None:
             self._log_handle.close()
             self._log_handle = None
+        # the daemon log is a scratch file: every serve run used to leave one
+        # behind in the temp dir (any failure message already carries its tail)
+        if self._log_name:
+            Path(self._log_name).unlink(missing_ok=True)
+            self._log_name = ""

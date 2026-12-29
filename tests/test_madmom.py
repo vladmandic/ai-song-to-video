@@ -249,3 +249,23 @@ class TestLoadFreshArtifact:
         (path.parent / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
         path.write_text("{not json", encoding="utf-8")
         assert load_fresh_artifact(path, song) is None
+
+    def test_artifact_own_sha_wins_over_the_shared_sidecar(self, tmp_path):
+        """The sidecar is shared with the analyze workflow, which rewrites it
+        for its own insights.json after a song swap. An artifact that carries
+        its own song_sha256 must stay stale instead of being re-certified by a
+        sidecar written for a different song."""
+        import json
+
+        from app.madmom import load_fresh_artifact, song_sha
+
+        analysis = tmp_path / "analysis"
+        analysis.mkdir()
+        song = tmp_path / "song.mp3"
+        song.write_bytes(b"new-song")
+        other = tmp_path / "other.mp3"
+        other.write_bytes(b"old-song")
+        (analysis / "madmom.json").write_text(json.dumps(_grid(song_sha256=song_sha(other))), encoding="utf-8")
+        # analyze re-certified the sidecar for the NEW song
+        (analysis / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
+        assert load_fresh_artifact(analysis / "madmom.json", song) is None

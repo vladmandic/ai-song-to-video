@@ -1,9 +1,10 @@
 """Shared OpenAI-compatible chat helper (docs/PLAN-2.md: extracted app/llm.py).
 
 Used by analyze (insights + timecodes) and analyze_image (vision). JSON calls
-retry up to 3 times on invalid JSON/schema failures, then raise LlmError.
-When a capture directory is given, every request payload written to the LLM is
-also saved as JSON next to the workflow outputs (base64 images stubbed).
+retry up to MAX_RETRIES times on invalid JSON/schema failures, then raise
+LlmError. When a capture directory is given, every request payload written to
+the LLM is also saved as JSON next to the workflow outputs (base64 images
+stubbed).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from openai import OpenAI
 
@@ -37,11 +39,71 @@ class LlmError(Exception):
     """Raised when the LLM call fails or returns unusable output."""
 
 
+class LlmTransportError(LlmError):
+    """The endpoint itself failed (connection, auth, empty reply, no choices).
+
+    A separate type because chat_json must tell "the answer was wrong" (feed
+    the model its mistake back and retry) apart from "the endpoint did not
+    answer" (retry the same prompt, and report the outage at the end).
+    """
+
+
 def image_data_uri(path: Path) -> str:
     """Encode a local image file as a base64 data URI for chat input."""
     mime = mimetypes.guess_type(path.name)[0] or "image/jpeg"
     data = base64.b64encode(path.read_bytes()).decode("ascii")
     return f"data:{mime};base64,{data}"
+
+
+# hosts that count as "the LLM runs on this machine" for the local-render
+# contention check (docs/PLAN-10.md): any of these in the endpoint URL means
+# the LLM server shares the render GPU's memory budget.
+LOCAL_LLM_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "local"})
+
+
+def is_local_endpoint(base_url: str) -> bool:
+    """True when the LLM endpoint host resolves to this machine.
+
+    Used to detect LLM + local-tela render contention: both living on one
+    box means the video step can unload the LLM weights first.
+    """
+    try:
+        host = urlsplit(base_url).hostname
+    except ValueError:
+        return False
+    return bool(host) and host in LOCAL_LLM_HOSTS
+
+
+def server_root(base_url: str) -> str:
+    """base_url minus a trailing /vN-style version segment (build_client's
+    mirror: /unload lives on the server root, not under the version path)."""
+    root = base_url.rstrip("/")
+    head, _, last = root.rpartition("/")
+    if head and re.fullmatch(r"v\d+.*", last):  # /v1, /v1beta, /v2 — same rule as build_client
+        return head
+    return root
+
+
+def unload(llm: LlmConfig) -> bool:
+    """Best-effort POST /unload to the LLM server so it releases its weights.
+
+    Servers expose /unload on the root (not under /v1); it forwards QUIT to
+    the engine, freeing VRAM/pinned RAM while the HTTP listener stays up.
+    Never raises: a failed unload only means the render will contend for
+    memory, so callers log and continue either way.
+    """
+    url = f"{server_root(llm.base_url)}/unload"
+    request = Request(url, method="POST")
+    if llm.api_key:
+        request.add_header("Authorization", f"Bearer {llm.api_key}")
+    try:
+        with urlopen(request, timeout=60) as response:
+            status = getattr(response, "status", "?")
+            log.info("llm unload accepted by %s (HTTP %s)", url, status)
+            return True
+    except OSError as exc:  # URLError and HTTPError are both OSError subclasses
+        log.warning("llm unload request to %s failed (%s); the render will contend for memory", url, exc)
+        return False
 
 
 def build_client(llm: LlmConfig) -> OpenAI:
@@ -99,17 +161,17 @@ def chat(
         # openai error strings can embed the request body (base64 image
         # payloads); log only the type and a message head.
         msg = f"LLM request failed: {type(exc).__name__}: {str(exc)[:200]}"
-        raise LlmError(msg) from exc
+        raise LlmTransportError(msg) from exc
     timing.mark("llm", time.monotonic() - started)
     if not response.choices:
         msg = "LLM returned no choices"
-        raise LlmError(msg)
+        raise LlmTransportError(msg)
     text = response.choices[0].message.content
     if capture is not None:
         write_response_capture(capture, llm, text)
     if not text:
         msg = "LLM returned an empty response"
-        raise LlmError(msg)
+        raise LlmTransportError(msg)
     return text
 
 
@@ -215,7 +277,9 @@ def chat_json(
             # chat() raises Aborted on a cancelled run: it is not in the tuple
             # above, so it unwinds straight out instead of burning another retry
             last_error = str(exc)
-            transport = isinstance(exc, LlmError) and str(exc).startswith("LLM request failed")
+            # endpoint-side failures vs a wrong answer: only the latter is fed
+            # back to the model as "your previous answer was invalid"
+            transport = isinstance(exc, LlmTransportError)
             transport_failures = transport_failures + 1 if transport else 0
             log.warning(
                 "llm json: attempt %d %s (%s), retrying",

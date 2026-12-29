@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app import config, progress
+from app import config, progress, tela
 from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, season_dirs, timecode
 from app.logger import log
@@ -163,25 +163,14 @@ def story_directive(cfg: Any) -> list[str]:
     """
     if not is_story(cfg):
         return []
-    parts = [
-        "Story mode: this season has NO input song. The narrative is"
-        " text-driven and the provider generates each episode's audio; do"
-        " not reference a song, its sections, or lyric timing."
-    ]
+    parts = ["Story mode: this season has NO input song. The narrative is text-driven and the provider generates each episode's audio; do not reference a song, its sections, or lyric timing."]
     tone = prompt_text_field(cfg, "story_tone")
     if tone:
         parts.append(f"Story tone (binding): {tone}")
     if str(getattr(cfg, "arc_style", "episodic") or "episodic") == "serialized":
-        parts.append(
-            "Arc style: serialized - advance the season's ongoing story and"
-            " end this episode on a concrete hook the next episode resolves."
-        )
+        parts.append("Arc style: serialized - advance the season's ongoing story and end this episode on a concrete hook the next episode resolves.")
     else:
-        parts.append(
-            "Arc style: episodic - each episode is self-contained (setup,"
-            " escalation, resolution) within a recurring world; no dangling"
-            " hooks are required."
-        )
+        parts.append("Arc style: episodic - each episode is self-contained (setup, escalation, resolution) within a recurring world; no dangling hooks are required.")
     return parts
 
 
@@ -267,9 +256,7 @@ def _normalize_lyric_use(entry: Any, index: int) -> str:
     raise ValueError(msg)
 
 
-def validate_prompt_plan(
-    data: Any, start: float, end: float, n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT
-) -> tuple[list[dict[str, Any]], list[str]]:
+def validate_prompt_plan(data: Any, start: float, end: float, n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT) -> tuple[list[dict[str, Any]], list[str]]:
     """Validate an episode-plan answer: sequences + per-cue lyric assignments.
 
     Returns (sequences, uses); `uses` is one of LYRIC_USES per numbered cue
@@ -370,9 +357,7 @@ def budget_line(n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT) -> str:
     )
 
 
-def extract_lyric_hints(
-    aligned: dict[str, Any], start: float, end: float, offset: float = 0.0
-) -> list[tuple[float, float, str]]:
+def extract_lyric_hints(aligned: dict[str, Any], start: float, end: float, offset: float = 0.0) -> list[tuple[float, float, str]]:
     """Lyric chunks overlapping [start, end] from aligned-lyrics timestamps.
 
     Tolerant of timestamp entry shapes ([start, end, text]) and ({start, end,
@@ -423,22 +408,15 @@ def render_body(
                 lines.extend(groups[key])
 
         emit(
-            "LIP-SYNC (decided - execute exactly): @character mouths these"
-            " exact words at these clip-relative times (00:00.00 = first"
-            " frame); follow @vocals when attached:",
+            "LIP-SYNC (decided - execute exactly): @character mouths these exact words at these clip-relative times (00:00.00 = first frame); follow @vocals when attached:",
             "lip-sync",
         )
         emit(
-            "ON-SCREEN TEXT (decided - execute exactly): render these"
-            " phrases as diegetic text in the frame near these times -"
-            " a sign, graffiti, text on an object, never a plain"
-            " subtitle bar:",
+            "ON-SCREEN TEXT (decided - execute exactly): render these phrases as diegetic text in the frame near these times - a sign, graffiti, text on an object, never a plain subtitle bar:",
             "on-screen text",
         )
         emit(
-            "IMAGERY CUES (decided): already folded into the sequence"
-            " prompts above; near these times let the scene design echo"
-            " the words metaphorically (no visible text, no lip-sync):",
+            "IMAGERY CUES (decided): already folded into the sequence prompts above; near these times let the scene design echo the words metaphorically (no visible text, no lip-sync):",
             "imagery",
         )
     elif hints:
@@ -476,8 +454,11 @@ def render_prompt(
         f"source: {source_file}",
         f"span: {timecode(start)}-{timecode(end)}",
         f"duration: {end - start:.1f}s",
-        f"provider: {cfg.provider}",
-        f"model: {cfg.provider_model}",
+        # the renderer this season actually uses: a local season never touches
+        # the provider API, so naming its (inert) provider would describe a
+        # pipeline the model never sees
+        f"provider: {tela.effective_provider(cfg)}",
+        f"model: {tela.effective_model(cfg)}",
         f"{SHA_PREFIX} {digest}",
     ]
     return "\n".join(header) + "\n" + BODY_SEP + body
@@ -623,11 +604,7 @@ def generate_episode_summary(
     if not is_story(cfg):
         parts.append(f"Song analysis: {json.dumps(insights)}")
     if is_story(cfg):
-        parts.append(
-            f"Story episode {episode['id']} of the season; the clip runs"
-            f" {duration:.2f} seconds on its own 0-based timeline - time"
-            " every beat on that timeline."
-        )
+        parts.append(f"Story episode {episode['id']} of the season; the clip runs {duration:.2f} seconds on its own 0-based timeline - time every beat on that timeline.")
     else:
         parts.append(
             f"Episode {episode['id']} covers [{episode['start']}, {episode['end']}]"
@@ -636,10 +613,7 @@ def generate_episode_summary(
         )
     parts.append(f"Character bible: {json.dumps(character)}")
     if position is not None:
-        parts.append(
-            f"This is episode {position['index']} of {position['total']}."
-            " The previous episodes left the story in this state:"
-        )
+        parts.append(f"This is episode {position['index']} of {position['total']}. The previous episodes left the story in this state:")
         parts.extend(f" - {line}" for line in (prior_lines or []))
     if hints:
         # shift the aligned lyric cues onto the clip timeline: the whole
@@ -651,21 +625,13 @@ def generate_episode_summary(
         # story seasons have no lyric cues: the text-share budget does not
         # exist there, and stating one floods the guideline with typed text
         planned = (
-            f"an on-screen-text budget of {tweaks['text_share']}%, about"
-            f" {tweaks['cuts']} camera cuts, and the character in about"
-            f" {tweaks['character_pct']}% of the sequences"
+            f"an on-screen-text budget of {tweaks['text_share']}%, about {tweaks['cuts']} camera cuts, and the character in about {tweaks['character_pct']}% of the sequences"
             if not is_story(cfg)
-            else f"about {tweaks['cuts']} camera cuts and the character in"
-            f" about {tweaks['character_pct']}% of the sequences"
+            else f"about {tweaks['cuts']} camera cuts and the character in about {tweaks['character_pct']}% of the sequences"
         )
-        parts.append(
-            f"Planned parameters baked into this episode's plan: {planned} -"
-            " write the beats so these settings make sense."
-        )
+        parts.append(f"Planned parameters baked into this episode's plan: {planned} - write the beats so these settings make sense.")
     order = "episode order" if is_story(cfg) else "song order"
-    parts.append(
-        f"Summarize what this episode shows within the season arc, with the key visual beats in {order}. JSON only."
-    )
+    parts.append(f"Summarize what this episode shows within the season arc, with the key visual beats in {order}. JSON only.")
     extra = prompt_text_field(cfg, "prompt_instructions")
     if extra:
         parts.append(extra)
@@ -744,12 +710,7 @@ def prompt_is_stale(path: Path, episode: dict[str, Any]) -> bool:
     if source and header.get("source", "") != source:
         return True
     start, end = episode.get("start"), episode.get("end")
-    return (
-        isinstance(start, (int, float))
-        and not isinstance(start, bool)
-        and isinstance(end, (int, float))
-        and header.get("span", "") != f"{timecode(float(start))}-{timecode(float(end))}"
-    )
+    return isinstance(start, (int, float)) and not isinstance(start, bool) and isinstance(end, (int, float)) and header.get("span", "") != f"{timecode(float(start))}-{timecode(float(end))}"
 
 
 def _load_optional_json(path: Path) -> dict[str, Any] | None:
@@ -762,9 +723,7 @@ def _load_optional_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def merge_word_timestamps(
-    entries: list[Any], max_gap: float = 1.5, max_words: int = 10
-) -> list[tuple[float, float, str]]:
+def merge_word_timestamps(entries: list[Any], max_gap: float = 1.5, max_words: int = 10) -> list[tuple[float, float, str]]:
     """Collapse word-level timestamps into phrase-level lines.
 
     qwen3-asr produces word-level timestamps, and its aligned output can carry
@@ -790,11 +749,7 @@ def merge_word_timestamps(
     group: list[_WordTiming] = []
     for word in words:
         text = word[2].strip()
-        ended = (
-            bool(group)
-            and bool(text)
-            and (len(group) >= max_words or text[-1] in ".!?…" or word[0] - group[-1][1] > max_gap)
-        )
+        ended = bool(group) and bool(text) and (len(group) >= max_words or text[-1] in ".!?…" or word[0] - group[-1][1] > max_gap)
         if group and ended:
             phrases.append(_join_phrase(group))
             group = []
@@ -889,33 +844,16 @@ def _build_user_prompt(
         f"Season bible: {json.dumps(season_summary)}",
     ]
     if is_story(cfg):
-        parts.append(
-            f"Story episode {episode['id']}: the clip is standalone and its own"
-            f" timeline runs 0 to {duration:.2f} seconds."
-        )
+        parts.append(f"Story episode {episode['id']}: the clip is standalone and its own timeline runs 0 to {duration:.2f} seconds.")
     else:
         parts.append(f"Song: {cfg.song}. Insights: {json.dumps(insights)}")
-        parts.append(
-            f"Episode {episode['id']} is song seconds [{episode['start']}, {episode['end']}]"
-            " but the video clip is standalone: its own timeline runs 0 to"
-            f" {duration:.2f} seconds."
-        )
-    parts.append(
-        f"Episode summary: {json.dumps(episode_summary)}"
-        " (its beat timings are already on this clip's 0-based timeline:"
-        " keep them, do not re-map them to song time)"
-    )
+        parts.append(f"Episode {episode['id']} is song seconds [{episode['start']}, {episode['end']}] but the video clip is standalone: its own timeline runs 0 to {duration:.2f} seconds.")
+    parts.append(f"Episode summary: {json.dumps(episode_summary)} (its beat timings are already on this clip's 0-based timeline: keep them, do not re-map them to song time)")
     parts.append(f"Series bible: {json.dumps(character)}")
     parts.append("Reference the character in sequence prompts ONLY via the literal token @character.")
-    parts.append(
-        f"Feature @character in about {character_pct}% of the sequences; the"
-        " remainder stay scenery, objects, light, the world itself."
-    )
+    parts.append(f"Feature @character in about {character_pct}% of the sequences; the remainder stay scenery, objects, light, the world itself.")
     if position is not None:
-        parts.append(
-            f"This is episode {position['index']} of {position['total']}. The story"
-            " just before this clip left off here:"
-        )
+        parts.append(f"This is episode {position['index']} of {position['total']}. The story just before this clip left off here:")
         parts.extend(f" - {line}" for line in (prior_lines or []))
         parts.append(
             "Continue from that state: advance the story and change something"
@@ -960,12 +898,8 @@ def _build_user_prompt(
             " only - fold it into the sequence prompts;\n"
             ' - "skip": the cue is ignored entirely.\n'
             "Mix the uses - lip-syncing every line is wrong; instrumentals or"
-            " repeated hooks can be imagery or skipped."
-            + budget_line(len(hints), text_share)
-            + " Cues:\n"
-            + "\n".join(cue_lines)
+            " repeated hooks can be imagery or skipped." + budget_line(len(hints), text_share) + " Cues:\n" + "\n".join(cue_lines)
         )
-    duration = float(episode["end"]) - float(episode["start"])
     energy = "sound" if is_story(cfg) else "music-energy"
     parts.append(
         f"Write about {max(cuts + 1, 1)} sequences - about {cuts} camera"
@@ -1203,8 +1137,7 @@ def baked_tweaks(
     text, cuts, character = ranges
     values = (random.randint(*text), random.randint(*cuts), random.randint(*character))
     log.warning(
-        "%s guideline carries no tweaks (written before the guides split);"
-        " sampled text share %d%%, ~%d camera cuts, %d%% character presence",
+        "%s guideline carries no tweaks (written before the guides split); sampled text share %d%%, ~%d camera cuts, %d%% character presence",
         episode_id,
         *values,
     )
@@ -1356,7 +1289,9 @@ def prompts(
             log.info('prompt saved: file="%s"', out)
             done += 1
             progress.report(done, steps, f"{episode_id} prompt")
-        except (llm_tools.LlmError, ConfigError, KeyError, ValueError) as exc:
+        except (llm_tools.LlmError, ConfigError, KeyError, ValueError, OSError) as exc:
+            # OSError too: an unwritable prompt dir fails this episode only,
+            # never the whole season loop (the caption workflow does the same)
             failures += 1
             label = episode.get("id", "?") if isinstance(episode, dict) else "?"
             log.error("episode %s: %s", label, exc)
@@ -1388,19 +1323,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--use-lyrics",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help=(
-            "feed extracted lyrics into the prompts as cues; --no-use-lyrics"
-            " ignores them entirely (no effect when no lyrics exist)"
-        ),
+        help=("feed extracted lyrics into the prompts as cues; --no-use-lyrics ignores them entirely (no effect when no lyrics exist)"),
     )
     parser.add_argument(
         "--ref-vocals",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help=(
-            "write prompts that reference the vocals stem as @vocals for"
-            " lip-sync (no effect when no vocals stem exists)"
-        ),
+        help=("write prompts that reference the vocals stem as @vocals for lip-sync (no effect when no vocals stem exists)"),
     )
     parser.add_argument("--dry-run", action="store_true", help="log rendered prompts to stdout, write nothing")
     return parser

@@ -27,6 +27,9 @@ class FakeCfg:
     season: str = "s01"
     provider: str = "pixverse"
     provider_model: str = "v7"
+    # video backend (docs/PLAN-10.md): "online" keeps the provider header
+    video_backend: str = "online"
+    tela_checkpoint: str = ""
 
 
 def _seq(start: float, end: float, text: str = "shot") -> dict[str, object]:
@@ -135,6 +138,24 @@ class TestRenderAndVerify:
         assert header["provider"] == "pixverse"
         assert "@character b" in body
         assert body in text
+
+    def test_local_backend_header_names_tela(self):
+        """A local season renders with tela, so the header must not name the provider."""
+        cfg = FakeCfg(video_backend="local", tela_checkpoint="my-v7.safetensors")
+        seqs = [_seq(151.0, 156.0, "a")]
+        text = render_prompt("testacc", "s01", "e01", "e01-000231-000246.mp3", 151.0, 156.0, cfg, seqs, [])
+        header, _ = split_prompt(text)
+        assert header["provider"] == "tela"
+        assert header["model"] == "my-v7.safetensors"
+
+    def test_local_backend_without_a_checkpoint_reports_the_default(self):
+        """An empty tela checkpoint means "tela's built-in default", not blank data."""
+        cfg = FakeCfg(video_backend="local")
+        seqs = [_seq(151.0, 156.0, "a")]
+        text = render_prompt("testacc", "s01", "e01", "e01-000231-000246.mp3", 151.0, 156.0, cfg, seqs, [])
+        header, _ = split_prompt(text)
+        assert header["provider"] == "tela"
+        assert header["model"] == "default"
 
     def test_verify_ok(self):
         header = verify_prompt(self._render())

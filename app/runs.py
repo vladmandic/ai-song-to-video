@@ -44,13 +44,20 @@ class RunRegistry:
             return
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as exc:
+        except (ValueError, OSError) as exc:  # JSONDecodeError and UnicodeDecodeError alike
             log.warning("%s: unreadable (%s); starting empty", RUNS_FILE, exc)
             return
         if not isinstance(data, dict):  # valid JSON, wrong shape: degrade, don't crash startup
             log.warning("%s: not a JSON object; starting empty", RUNS_FILE)
             return
-        for item in data.get("runs", []):
+        records = data.get("runs", [])
+        if not isinstance(records, list):
+            log.warning("%s: 'runs' is not a list; starting empty", RUNS_FILE)
+            return
+        for item in records:
+            if not isinstance(item, dict):
+                log.warning("%s: skipping non-object run record %r", RUNS_FILE, item)
+                continue
             try:
                 run = models.RunStatus(**item)
             except (TypeError, ValueError) as exc:  # malformed record: drop, don't block startup
@@ -116,9 +123,7 @@ class RunRegistry:
             if run is None or run.status not in ("queued", "running"):
                 return False
             progress_tools.request_cancel(run_id)
-            run.status = "failed"
-            run.error = "cancelled by user"
-            run.finished_at = now()
+            self._terminal(run, "failed", "cancelled by user")
             self._save()
             return True
 
@@ -132,9 +137,7 @@ class RunRegistry:
             for run_id, run in self.runs.items():
                 if run.status in ("queued", "running"):
                     progress_tools.request_cancel(run_id)
-                    run.status = "lost"
-                    run.error = "server shut down while the run was in flight"
-                    run.finished_at = now()
+                    self._terminal(run, "lost", "server shut down while the run was in flight")
                     count += 1
             if count:
                 self._save()
@@ -150,20 +153,32 @@ class RunRegistry:
             # trigger resumes lost runs, so their late outcome is meaningless)
             if run.status == "lost" or (run.status == "failed" and run.error == "cancelled by user"):
                 return
-            run.status = status
-            run.error = error
             if status in ("succeeded", "failed", "lost"):
-                run.finished_at = now()
-                run.progress = None  # a finished run shows its outcome, not its step count
-            run.log_exists = (self.root / RUN_LOG_DIR / f"{run_id}.log").is_file()
+                self._terminal(run, status, error)
+            else:
+                run.status = status
+                run.error = error
+                run.log_exists = self._log_file(run_id).is_file()
             self._save()
+
+    def _log_file(self, run_id: str) -> Path:
+        return self.root / RUN_LOG_DIR / f"{run_id}.log"
+
+    def _terminal(self, run: models.RunStatus, status: str, error: str) -> None:
+        """Record a terminal outcome (the caller holds the lock).
+
+        Every terminal transition - the worker's own update and a user
+        cancellation alike - funnels through here so the registry never
+        keeps a stale progress bar or a missing log link on a finished run.
+        """
+        run.status = status
+        run.error = error
+        run.finished_at = now()
+        run.progress = None  # a finished run shows its outcome, not its step count
+        run.log_exists = self._log_file(run.id).is_file()
 
     def list_for(self, account: str | None = None, season: str | None = None) -> list[models.RunStatus]:
         with self._lock:
-            runs = [
-                run
-                for run in self.runs.values()
-                if (account is None or run.account == account) and (season is None or run.season == season)
-            ]
+            runs = [run for run in self.runs.values() if (account is None or run.account == account) and (season is None or run.season == season)]
             runs = [self.with_progress(run) for run in runs]
         return sorted(runs, key=lambda r: r.started_at, reverse=True)

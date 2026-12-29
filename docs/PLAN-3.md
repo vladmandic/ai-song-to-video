@@ -46,7 +46,10 @@ facts verified in repo:
 - `app/analyze_image.py` writes `image/analysis/character.json` (name,
   description, appearance[], palette[], outfit?, camera-language,
   character-description) and `image/analysis/style.json` (optional: style,
-  palette[], lighting, mood, rendering)
+  palette[], lighting, mood, rendering); each is paired with a `<name>.sha`
+  sidecar holding the sha256 of the images it was built from, which is what
+  the staleness check compares (added 2026-12-29: the previous mtime rule
+  could not see a removed or edited image)
 - `app/asr.py` writes (when run) `audio/asr/<song>-lyrics.json` with a top-level
   `lyrics` string and chunk offsets, plus `-lyrics-aligned.json`; both are
   OPTIONAL inputs for prompts

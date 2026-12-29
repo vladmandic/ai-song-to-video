@@ -64,10 +64,7 @@ def build_prompt(cfg: Any, character: dict[str, Any], body: str, tags: str = "")
         "Write the post for this episode.",
     ]
     if tags:
-        parts.append(
-            f"Use exactly these hashtags at the end of the post (as given, in"
-            f" this order, do not add or drop any): {tags}"
-        )
+        parts.append(f"Use exactly these hashtags at the end of the post (as given, in this order, do not add or drop any): {tags}")
     return "\n".join(parts)
 
 
@@ -80,7 +77,13 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
     character_path = dirs["image_analysis"] / "character.json"
     character: dict[str, Any] = {}
     if character_path.is_file():
-        character = json.loads(character_path.read_text(encoding="utf-8"))
+        loaded = json.loads(character_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            # build_prompt calls .get() on it: an array/scalar payload would
+            # otherwise raise an uncaught AttributeError inside the loop
+            msg = f"{character_path}: not a JSON object; re-run the character analysis"
+            raise ConfigError(msg)
+        character = loaded
     project = config.load_project_config(root)
 
     failures = 0
@@ -99,13 +102,22 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
         out = caption_path(dirs["prompt"], cfg.season, episode_id)
         if out.is_file() and not force:
             # a regenerated prompt (different sha) invalidates the caption:
-            # the caption must describe the CURRENT episode narrative
+            # caption must describe the CURRENT episode narrative. A caption
+            # with no recorded sha is not provably stale by content (a legacy
+            # artifact), so it is kept - unless the prompt file is NEWER than
+            # the caption, which is provable without a sidecar. Without that
+            # fallback a cleaned-up sidecar froze the caption forever.
             sha_sidecar = caption_sha_path(dirs["prompt"], cfg.season, episode_id)
-            stale = (
-                prompt_file.is_file()
-                and sha_sidecar.is_file()
-                and sha_sidecar.read_text(encoding="utf-8").strip() != prompt_sha256(prompt_file)
-            )
+            try:
+                recorded = sha_sidecar.read_text(encoding="utf-8").strip()
+            except OSError:
+                recorded = ""
+            if not prompt_file.is_file():
+                stale = False
+            elif recorded:
+                stale = recorded != prompt_sha256(prompt_file)
+            else:
+                stale = prompt_file.stat().st_mtime > out.stat().st_mtime
             if not stale:
                 log.info("skip existing %s (--force to redo)", out.name)
                 done += 1
@@ -131,9 +143,7 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
             # failure envelope: an unwritable prompt dir fails this episode
             # only, never the whole season loop
             out.write_text(text + "\n", encoding="utf-8")
-            caption_sha_path(dirs["prompt"], cfg.season, episode_id).write_text(
-                prompt_sha256(prompt_file) + "\n", encoding="utf-8"
-            )
+            caption_sha_path(dirs["prompt"], cfg.season, episode_id).write_text(prompt_sha256(prompt_file) + "\n", encoding="utf-8")
         # a malformed prompt file or an unwritable directory fails this
         # episode only; the season continues like the other per-episode paths
         except (llm_tools.LlmError, ValueError, OSError) as exc:

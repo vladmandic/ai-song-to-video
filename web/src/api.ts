@@ -388,9 +388,12 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_PREFIX}${path}`, { ...init, headers });
   if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
   if (res.status === 204) return undefined as T;
-  // an empty or non-JSON body (proxy/gateway mishap) must not throw a raw
-  // SyntaxError past the uniform ApiError contract
-  if (!res.headers.get("content-type")?.includes("json")) return undefined as T;
+  // an empty or non-JSON body (proxy/gateway mishap) is a contract break, not
+  // a silent undefined: callers read fields off the result, and an undefined
+  // there surfaces as a TypeError instead of this message
+  if (!res.headers.get("content-type")?.includes("json")) {
+    throw new ApiError(res.status, `unexpected non-JSON response from ${path}`);
+  }
   return (await res.json()) as T;
 }
 
@@ -485,9 +488,9 @@ export const api = {
       body: text,
     });
     if (!res.ok) throw new ApiError(res.status, await errorDetail(res));
-    // same contract as request(): a non-JSON 2xx (proxy mishap) must not
-    // throw a raw SyntaxError past the uniform error handling
-    if (!res.headers.get("content-type")?.includes("json")) return undefined as unknown as MessageResponse;
+    if (!res.headers.get("content-type")?.includes("json")) {
+      throw new ApiError(res.status, "unexpected non-JSON response");
+    }
     return (await res.json()) as MessageResponse;
   },
 
@@ -609,6 +612,11 @@ export const api = {
   }): Promise<MessageResponse> =>
     request("/settings", { method: "PUT", body: JSON.stringify(body) }),
 
+  /** Test the LLM settings the user is looking at (drafted values win over
+   *  the stored ones, which is what /health answers for). */
+  testSettings: (body: { model?: string; base_url?: string; api_key?: string }): Promise<HealthResponse> =>
+    request("/settings/test", { method: "POST", body: JSON.stringify(body) }),
+
   /** Upload one file (audio/image/style_image); returns the stored server path. */
   uploadFile: async (
     account: string,
@@ -712,20 +720,31 @@ export function pollSeasonStatus(
   intervalMs = 2000
 ): () => void {
   let stopped = false;
+  let errors = 0;
   const tick = async () => {
     if (stopped) return;
     let fresh: SeasonStatus;
     try {
       fresh = await api.seasonStatus(account, season);
+      errors = 0;
     } catch {
       if (stopped) return; // transient failures must not stop the loop
+      // ...but a permanent one (season deleted, bearer key changed) would spin
+      // forever: give up after the same budget pollRun uses
+      if (++errors >= MAX_CONSECUTIVE_ERRORS) return;
       schedule();
       return;
     }
     if (stopped) return;
-    onStatus(fresh);
-    if (predicate(fresh)) schedule();
-    else return;
+    let keepGoing: boolean;
+    try {
+      onStatus(fresh);
+      keepGoing = predicate(fresh);
+    } catch {
+      // a throwing consumer must not silently end the stream
+      keepGoing = true;
+    }
+    if (keepGoing) schedule();
   };
   const schedule = () => setTimeout(() => void tick(), intervalMs);
   void tick();
@@ -796,7 +815,10 @@ export async function pollRun(
       run = await api.run(id);
       errors = 0;
     } catch (err) {
-      if (++errors >= MAX_CONSECUTIVE_ERRORS) throw err;
+      // a permanent 4xx (unknown run id after a server restart) will not fix
+      // itself: fail fast instead of burning the whole retry budget
+      const permanent = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
+      if (permanent || ++errors >= MAX_CONSECUTIVE_ERRORS) throw err;
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
       continue;
     }

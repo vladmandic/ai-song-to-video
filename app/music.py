@@ -160,7 +160,9 @@ def bass_timeline(chroma: np.ndarray, times: np.ndarray, buckets: int = 24) -> l
     Only pitch classes C..F vote (the chroma rows are octave-folded, so this
     is the bass register: a kick/bass line never sits above ~F3 while a guitar
     chord voicing above it usually does). Buckets are equal slices of the
-    track so the result is a stable, prompt-friendly timeline.
+    track so the result is a stable, prompt-friendly timeline; `start` is the
+    centre of the bucket's first frame and `end` the time its frames cover, so
+    consecutive buckets abut instead of overlapping or gapping.
     """
     if chroma.shape[1] < 2 or times.size == 0:
         return []
@@ -170,7 +172,7 @@ def bass_timeline(chroma: np.ndarray, times: np.ndarray, buckets: int = 24) -> l
         energies = low[:, start:end].sum(axis=1)
         if float(energies.sum()) <= 0:
             continue
-        t0, t1 = float(times[start]), float(times[end - 1])
+        t0, t1 = float(times[start]), float(times[start]) + (end - start) * _HOP / SAMPLE_RATE
         out.append(
             {
                 "start": round(t0, 1),
@@ -189,8 +191,9 @@ def _bucket_ranges(n_frames: int, buckets: int) -> list[tuple[int, int]]:
 def analyze_song(path: Any) -> dict[str, Any] | None:
     """Decode the song to mono f32 and compute the `measured.music` section.
 
-    Returns {"key": ..., "pitch_classes": <chroma timeline summary>,
-    "bass": [...]} or None when the audio decodes too short to analyze.
+    Returns {"hop_ms": ..., "key": ..., "pitch_classes": <chroma timeline
+    summary>, "bass": [...], "bass_note": ...} or None when the audio decodes
+    too short to analyze.
     """
     cmd = [
         "ffmpeg",
@@ -220,6 +223,11 @@ def analyze_song(path: Any) -> dict[str, Any] | None:
     bass = bass_timeline(chroma, times)
     if bass:
         result["bass"] = bass
+    bass_note = bass_pitch_class(samples)
+    if bass_note is not None:
+        result["bass_note"] = {"note": bass_note[1], "energy": round(bass_note[0], 1)}
     if not result:
         return None
-    return {"window_ms": round(1000 * _HOP / SAMPLE_RATE), **result}
+    # hop_ms: the distance between analyzed frames, which is what a reader of
+    # this telemetry needs to interpret `bass`; the frame length is _FRAME
+    return {"hop_ms": round(1000 * _HOP / SAMPLE_RATE), **result}

@@ -131,8 +131,10 @@ Notes:
   (dropdowns listing that folder's `diffusion_models/` and `loras/`
   safetensors), size,
   steps, spark and upscaler toggles, free-form extra args.
-- Requires the `tela` binary on PATH (warned otherwise); provider identity in
-  the manifest is `tela`.
+- Requires the `tela` binary on PATH (warned otherwise); the provider/model
+  identity is `tela` + the configured checkpoint everywhere the renderer is
+  named — the manifest entry and the prompt-file header both report the
+  effective renderer, never the season's (inert) online `provider`.
 
 ## LLM (guides, prompts, caption, image analysis)
 
