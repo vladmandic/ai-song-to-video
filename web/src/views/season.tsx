@@ -1610,6 +1610,8 @@ function AudioTab(props: { status: SeasonStatus }) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
+  // episode whose span the user last clicked on the timeline (highlights it)
+  const [selectedEp, setSelectedEp] = useState("");
 
   const songPath = config?.song_file ? `audio/${config.song_file}` : "";
 
@@ -1690,6 +1692,16 @@ function AudioTab(props: { status: SeasonStatus }) {
     setCurrentTime(t);
   };
 
+  /** an episode timeline segment: jump the song to the episode's start */
+  const jumpToEpisode = (ep: SeasonStatus["episodes"][number]) => {
+    setSelectedEp(ep.id);
+    const el = audioRef.current;
+    if (el) {
+      el.currentTime = ep.start;
+      setCurrentTime(ep.start);
+    }
+  };
+
   // blob-fetch so playback works under bearer auth (an <audio src> can't send headers)
   useEffect(() => {
     setSrc("");
@@ -1737,6 +1749,7 @@ function AudioTab(props: { status: SeasonStatus }) {
   return (
     <>
       <Card class="song-panel">
+        <EpisodeTimeline episodes={s.episodes} selected={selectedEp} onSelect={jumpToEpisode} />
         {config?.song_file ? (
           <div class="song-card">
             <div class="song-main">
@@ -2523,6 +2536,8 @@ function AsrTab(props: { status: SeasonStatus }) {
   const [src, setSrc] = useState("");
   const [stemSrc, setStemSrc] = useState<Record<string, string>>({});
   const [stemVolumes, setStemVolumes] = useState<Record<string, number>>({});
+  // episode whose span the user last clicked on the timeline (highlights it)
+  const [selectedEp, setSelectedEp] = useState("");
 
   const songStem = config?.song_file ? config.song_file.replace(/\.[^.]+$/, "") : "";
 
@@ -2750,6 +2765,12 @@ function AsrTab(props: { status: SeasonStatus }) {
     if (el) el.volume = value;
   };
 
+  /** an episode timeline segment: jump master + stems to the episode's start */
+  const jumpToEpisode = (ep: SeasonStatus["episodes"][number]) => {
+    setSelectedEp(ep.id);
+    seekAll(ep.start);
+  };
+
   /** transport volume: scales every stem (the master is muted), keeps per-stem
    * sliders in sync so nothing snaps when the user touches a single one. */
   const setMasterVolume = (value: number) => {
@@ -2769,6 +2790,7 @@ function AsrTab(props: { status: SeasonStatus }) {
   return (
     <>
       <Card title="stems" icon={<Icon glyph={Ico.note} />}>
+        <EpisodeTimeline episodes={s.episodes} selected={selectedEp} onSelect={jumpToEpisode} />
         {src ? (
           <audio
             key={src}
