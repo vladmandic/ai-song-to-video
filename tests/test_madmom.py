@@ -176,6 +176,53 @@ class TestBeatSnap:
         assert result[0][0] == 15.0
 
 
+class TestRunAnalysisMissingPositions:
+    """Regression: the comprehensive analysis produced a beat_grid WITHOUT
+    an all_beat_positions key, and building the artifact crashed with
+    TypeError: 'NoneType' object is not iterable right after drop detection."""
+
+    def test_casts_tolerate_none(self):
+        from app.madmom import _as_float_list, _as_int_list
+
+        assert _as_float_list(None) == []
+        assert _as_int_list(None) == []
+
+    def test_artifact_built_without_positions(self, tmp_path, monkeypatch):
+        import numpy as np
+        from app import madmom
+
+        class _FakeAnalysis:
+            @staticmethod
+            def load_audio(_path):
+                return np.zeros(100, dtype=np.float32), 22050
+
+            @staticmethod
+            def run_comprehensive_analysis(_audio, sample_rate=0):
+                return {
+                    "beat_grid": {
+                        "beats_per_bar": 4,
+                        "bar_length_sec": 2.0,
+                        "all_beats": [0.5, 1.0, 1.5, 2.0],
+                        "downbeats": [0.5, 1.5],
+                        # NOTE: no all_beat_positions key (the crash shape)
+                    },
+                    "metadata": {"bpm": 120.0, "time_signature": "4/4"},
+                    "energy": {"energy_momentary": {"times": [], "values": []}, "energy_per_beat": []},
+                }
+
+            @staticmethod
+            def detect_drop_rms_flux(_audio, sample_rate=0):
+                return (1.0, 0.5)
+
+        monkeypatch.setattr(madmom, "_import_analysis", lambda: _FakeAnalysis)
+        song = tmp_path / "song.mp3"
+        song.write_bytes(b"audio")
+        artifact = madmom.run_analysis(song)
+        assert artifact["beat_positions"] == []
+        assert artifact["beats"] == [0.5, 1.0, 1.5, 2.0]
+        validate_madmom_result(artifact)
+
+
 class TestLoadBeats:
     def test_missing_artifact_fallback(self, tmp_path):
         analysis_dir = tmp_path / "analysis"

@@ -90,7 +90,9 @@ def _import_analysis() -> Any:
 
 
 def _as_float_list(values: Any) -> list[float]:
-    return [float(v) for v in values if isinstance(v, (int, float))]
+    # tolerate None: the comprehensive analysis omits keys the madmom-only
+    # fallback path would provide (e.g. missing beat positions)
+    return [float(v) for v in values or () if isinstance(v, (int, float))]
 
 
 def _as_int_list(values: Any) -> list[int]:
@@ -99,7 +101,7 @@ def _as_int_list(values: Any) -> list[int]:
     Same reason `_as_float_list` filters: a foreign or hand-edited result must
     not crash the cast before validate_madmom_result ever runs.
     """
-    return [int(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    return [int(v) for v in values or () if isinstance(v, (int, float)) and not isinstance(v, bool)]
 
 
 def _as_number(value: Any, fallback: float) -> float:
