@@ -39,3 +39,23 @@ App:
 Docs: README.md video section lists the online providers and the token
 mapping; `client/cli/README.md` + `client/test/README.md` provider tables
 updated; AGENTS.md provider note.
+
+Follow-up (2026-12-29, after a live 400 on test-account/test-season):
+`muse-video-2` refuses the `generate_audio` field entirely ("It takes:
+resolution, prompt, images, image_mode, video, videos, audio, audios,
+duration, aspect_ratio, extra"). Per the owner's request, every input
+param is now validated against the models - tables cross-checked against
+the authoritative `GET /v1/models/{id}`:
+
+- `cli/vidlab.py`: `MODEL_LIMITS` extended to full per-model params
+  (resolutions, aspect-ratio sets, duration bounds, `generate_audio`,
+  `end_image`); `_validate_params` refuses mismatches locally with
+  CapabilityError before the call (one deliberate exception: a
+  `generate_audio` kwarg on a field-less model is dropped with a log
+  line - both muse models always generate sound anyway, so dropping it
+  preserves the outcome and keeps story seasons usable on them).
+- `app/video.py`: `request_kwargs` no longer sends `generate_audio` at
+  all for vidlab audio seasons (the song segment is re-muxed in 7b);
+  story seasons still ask for `generate_audio: true`.
+- Tests: client `test_vidlab_refs.py` 20 (7 new param-validation cases);
+  app `tests/test_video.py` 64 (2 new request_kwargs cases).

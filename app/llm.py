@@ -239,6 +239,6 @@ def ping(llm: LlmConfig, timeout_s: float = 5.0) -> bool:
         client = build_client(llm)
         client.models.list(timeout=timeout_s)  # pyrefly: ignore[unresolved-attribute]
         return True
-    except Exception as exc:  # pylint: disable=broad-except
-        log.warning("llm endpoint %s unreachable: %s", llm.base_url, exc)
+    except Exception:  # pylint: disable=broad-except
+        # log.warning("llm endpoint %s unreachable: %s", llm.base_url, exc)
         return False

@@ -39,6 +39,7 @@ class FakeCfg:
     episode_duration: float = 15.0
     provider: str = "pixverse"
     provider_model: str = "v7"
+    mode: str = "audio"
 
 
 class TestClampDuration:
@@ -232,6 +233,19 @@ class TestRequestKwargs:
         kwargs = request_kwargs(cfg, duration=12, quality="480p")  # type: ignore[arg-type]
         assert kwargs["resolution"] == "480p"
         assert "quality" not in kwargs
+
+    def test_vidlab_audio_season_sends_no_generate_audio(self):
+        cfg = FakeCfg()
+        cfg.provider = "vidlab"
+        kwargs = request_kwargs(cfg, duration=12, quality="1080p")  # type: ignore[arg-type]
+        # both muse models refuse the generate_audio field entirely, and the
+        # song segment is re-muxed in 7b anyway - audio seasons send nothing
+        assert "generate_audio" not in kwargs
+
+    def test_vidlab_story_season_requests_generated_audio(self):
+        cfg = FakeCfg(provider="vidlab", mode="story")
+        kwargs = request_kwargs(cfg, duration=12, quality="1080p")  # type: ignore[arg-type]
+        assert kwargs["generate_audio"] is True
 
 
 class TestCaptureWireRequest:

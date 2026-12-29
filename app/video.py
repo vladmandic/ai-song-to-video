@@ -564,16 +564,25 @@ def backfill_wire_responses(dirs: dict[str, Path], season: str) -> Manifest:
 def request_kwargs(cfg: Any, duration: int, quality: str) -> dict[str, Any]:
     """Kwargs merged into the provider submit body (single source of truth)."""
     # pixverse names the output preset `quality`, vidlab names it `resolution`
-    preset_key = "resolution" if cfg.provider == "vidlab" else "quality"
-    return {
+    vidlab = cfg.provider == "vidlab"
+    preset_key = "resolution" if vidlab else "quality"
+    kwargs = {
         "duration": duration,
         preset_key: quality,
         "aspect_ratio": cfg.aspect_ratio,
-        # audio seasons reattach the song segment in 7b (finalize) and never
-        # generate audio; story seasons have no song to reattach, so the
-        # provider's generated audio IS the soundtrack and is preserved
-        "generate_audio": getattr(cfg, "mode", "audio") == "story",
     }
+    # audio seasons reattach the song segment in 7b (finalize) and never
+    # need provider audio; story seasons have no song to reattach, so the
+    # provider's generated audio IS the soundtrack and is preserved.
+    # VidLab reference models always generate sound (they refuse the
+    # generate_audio field entirely - e.g. both muse models), so audio
+    # seasons must leave it out to render at all.
+    if vidlab:
+        if getattr(cfg, "mode", "audio") == "story":
+            kwargs["generate_audio"] = True
+    else:
+        kwargs["generate_audio"] = getattr(cfg, "mode", "audio") == "story"
+    return kwargs
 
 
 def _vidlab_prompt(prompt_body: str) -> str:
