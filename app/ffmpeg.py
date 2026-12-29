@@ -1066,6 +1066,17 @@ _PIX_FMT: dict[str, str] = {
     "libx264": "yuv420p",
 }
 
+
+def pix_fmt_for(encoder: str) -> str:
+    """The output pixel format an encoder of this repo renders with.
+
+    The av1/hevc families carry 10-bit samples; encoding their intermediates
+    as 8-bit would silently downgrade everything encoded downstream. The
+    caller passes an encoder name from the codec tables above (or the dlss
+    module's argv); unknown encoders default to 8-bit.
+    """
+    return _PIX_FMT.get(encoder, "yuv420p")
+
 # the 0-10 quality slider mapped onto encoder rates; lower is better, and the
 # middle step (index 5) is the pre-slider default for every encoder
 _QUALITY: dict[str, list[int]] = {
@@ -1213,6 +1224,16 @@ def dlss_encode() -> tuple[str, int]:
     """
     sw = _CODECS[_CODEC_NAME][1]
     return sw, _QUALITY[sw][_CODEC_QUALITY]
+
+
+def dlss_preset() -> str:
+    """The encoder preset the 7c compress uses for the current software codec.
+
+    The dlss intermediate must rate-control like the delivered encode, not
+    like the encoder's defaults: libsvtav1 runs preset 6, the x265/x264
+    software encoders run preset medium.
+    """
+    return {"libsvtav1": "6"}.get(_CODECS[_CODEC_NAME][1], "medium")
 
 
 def compress(src: Path, out: Path, codec: str = "") -> Path:

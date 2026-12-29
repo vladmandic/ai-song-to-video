@@ -82,6 +82,8 @@ class TestDlssOptions:
             "fg_factor": 2,
             "encoder": "libsvtav1",  # default av1 family's software encoder
             "crf": 32,  # quality 5 on the libsvtav1 ladder
+            "pix_fmt": "yuv420p10le",  # the av1 family encodes 10-bit
+            "preset": "6",  # the same preset the 7c compress uses
             "nr_intensity": 1.0,
             "nr_colour": 1.0,
             "nr_local_tone": 1.0,
@@ -113,8 +115,17 @@ class TestDlssOptions:
             options = dlss_module.dlss_options(Cfg())
             assert options["encoder"] == "libx264"
             assert options["crf"] == 15  # quality 8 on the libx264 ladder
+            # the h264 family stays 8-bit; its software preset is medium
+            assert options["pix_fmt"] == "yuv420p"
+            assert options["preset"] == "medium"
         finally:
             ffmpeg_tools.set_codecs(config.CodecConfig())
+
+    def test_pix_fmt_matches_the_encoder_family(self):
+        assert ffmpeg_tools.pix_fmt_for("libsvtav1") == "yuv420p10le"
+        assert ffmpeg_tools.pix_fmt_for("libx265") == "yuv420p10le"
+        assert ffmpeg_tools.pix_fmt_for("libx264") == "yuv420p"
+        assert ffmpeg_tools.pix_fmt_for("unknown_encoder") == "yuv420p"
 
 
 class TestEpisodeStateMachine:
@@ -366,6 +377,8 @@ class TestRunPipelineArgs:
             seen["device"] = args.device
             seen["codec"] = args.codec
             seen["crf"] = args.crf
+            seen["pix_fmt"] = args.pix_fmt
+            seen["preset"] = args.preset
             seen["vsr_scale"] = args.vsr_scale
             seen["fg_factor"] = args.fg_factor
             seen["nr_intensity"] = args.nr_intensity
@@ -384,6 +397,8 @@ class TestRunPipelineArgs:
                 "fg_factor": 4,
                 "encoder": "libx264",
                 "crf": 20,
+                "pix_fmt": "yuv420p",
+                "preset": "medium",
                 "nr_intensity": 2.5,
                 "nr_colour": None,  # unset knob: the flag is not passed at all
                 "nr_local_tone": None,
@@ -397,6 +412,8 @@ class TestRunPipelineArgs:
             "device": "cpu",
             "codec": "libx264",
             "crf": 20,
+            "pix_fmt": "yuv420p",
+            "preset": "medium",
             "vsr_scale": 4.0,
             "fg_factor": 4,
             "nr_intensity": 2.5,

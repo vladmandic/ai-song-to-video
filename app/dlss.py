@@ -61,6 +61,8 @@ def dlss_options(cfg: Any) -> dict[str, Any]:
         "fg_factor": int(cfg.dlss_fg_factor),
         "encoder": encoder,
         "crf": rate,
+        "pix_fmt": ffmpeg_tools.pix_fmt_for(encoder),
+        "preset": ffmpeg_tools.dlss_preset(),
     }
     # NR knobs: always explicit numbers (the CLI flags stay passed so a
     # knob change re-enhances instead of mixing with profile state)
@@ -145,6 +147,10 @@ def _run_pipeline(
         options["encoder"],
         "--crf",
         str(options["crf"]),
+        "--pix-fmt",
+        options["pix_fmt"],
+        "--preset",
+        options["preset"],
         "--vsr-scale",
         str(options["vsr_scale"]),
         "--fg-factor",

@@ -107,3 +107,14 @@ HuggingFace `SD-Next/DLSS` on first use).
   skip paths, `_invoke` dispatch with a fake dlss module.
 - existing tests touching `asr_device` updated to `device` + a legacy-key
   compat test.
+## follow-up (2026-12-29)
+
+- av1 discrepancy fix: the dlss intermediate render and the watermark burn
+  hardcoded 8-bit `yuv420p`, downgrading every av1/hevc-family render (the
+  project's quality ladder is defined for 10-bit). The dlss CLI gained
+  `--pix-fmt` (auto: 10-bit for the av1/hevc encoders) + `--preset` (matches
+  the 7c compress preset); `app/dlss.py` passes both from the project codec
+  settings (new `ffmpeg.pix_fmt_for` / `ffmpeg.dlss_preset` helpers);
+  `app/watermark.py` burns with `pix_fmt_for(encoder)`. Both knobs are part
+  of the sidecar options record, so existing seasons re-enhance once after
+  this change.

@@ -860,7 +860,7 @@ class TestDedupeCues:
 class TestValidatePromptOutput:
     def test_clean_plan_has_no_problems(self):
         seqs = [_seq(0, 5), _seq(5, 10), _seq(10, 14.2)]
-        assert validate_prompt_output(14.2, seqs, []) == []
+        assert not validate_prompt_output(14.2, seqs, [])
 
     def test_start_offset_and_cut_gap_reported(self):
         seqs = [_seq(0.5, 5), _seq(5.4, 10)]
@@ -875,7 +875,7 @@ class TestValidatePromptOutput:
 
     def test_small_tail_is_tolerated(self):
         seqs = [_seq(0, 14.14)]
-        assert validate_prompt_output(14.19, seqs, []) == []
+        assert not validate_prompt_output(14.19, seqs, [])
 
     def test_out_of_clip_cue_decision_reported(self):
         cues = [(-1.2, 0.4, "early line"), (3.0, 3.5, "fine line")]

@@ -174,6 +174,10 @@ A CLI, REST API and Web client manage the whole pipeline.
   SuperRes / FrameGen knobs are per-season settings edited in the web UI
   dlss tab; the output encoder and rate follow the project codec settings,
   and the compute device is the shared project setting
+- The intermediate render carries the codec family's pixel depth
+  (10-bit for the av1/hevc families) and the same encoder preset the 7c
+  compress uses; the watermark burn keeps the depth too, so no stage
+  silently downgrades the render
 - The provider original is preserved as `<episode>.provider.mp4` and every
   run enhances from it, so changing the options re-processes the provider
   render instead of double-enhancing; a sha-indexed sidecar skips episodes

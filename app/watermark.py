@@ -177,8 +177,10 @@ def burn_watermark(
             encoder,
             "-crf",
             str(BURN_CRF),
+            # 10-bit families keep their depth: an 8-bit burn would downgrade
+            # every delivery encoded from this intermediate
             "-pix_fmt",
-            "yuv420p",
+            ffmpeg_tools.pix_fmt_for(encoder),
             "-an",
             str(dst),
         ],

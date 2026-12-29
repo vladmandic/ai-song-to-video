@@ -339,7 +339,9 @@ class ServeServer:
         log.info("%s", command_text(self.command))
         # the daemon outlives this statement: keep the log file open until close()
         fd, name = tempfile.mkstemp(prefix="tela-serve-", suffix=".log")
-        self._log_handle = open(fd, "wb+")  # noqa: SIM115  # pylint: disable=consider-using-with
+        # R1732 suppressed globally; workflow modules intentionally keep log
+        # handles beyond their allocating statement (ruff needs this noqa here)
+        self._log_handle = open(fd, "wb+")  # noqa: SIM115
         self._log_name = name
         self._proc = subprocess.Popen(  # argv is assembled, never a shell string
             self.command,

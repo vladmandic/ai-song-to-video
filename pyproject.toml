@@ -114,6 +114,7 @@ disable = [
     "too-many-branches",
     "too-many-return-statements",     # cohesive workflow functions kept whole on purpose
     "too-many-lines",                 # module-line ceiling: pointless, files grow as they should
+    "consider-using-with",            # log/subprocess handles deliberately outlive their open()
 ]
 
 [tool.pytest.ini_options]
