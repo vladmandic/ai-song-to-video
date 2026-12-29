@@ -63,7 +63,7 @@ class TestBuildRenderCommand:
         assert joined["--lora"] == "dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold"
         assert joined["--spark"] == "on"
         assert joined["--steps"] == "8"
-        assert joined["--size"] == "1312x736"
+        assert joined["--size"] == "1024x768"
         assert "--upscaler" not in cmd  # off by default
         assert joined["--frames"] == "362"
         assert joined["--ref"] == "/p/image/char-x.jpg"
@@ -89,7 +89,7 @@ class TestBuildRenderCommand:
     def test_preview_halves_size(self):
         cmd = tela.build_render_command(_cfg(), Path("p.txt"), Path("c.jpg"), Path("o.mp4"), 15.0, preview=True)
         pairs = list(itertools.pairwise(cmd))
-        assert ("--size", "656x368") in pairs
+        assert ("--size", "512x384") in pairs
 
     def test_extra_args_appended_last(self):
         cmd = tela.build_render_command(
@@ -102,13 +102,74 @@ class TestBuildRenderCommand:
         assert cmd[-3:] == ["--foo", "bar", "--baz"]
 
 
+class TestBuildServeCommand:
+    def test_defaults_match_spec(self):
+        cmd = tela.build_serve_command(_cfg(), "127.0.0.1", 8765)
+        assert cmd[:2] == ["tela", "serve"]
+        joined = dict(zip(cmd[2::2], cmd[3::2], strict=False))
+        assert joined["--listen"] == "127.0.0.1:8765"
+        assert joined["--models"] == "/mnt/models/tela"
+        assert joined["--checkpoint"] == "minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors"
+        assert joined["--lora"] == "dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold"
+        assert joined["--text-encoder"] == "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+        assert joined["--spark"] == "on"
+        assert joined["--steps"] == "8"
+        assert "--size" not in cmd  # per-job, not a server default
+        assert "--frames" not in cmd
+        assert "--upscaler" not in cmd  # off by default
+        # the render pipeline defaults ride on the daemon
+        assert ("--sampler", "er_sde") in itertools.pairwise(cmd)
+        assert ("--quant", "dit=int8") in itertools.pairwise(cmd)
+        assert ("--video-codec", "h264_nvenc") in itertools.pairwise(cmd)
+        assert ("--encode-cache", "on") in itertools.pairwise(cmd)
+
+    def test_upscaler_and_spark_off(self):
+        cmd = tela.build_serve_command(_cfg(tela_upscaler=True, tela_spark=False), "h", 1)
+        pairs = list(itertools.pairwise(cmd))
+        assert ("--upscaler", tela.UPSCALER_SPEC) in pairs
+        assert ("--spark", "off") in pairs
+
+    def test_extra_args_appended_last(self):
+        cmd = tela.build_serve_command(_cfg(tela_extra_args="--key v"), "h", 1)
+        assert cmd[-2:] == ["--key", "v"]
+
+
+class TestBuildJobPayload:
+    def test_episode_fields(self, tmp_path):
+        image = tmp_path / "char.jpg"
+        image.write_bytes(b"\xff\xd8\xff\xd9")
+        payload = tela.build_job_payload("a prompt", image, 1312, 736, 362)
+        assert payload["prompt"] == "a prompt"
+        assert payload["size"] == "1312x736"
+        assert payload["frames"] == 362
+        assert payload["seed"] == -1
+        assert payload["audio"] == "generate"
+        assert payload["input_reference"].startswith("data:image/jpeg;base64,")
+
+    def test_image_data_uri(self, tmp_path):
+        import base64
+
+        image = tmp_path / "char.png"
+        image.write_bytes(b"png-bytes")
+        uri = tela.image_data_uri(image)
+        assert uri.startswith("data:image/png;base64,")
+        assert base64.b64decode(uri.split(",", 1)[1]) == b"png-bytes"
+
+
 class TestConfigValidation:
     def test_valid_defaults_pass(self):
         _validate_season_fields(Path("config.json"), {})
 
+    def test_default_tela_mode_is_serve(self):
+        assert _cfg().tela_mode == "serve"
+
     def test_bad_backend(self):
         with pytest.raises(ConfigError, match="video_backend"):
             _validate_season_fields(Path("config.json"), {"video_backend": "gpu"})
+
+    def test_bad_tela_mode(self):
+        with pytest.raises(ConfigError, match="tela_mode"):
+            _validate_season_fields(Path("config.json"), {"tela_mode": "batch"})
 
     def test_bad_steps_type(self):
         with pytest.raises(ConfigError, match="tela_steps"):

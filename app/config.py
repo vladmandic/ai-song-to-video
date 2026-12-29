@@ -74,13 +74,18 @@ DEFAULT_ASPECT_RATIO = "9:16"
 # directly on this machine (app/tela.py)
 VIDEO_BACKENDS = ("online", "local")
 DEFAULT_VIDEO_BACKEND = "online"
+# local-backend sub-modes (app/tela.py): "serve" boots a `tela serve` daemon
+# once per run and submits every episode to it; "render" runs `tela render`
+# directly for each episode
+TELA_MODES = ("serve", "render")
+DEFAULT_TELA_MODE = "serve"
 # tela local-render knobs the UI exposes; every fixed pipeline flag lives in
 # app/tela.py, the editable extras in `tela_extra_args`
 DEFAULT_TELA_MODELS_DIR = "/mnt/models/tela"
 DEFAULT_TELA_CHECKPOINT = "minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors"
 DEFAULT_TELA_LORA = "dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold"
-DEFAULT_TELA_WIDTH = 1312
-DEFAULT_TELA_HEIGHT = 736
+DEFAULT_TELA_WIDTH = 1024
+DEFAULT_TELA_HEIGHT = 768
 DEFAULT_TELA_STEPS = 8
 # prompts-workflow tweaks: per-episode ranges the prompts workflow samples one
 # random value from for every episode (min <= max; both ends inclusive)
@@ -303,6 +308,8 @@ class SeasonConfig:
     # video render backend (docs/PLAN-10.md): online = client submodule
     # provider API; local = the tela binary on this machine
     video_backend: str = DEFAULT_VIDEO_BACKEND
+    # local backend sub-mode: serve (tela serve daemon) | render (tela render)
+    tela_mode: str = DEFAULT_TELA_MODE
     # tela local-render knobs (app/tela.py assembles the command from these)
     tela_models_dir: str = DEFAULT_TELA_MODELS_DIR
     tela_checkpoint: str = DEFAULT_TELA_CHECKPOINT
@@ -631,6 +638,10 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
     backend = extra.get("video_backend")
     if backend is not None and (not isinstance(backend, str) or backend not in VIDEO_BACKENDS):
         msg = f"{path}: 'video_backend' {backend!r}: expected one of {VIDEO_BACKENDS}"
+        raise ConfigError(msg)
+    tela_mode = extra.get("tela_mode")
+    if tela_mode is not None and (not isinstance(tela_mode, str) or tela_mode not in TELA_MODES):
+        msg = f"{path}: 'tela_mode' {tela_mode!r}: expected one of {TELA_MODES}"
         raise ConfigError(msg)
     for name in ("tela_models_dir", "tela_checkpoint", "tela_lora", "tela_extra_args"):
         value = extra.get(name)

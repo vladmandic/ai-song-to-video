@@ -117,14 +117,19 @@ Notes:
 
 ## Tela local backend (`video_backend: "local"`)
 
-- Runs `tela render` on this machine, serially, one episode at a time (single GPU).
+- Renders on this machine, serially, one episode at a time (single GPU), in
+  `serve` sub-mode (default: one `tela serve` daemon per run, episodes
+  submitted as `/v1/videos` HTTP jobs) or `render` sub-mode (a `tela render`
+  process per episode); the sub-mode is the `tela_mode` season-config field.
 - Frame count is computed from episode duration: `17*n + 5` frames at 24 fps.
 - Generates its own audio (`--audio generate`); the reference-audio options
   (`@sound`/`@vocals`) are ignored with a warning.
 - Fixed pipeline (not UI-configurable): int8 quantization of dit/text/attn,
   `er_sde` sampler, `h264_nvenc` crf 15 yuv420p, spark off, spectral off,
   cuda-graph off, encode-cache on.
-- UI/config knobs: model folder (`tela_models_dir`), checkpoint, lora, size,
+- UI/config knobs: model folder (`tela_models_dir`), checkpoint + lora
+  (dropdowns listing that folder's `diffusion_models/` and `loras/`
+  safetensors), size,
   steps, spark and upscaler toggles, free-form extra args.
 - Requires the `tela` binary on PATH (warned otherwise); provider identity in
   the manifest is `tela`.

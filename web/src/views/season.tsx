@@ -27,9 +27,13 @@ import {
   ErrorText,
   Icon,
   RangeField,
+  SelectField,
   TextArea,
   TextField,
   TypedConfirm,
+  aspectLabel,
+  splitLoraSpec,
+  useTelaCatalog,
 } from "../components";
 import { Ico, type IcoGlyph } from "../icons";
 import { nav, openProjects, openSeasonTab, type SeasonTab as Tab } from "../store";
@@ -1274,6 +1278,10 @@ function ConfigCard(props: { account: string; season: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  // checkpoint/lora dropdown listings from the selected models folder; the
+  // stored values are merged in so an off-folder value never disappears
+  const telaCatalog = useTelaCatalog(config?.tela_models_dir ?? "");
+  const loraSpec = splitLoraSpec(config?.tela_lora ?? "");
 
   useEffect(() => {
     api
@@ -1316,6 +1324,7 @@ function ConfigCard(props: { account: string; season: string }) {
         resolution: c.resolution,
         aspect_ratio: c.aspect_ratio,
         video_backend: c.video_backend,
+        tela_mode: c.tela_mode,
         tela_models_dir: c.tela_models_dir,
         tela_checkpoint: c.tela_checkpoint,
         tela_lora: c.tela_lora,
@@ -1363,6 +1372,29 @@ function ConfigCard(props: { account: string; season: string }) {
         </div>
         {local ? (
           <>
+            <div class="field">
+              <label>local mode</label>
+              <div class="mode-switch" role="group" aria-label="local mode">
+                <button
+                  type="button"
+                  class={`mode-opt${config.tela_mode === "render" ? "" : " on"}`}
+                  aria-pressed={config.tela_mode !== "render"}
+                  title="boot a single tela serve daemon and submit every episode to it"
+                  onClick={() => set("tela_mode", "serve")}
+                >
+                  <Icon glyph={Ico.cog} /> serve
+                </button>
+                <button
+                  type="button"
+                  class={`mode-opt${config.tela_mode === "render" ? " on" : ""}`}
+                  aria-pressed={config.tela_mode === "render"}
+                  title="run a separate tela render process for each episode"
+                  onClick={() => set("tela_mode", "render")}
+                >
+                  <Icon glyph={Ico.video} /> render
+                </button>
+              </div>
+            </div>
             <div class="field-row">
               <TextField label="provider" value="tela" onInput={() => undefined} disabled />
               <TextField
@@ -1372,33 +1404,43 @@ function ConfigCard(props: { account: string; season: string }) {
                 title="--models"
               />
             </div>
-            <TextField
+            <SelectField
               label="model"
               value={config.tela_checkpoint}
+              options={[...new Set([...telaCatalog.models, config.tela_checkpoint])]}
               onInput={(v) => set("tela_checkpoint", v)}
               title="--checkpoint"
             />
-            <TextField
+            <SelectField
               label="lora"
-              value={config.tela_lora}
-              onInput={(v) => set("tela_lora", v)}
+              value={loraSpec.name}
+              options={[...new Set([...telaCatalog.loras, loraSpec.name])]}
+              onInput={(v) => set("tela_lora", v + loraSpec.suffix)}
               title="--lora"
             />
-            <div class="field-row">
-              <TextField
-                label="width"
-                type="number"
+            <div class="tweak-row">
+              <b>tela size</b>
+              <RangeField
+                label={`width ${config.tela_width}px`}
+                min={384}
+                max={1536}
+                step={32}
                 value={String(config.tela_width)}
-                onInput={(v) => set("tela_width", Math.round(Number(v) || 0))}
+                onInput={(v) => set("tela_width", Number(v) || 384)}
                 title="--size width"
               />
-              <TextField
-                label="height"
-                type="number"
+              <RangeField
+                label={`height ${config.tela_height}px`}
+                min={384}
+                max={1536}
+                step={32}
                 value={String(config.tela_height)}
-                onInput={(v) => set("tela_height", Math.round(Number(v) || 0))}
+                onInput={(v) => set("tela_height", Number(v) || 384)}
                 title="--size height"
               />
+              <span class="size-ratio">{aspectLabel(config.tela_width, config.tela_height)}</span>
+            </div>
+            <div class="field-row">
               <TextField
                 label="steps"
                 type="number"

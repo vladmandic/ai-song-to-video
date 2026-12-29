@@ -540,6 +540,31 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             unique.append(item)
         return unique
 
+    @app.get(f"{API_PREFIX}/tela/models")
+    async def list_tela_models(models_dir: str = "") -> dict[str, list[str]]:
+        """Checkpoint and lora filenames for the local backend's dropdowns.
+
+        Lists `<models_dir>/diffusion_models/*.safetensors` and
+        `<models_dir>/loras/*.safetensors` so the provider panels can offer
+        the model folder's real contents. The folder comes from user input
+        (the `tela_models_dir` season field), so this is a read-only listing
+        of any readable directory; a missing folder 404s and the UI keeps
+        the stored value.
+        """
+        if not models_dir:
+            raise HTTPException(status_code=404, detail="tela models folder not found: (empty)")
+        base = Path(models_dir).expanduser()
+        if not base.is_dir():
+            raise HTTPException(status_code=404, detail=f"tela models folder not found: {models_dir}")
+
+        def _names(sub: str) -> list[str]:
+            return sorted(path.name for path in (base / sub).glob("*.safetensors"))
+
+        return {
+            "models": await asyncio.to_thread(_names, "diffusion_models"),
+            "loras": await asyncio.to_thread(_names, "loras"),
+        }
+
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons", response_model=list[models.SeasonSummary])
     async def list_seasons(account: str) -> list[models.SeasonSummary]:
         base = Path(app.state.project_root) / account
@@ -816,6 +841,8 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             # video render backend + the tela knobs (docs/PLAN-10.md)
             "--video-backend",
             body.video_backend,
+            "--tela-mode",
+            body.tela_mode,
             "--tela-models-dir",
             body.tela_models_dir,
             "--tela-checkpoint",
@@ -939,6 +966,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             "aspect_ratio": cfg.aspect_ratio,
             # video render backend + the tela knobs (docs/PLAN-10.md)
             "video_backend": cfg.video_backend,
+            "tela_mode": cfg.tela_mode,
             "tela_models_dir": cfg.tela_models_dir,
             "tela_checkpoint": cfg.tela_checkpoint,
             "tela_lora": cfg.tela_lora,

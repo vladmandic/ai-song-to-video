@@ -66,6 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--aspect-ratio", default=DEFAULT_ASPECT_RATIO)
     # video render backend (docs/PLAN-10.md) + tela local-render knobs
     parser.add_argument("--video-backend", default=config.DEFAULT_VIDEO_BACKEND, choices=list(config.VIDEO_BACKENDS))
+    parser.add_argument(
+        "--tela-mode",
+        default=config.DEFAULT_TELA_MODE,
+        choices=list(config.TELA_MODES),
+        help="local backend sub-mode: tela serve daemon or per-episode tela render",
+    )
     parser.add_argument("--tela-models-dir", default=config.DEFAULT_TELA_MODELS_DIR)
     parser.add_argument("--tela-checkpoint", default=config.DEFAULT_TELA_CHECKPOINT)
     parser.add_argument("--tela-lora", default=config.DEFAULT_TELA_LORA)
@@ -380,6 +386,7 @@ def initialize(args: argparse.Namespace) -> Path:
         resolution=args.resolution,
         aspect_ratio=args.aspect_ratio,
         video_backend=args.video_backend,
+        tela_mode=args.tela_mode,
         tela_models_dir=args.tela_models_dir,
         tela_checkpoint=args.tela_checkpoint,
         tela_lora=args.tela_lora,
@@ -490,6 +497,7 @@ def re_init(root: Path, account: str, season: str, force: bool) -> int:
         resolution=cfg.resolution,
         aspect_ratio=cfg.aspect_ratio,
         video_backend=cfg.video_backend,
+        tela_mode=cfg.tela_mode,
         tela_models_dir=cfg.tela_models_dir,
         tela_checkpoint=cfg.tela_checkpoint,
         tela_lora=cfg.tela_lora,

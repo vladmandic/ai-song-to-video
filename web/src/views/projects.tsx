@@ -6,15 +6,43 @@ import {
   Card,
   CheckField,
   ErrorText,
+  Field,
   Icon,
   RangeField,
   TextArea,
   TextField,
   TypedConfirm,
+  aspectLabel,
+  splitLoraSpec,
+  useTelaCatalog,
 } from "../components";
 import { Ico, type IcoGlyph } from "../icons";
+import { PROVIDER_CATALOG, findModel, findProvider, snapMedia, snapSelection } from "../providers";
 import { openSeason } from "../store";
 import type { ComponentChildren } from "preact";
+
+/** Native select wrapped in the shared field label layout. */
+function SelectField(props: {
+  label: string;
+  value: string;
+  options: string[];
+  onInput: (v: string) => void;
+  title?: string;
+}) {
+  return (
+    <Field label={props.label}>
+      <select
+        value={props.value}
+        title={props.title}
+        onChange={(e) => props.onInput((e.target as HTMLSelectElement).value)}
+      >
+        {props.options.map((opt) => (
+          <option value={opt}>{opt}</option>
+        ))}
+      </select>
+    </Field>
+  );
+}
 
 /* The hero's CTA is a virtual card in the project grid instead of a button:
    same openCreate handler, but it reads as "add a project here" and invites
@@ -313,6 +341,10 @@ export function CreateProjectCard(props: {
   };
   const [form, setForm] = useState(defaultForm());
   const story = form.mode === "story";
+  // the validated-caps entry of the current provider/model selection; undefined
+  // for free-form values outside the catalog (validated mode then falls back
+  // to the manual fields until the selection is re-picked)
+  const mediaCaps = findModel(form.provider, form.provider_model);
   // derived episode count shown while typing (story mode): the server derives
   // the same ceil(total / episode_duration) at init time
   const storyEpisodes = (() => {
@@ -329,6 +361,10 @@ export function CreateProjectCard(props: {
   // source); the selected character carries its own account, so this is a
   // global list fetched once when the form mounts
   const [characters, setCharacters] = useState<Character[]>([]);
+  // checkpoint/lora dropdown listings from the selected models folder; the
+  // stored values are merged in so an off-folder value never disappears
+  const telaCatalog = useTelaCatalog(form.tela_models_dir);
+  const loraSpec = splitLoraSpec(form.tela_lora);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -351,6 +387,34 @@ export function CreateProjectCard(props: {
   function set<K extends keyof InitForm>(key: K, value: InitForm[K]) {
     setForm({ ...form, [key]: value });
   }
+
+  // validated mode keeps the form inside the catalog: every provider/model
+  // pick snaps the resolution/aspect values to what the resolved model takes
+  const enterValidated = () => {
+    const snap = snapSelection(form.provider, form.provider_model, form.resolution, form.aspect_ratio);
+    setForm({
+      ...form,
+      provider_mode: "validated",
+      provider: snap.provider,
+      provider_model: snap.model,
+      resolution: snap.resolution,
+      aspect_ratio: snap.aspectRatio,
+    });
+  };
+  const pickProvider = (provider: string) => {
+    const snap = snapSelection(provider, form.provider_model, form.resolution, form.aspect_ratio);
+    setForm({
+      ...form,
+      provider: snap.provider,
+      provider_model: snap.model,
+      resolution: snap.resolution,
+      aspect_ratio: snap.aspectRatio,
+    });
+  };
+  const pickModel = (model: string) => {
+    const snap = snapMedia(form.provider, model, form.resolution, form.aspect_ratio);
+    setForm({ ...form, provider_model: model, resolution: snap.resolution, aspect_ratio: snap.aspectRatio });
+  };
 
   async function submit(e: Event) {
     e.preventDefault();
@@ -508,6 +572,7 @@ export function CreateProjectCard(props: {
         video_backend: form.video_backend,
         ...(localTela && tela
           ? {
+              tela_mode: form.tela_mode,
               tela_models_dir: form.tela_models_dir,
               tela_checkpoint: form.tela_checkpoint,
               tela_lora: form.tela_lora,
@@ -949,6 +1014,29 @@ export function CreateProjectCard(props: {
           </div>
           {form.video_backend === "local" ? (
             <>
+              <div class="field">
+                <label>local mode</label>
+                <div class="mode-switch" role="group" aria-label="local mode">
+                  <button
+                    type="button"
+                    class={`mode-opt${form.tela_mode === "serve" ? " on" : ""}`}
+                    aria-pressed={form.tela_mode === "serve"}
+                    title="boot a single tela serve daemon and submit every episode to it"
+                    onClick={() => set("tela_mode", "serve")}
+                  >
+                    <Icon glyph={Ico.cog} /> serve
+                  </button>
+                  <button
+                    type="button"
+                    class={`mode-opt${form.tela_mode === "render" ? " on" : ""}`}
+                    aria-pressed={form.tela_mode === "render"}
+                    title="run a separate tela render process for each episode"
+                    onClick={() => set("tela_mode", "render")}
+                  >
+                    <Icon glyph={Ico.video} /> render
+                  </button>
+                </div>
+              </div>
               <div class="field-row">
                 <TextField label="provider" value="tela" onInput={() => undefined} disabled />
                 <TextField
@@ -958,33 +1046,43 @@ export function CreateProjectCard(props: {
                   title="--models"
                 />
               </div>
-              <TextField
+              <SelectField
                 label="model"
                 value={form.tela_checkpoint}
+                options={[...new Set([...telaCatalog.models, form.tela_checkpoint])]}
                 onInput={(v) => set("tela_checkpoint", v)}
                 title="--checkpoint"
               />
-              <TextField
+              <SelectField
                 label="lora"
-                value={form.tela_lora}
-                onInput={(v) => set("tela_lora", v)}
+                value={loraSpec.name}
+                options={[...new Set([...telaCatalog.loras, loraSpec.name])]}
+                onInput={(v) => set("tela_lora", v + loraSpec.suffix)}
                 title="--lora"
               />
-              <div class="field-row">
-                <TextField
-                  label="width"
-                  type="number"
+              <div class="tweak-row">
+                <b>tela size</b>
+                <RangeField
+                  label={`width ${form.tela_width}px`}
+                  min={384}
+                  max={1536}
+                  step={32}
                   value={form.tela_width}
                   onInput={(v) => set("tela_width", v)}
                   title="--size width"
                 />
-                <TextField
-                  label="height"
-                  type="number"
+                <RangeField
+                  label={`height ${form.tela_height}px`}
+                  min={384}
+                  max={1536}
+                  step={32}
                   value={form.tela_height}
                   onInput={(v) => set("tela_height", v)}
                   title="--size height"
                 />
+                <span class="size-ratio">{aspectLabel(form.tela_width, form.tela_height)}</span>
+              </div>
+              <div class="field-row">
                 <TextField
                   label="steps"
                   type="number"
@@ -1016,28 +1114,86 @@ export function CreateProjectCard(props: {
               />
             </>
           ) : (
-            <div class="field-row">
-              <TextField
-                label="provider"
-                value={form.provider}
-                onInput={(v) => set("provider", v)}
-              />
-              <TextField
-                label="provider model"
-                value={form.provider_model}
-                onInput={(v) => set("provider_model", v)}
-              />
-              <TextField
-                label="resolution"
-                value={form.resolution}
-                onInput={(v) => set("resolution", v)}
-              />
-              <TextField
-                label="aspect ratio"
-                value={form.aspect_ratio}
-                onInput={(v) => set("aspect_ratio", v)}
-              />
-            </div>
+            <>
+              <div class="field">
+                <label>model selection</label>
+                <div class="mode-switch" role="group" aria-label="model selection">
+                  <button
+                    type="button"
+                    class={`mode-opt${form.provider_mode === "validated" ? " on" : ""}`}
+                    aria-pressed={form.provider_mode === "validated"}
+                    title="dropdowns limited to the models the app has validated"
+                    onClick={enterValidated}
+                  >
+                    <Icon glyph={Ico.check} /> validated
+                  </button>
+                  <button
+                    type="button"
+                    class={`mode-opt${form.provider_mode === "manual" ? " on" : ""}`}
+                    aria-pressed={form.provider_mode === "manual"}
+                    title="free-form provider/model/resolution/aspect input"
+                    onClick={() => set("provider_mode", "manual")}
+                  >
+                    <Icon glyph={Ico.pencil} /> manual
+                  </button>
+                </div>
+              </div>
+              {form.provider_mode === "validated" && mediaCaps ? (
+                <>
+                  <div class="field-row">
+                    <SelectField
+                      label="provider"
+                      value={form.provider}
+                      options={PROVIDER_CATALOG.map((entry) => entry.provider)}
+                      onInput={pickProvider}
+                    />
+                    <SelectField
+                      label="model"
+                      value={form.provider_model}
+                      options={(findProvider(form.provider)?.models ?? []).map((entry) => entry.model)}
+                      onInput={pickModel}
+                    />
+                  </div>
+                  <div class="field-row">
+                    <SelectField
+                      label="resolution"
+                      value={mediaCaps.resolutions.includes(form.resolution) ? form.resolution : mediaCaps.resolutions[0]}
+                      options={mediaCaps.resolutions}
+                      onInput={(v) => set("resolution", v)}
+                    />
+                    <SelectField
+                      label="aspect ratio"
+                      value={mediaCaps.aspectRatios.includes(form.aspect_ratio) ? form.aspect_ratio : mediaCaps.aspectRatios[0]}
+                      options={mediaCaps.aspectRatios}
+                      onInput={(v) => set("aspect_ratio", v)}
+                    />
+                  </div>
+                </>
+              ) : (
+                <div class="field-row">
+                  <TextField
+                    label="provider"
+                    value={form.provider}
+                    onInput={(v) => set("provider", v)}
+                  />
+                  <TextField
+                    label="provider model"
+                    value={form.provider_model}
+                    onInput={(v) => set("provider_model", v)}
+                  />
+                  <TextField
+                    label="resolution"
+                    value={form.resolution}
+                    onInput={(v) => set("resolution", v)}
+                  />
+                  <TextField
+                    label="aspect ratio"
+                    value={form.aspect_ratio}
+                    onInput={(v) => set("aspect_ratio", v)}
+                  />
+                </div>
+              )}
+            </>
           )}
         </FormSection>
           <div class="row">
@@ -1230,8 +1386,12 @@ interface InitForm {
   provider_model: string;
   resolution: string;
   aspect_ratio: string;
+  /** "validated": dropdowns limited to the catalog models; "manual": free-form fields */
+  provider_mode: "validated" | "manual";
   /** "online": provider API; "local": tela binary on this machine */
   video_backend: "online" | "local";
+  /** local sub-mode: "serve" (daemon) or "render" (per-episode) */
+  tela_mode: "serve" | "render";
   tela_models_dir: string;
   tela_checkpoint: string;
   tela_lora: string;
@@ -1271,14 +1431,16 @@ function defaultForm(): InitForm {
     episode_duration: "15",
     provider: "pixverse",
     provider_model: "v7",
-    resolution: "1080p",
+    resolution: "720p",
     aspect_ratio: "9:16",
+    provider_mode: "validated",
     video_backend: "online",
+    tela_mode: "serve",
     tela_models_dir: "/mnt/models/tela",
     tela_checkpoint: "minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors",
     tela_lora: "dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold",
-    tela_width: "1312",
-    tela_height: "736",
+    tela_width: "1024",
+    tela_height: "768",
     tela_steps: "8",
     tela_spark: true,
     tela_upscaler: false,

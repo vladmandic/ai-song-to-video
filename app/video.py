@@ -1042,13 +1042,15 @@ def run_local_episode(
     episodes: list[dict[str, Any]],
     preview: bool,
     force: bool,
+    serve: Any = None,
 ) -> bool:
-    """Local-backend generation: run one `tela render` for one episode.
+    """Local-backend generation: render one episode with tela.
 
     Same manifest bookkeeping as the online run_episode path, minus the
-    provider adapter: app/tela.py assembles the command from the season config,
-    the command is captured as the wire-request sidecar, and the render
-    executes on this machine. Returns True on success.
+    provider adapter: the command (or the serve job payload) is captured as
+    the wire-request sidecar, then the episode renders on this machine - via
+    a `tela serve` job when `serve` is given (the default sub-mode), or via a
+    direct `tela render` process otherwise. Returns True on success.
     """
     entry = manifest.entry(episode)
     sha = prompt_sha256(prompt_file)
@@ -1101,14 +1103,21 @@ def run_local_episode(
         entry.url = None
         entry.credits = None
         entry.wire_response = ""
-        cmd = tela.build_render_command(cfg, render_prompt, char_image, raw_path, duration, preview)
         entry.wire_request = f"{cfg.season}-{episode}.request.json"
-        config.save_json(
-            dirs["video"] / entry.wire_request,
-            {"endpoint": "tela render", "command": tela.command_text(cmd), "argv": cmd},
-        )
+        request_path = dirs["video"] / entry.wire_request
         try:
-            tela.render(cmd, episode)
+            if serve is not None:
+                # serve sub-mode: submit this episode as an HTTP job
+                job = serve.prepare_episode(render_prompt, char_image, raw_path, duration, preview)
+                config.save_json(request_path, job.sidecar)
+                serve.run_episode(episode, job)
+            else:
+                cmd = tela.build_render_command(cfg, render_prompt, char_image, raw_path, duration, preview)
+                config.save_json(
+                    request_path,
+                    {"endpoint": "tela render", "command": tela.command_text(cmd), "argv": cmd},
+                )
+                tela.render(cmd, episode)
         # local render failures are per-episode failures, like provider errors
         # pylint: disable-next=broad-exception-caught
         except Exception as exc:
@@ -1266,6 +1275,15 @@ def video(
                 "" if workers == 1 else "s",
             )
 
+        # serve sub-mode (the local default): boot one `tela serve` daemon for
+        # the whole batch; every episode posts a job to it instead of running
+        # its own `tela render` process, and the daemon shuts down after the
+        # last episode
+        serve_server: Any = None
+        if local and getattr(cfg, "tela_mode", "serve") == "serve":
+            serve_server = tela.ServeServer(cfg)
+            serve_server.start()
+
         def run_job(job: EpisodeJob) -> bool:
             nonlocal done
             # cancelled run: skip the generator call, count the episode as done
@@ -1287,6 +1305,7 @@ def video(
                         episodes,
                         preview,
                         job.force,
+                        serve=serve_server,
                     )
                 else:
                     # one adapter per worker: provider clients poll inline and
@@ -1329,6 +1348,8 @@ def video(
                 results = list(pool.map(run_job, jobs))
             failures += sum(1 for ok in results if not ok)
         finally:
+            if serve_server is not None:
+                serve_server.close()  # never leak the serve daemon on an abort
             if client_pkg is not None:
                 client_pkg.Client.close_all()  # never leak clients on an abort
     if _aborting():

@@ -21,9 +21,11 @@ Structure:
     (run registry mirrored to `project/runs.json` + per-run logs in
     `project/runs/<run-id>.log`; optional bearer auth via `SOCIALS_API_KEY`;
     uploads, settings/config editing, artifact viewers, SSE run events,
-    dashboard, season copy, zip export; mounts `web/dist` at `/` when present).- `app/tela.py` - local video-render backend (docs/PLAN-10.md): assembles and
-  runs `tela render` on this machine for seasons whose config sets
-  `video_backend: "local"`; the online default keeps using `client`.  - `app/guides.py`, `app/prompts.py`, `app/caption.py`, `app/video.py`,
+    dashboard, season copy, zip export; mounts `web/dist` at `/` when present).- `app/tela.py` - local video-render backend (docs/PLAN-10.md): renders on
+  this machine for seasons whose config sets `video_backend: "local"`; the
+  `tela_mode` field picks `serve` (default: one `tela serve` daemon per run,
+  episodes submitted to its `/v1/videos` API) or `render` (a `tela render`
+  process per episode); the online default keeps using `client`.  - `app/guides.py`, `app/prompts.py`, `app/caption.py`, `app/video.py`,
     `app/dlss.py`, `app/finalize.py` - guides (season bible + per-episode
     guidelines with baked per-episode tweak values), per-episode prompt
     generation (consumes the guides), per-episode captions, provider video

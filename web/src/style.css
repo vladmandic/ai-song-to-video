@@ -1077,6 +1077,15 @@ input[type="range"] {
   flex: 0 0 auto;
 }
 
+/* computed aspect-ratio chip beside the tela size sliders */
+.size-ratio {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
 input[type="range"]:focus {
   box-shadow: none;
   outline: 2px solid var(--ring);

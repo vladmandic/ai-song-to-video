@@ -1,7 +1,71 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 
+import { api } from "./api";
 import { Ico } from "./icons";
 import type { ComponentChildren, JSX } from "preact";
+
+export function SelectField(props: {
+  label: string;
+  value: string;
+  options: string[];
+  onInput: (v: string) => void;
+  title?: string;
+}) {
+  return (
+    <Field label={props.label}>
+      <select value={props.value} title={props.title} onChange={(e) => props.onInput((e.target as HTMLSelectElement).value)}>
+        {props.options.map((opt) => (
+          <option value={opt}>{opt}</option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+/**Checkpoint and lora filenames inside a tela models folder. Refetches
+ *(debounced) whenever the folder path changes; a missing folder or server
+ * error leaves the lists empty. */
+export function useTelaCatalog(modelsDir: string): { models: string[]; loras: string[] } {
+  const [catalog, setCatalog] = useState({ models: [] as string[], loras: [] as string[] });
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api
+        .telaModels(modelsDir)
+        .then((data) => {
+          if (!cancelled) setCatalog(data ?? { models: [], loras: [] });
+        })
+        .catch(() => {
+          if (!cancelled) setCatalog({ models: [], loras: [] });
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [modelsDir]);
+  return catalog;
+}
+
+/**Reduced `width:height` ratio label shown next to the tela size sliders
+ *(e.g. 1024x768 -> "4:3"). Non-positive/invalid sizes render empty. */
+export function aspectLabel(width: string | number, height: string | number): string {
+  const w = Math.round(Number(width));
+  const h = Math.round(Number(height));
+  if (!(w > 0) || !(h > 0)) return "";
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const d = gcd(w, h) || 1;
+  return `${w / d}:${h / d}`;
+}
+
+/**Split a tela lora spec (`file[:strength[:mode]]`) into its filename and
+ * the trailing spec, so picking a different file keeps the stored
+ * strength/mode suffix. Unparsable values carry no suffix. */
+export function splitLoraSpec(spec: string): { name: string; suffix: string } {
+  const match = spec.match(/^([^:]*\.safetensors)(?::(.*))?$/);
+  if (!match) return { name: spec, suffix: "" };
+  return { name: match[1], suffix: match[2] ? `:${match[2]}` : "" };
+}
 
 export function Card(props: {
   title?: string;

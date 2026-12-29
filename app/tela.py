@@ -1,24 +1,39 @@
 """Local video render backend (docs/PLAN-10.md): drives the `tela` binary.
 
-Season configs with `video_backend: "local"` render each episode by executing
-`tela render` on this machine instead of submitting the client submodule's
-provider API (the "online" default, app/video.py). This module owns everything
-tela-specific: the availability check, the frame-count formula, the fixed
-pipeline flags, the command assembly, and the render execution. The UI-editable
-knobs (models dir, checkpoint, lora, size, steps, spark, upscaler, extra args)
-live in the season config as `tela_*` fields.
+Season configs with `video_backend: "local"` render on this machine instead of
+submitting the client submodule's provider API (the "online" default,
+app/video.py). The local backend has two sub-modes (`tela_mode`):
+
+- "serve" (default): one `tela serve` daemon per run carries the model and
+  pipeline defaults; each episode is submitted to it over its
+  OpenAI-compatible HTTP API (POST /v1/videos, polled to completion, the mp4
+  downloaded) and the daemon is shut down when the run ends.
+- "render": each episode runs `tela render` directly, exactly as before.
+
+This module owns everything tela-specific: the availability check, the
+frame-count formula, the fixed pipeline flags, the command/payload assembly,
+and the render execution. The UI-editable knobs (models dir, checkpoint,
+lora, size, steps, spark, upscaler, extra args) live in the season config as
+`tela_*` fields.
 """
 
 from __future__ import annotations
 
+import base64
 import math
+import mimetypes
 import shlex
 import shutil
+import socket
 import subprocess
+import tempfile
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from app.logger import log
 
@@ -32,6 +47,13 @@ FRAMES_OFFSET = 5
 # --spark / --preview take explicit on/off values
 _ON = "on"
 _OFF = "off"
+# serve-mode HTTP knobs: how long the daemon may take to come up, how often a
+# running job is re-checked, and how often its progress is logged
+SERVE_HOST = "127.0.0.1"
+SERVE_READY_TIMEOUT = 300.0
+SERVE_POLL_SECONDS = 2.0
+SERVE_PROGRESS_EVERY = 30.0
+SERVE_JOB_ENDPOINT = "/v1/videos"
 # the UI upscaler toggle maps to this fixed spec when enabled
 UPSCALER_SPEC = "relayvsr:x2:detail=0.5:interval=12"
 # fixed pipeline flags, not configurable via the UI
@@ -182,3 +204,283 @@ class RenderRecord:
     provider: str = TELA_PROVIDER
     command: str = ""
     argv: list[str] | None = None
+
+
+# ---------------------------------------------------------------------------
+# serve sub-mode: one `tela serve` daemon for a whole season batch
+# ---------------------------------------------------------------------------
+
+
+def find_free_port(host: str = SERVE_HOST) -> int:
+    """Ask the OS for an unused TCP port on the host."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((host, 0))
+        return int(sock.getsockname()[1])
+
+
+def build_serve_command(cfg: Any, host: str, port: int) -> list[str]:
+    """Assemble the full `tela serve ...` argv: the server half of a render.
+
+    Carries every model/pipeline default the render command would pass
+    (models dir, checkpoint, lora, text/image/audio encoders, quantization,
+    caches, sampler/steps, spark, upscaler, codec settings). The per-episode
+    values (prompt, size, frames, seed, audio, reference image) go to the
+    /v1/videos payloads instead - see :func:`build_job_payload`.
+    """
+    cmd = [
+        "tela",
+        "serve",
+        "--listen",
+        f"{host}:{port}",
+        "--models",
+        str(cfg.tela_models_dir),
+        "--checkpoint",
+        str(cfg.tela_checkpoint),
+        "--lora",
+        str(cfg.tela_lora),
+        "--text-encoder",
+        "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "--image-vae",
+        "minimax_h3_sol_vae_int8_convrot.safetensors",
+        "--audio-vae",
+        "minimax_h3_audio_vae_fp32.safetensors",
+        "--spark",
+        _ON if cfg.tela_spark else _OFF,
+        "--steps",
+        str(cfg.tela_steps),
+    ]
+    if cfg.tela_upscaler:
+        cmd += ["--upscaler", UPSCALER_SPEC]
+    for flag, value in (
+        ("--quant", "dit=int8"),
+        ("--quant", "text=int8"),
+        ("--quant", "attn=int8"),
+        ("--spectral", _OFF),
+        ("--cuda-graph", _OFF),
+        ("--encode-cache", _ON),
+        ("--strict-fastpath", _ON),
+        ("--ref-cache", "auto"),
+        ("--sampler", "er_sde"),
+        ("--video-codec", "h264_nvenc"),
+        ("--video-preset", "p4"),
+        ("--crf", "15"),
+        ("--pix-fmt", "yuv420p"),
+    ):  # the pipeline defaults FIXED_ARGS carries for `tela render`
+        cmd += [flag, value]
+    cmd += extra_args(getattr(cfg, "tela_extra_args", ""))
+    return cmd
+
+
+def image_data_uri(image: Path) -> str:
+    """Inline a local image as a data: URI for the job payload.
+
+    The serve API only accepts remote URLs, data URIs or an actual upload for
+    `input_reference` - local paths are rejected - so the character image
+    rides inline in the JSON job.
+    """
+    mime = mimetypes.guess_type(image.name)[0] or "image/jpeg"
+    encoded = base64.b64encode(image.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{encoded}"
+
+
+def build_job_payload(
+    prompt_text: str,
+    char_image: Path,
+    width: int,
+    height: int,
+    frames: int,
+) -> dict[str, Any]:
+    """The per-episode POST /v1/videos body (the render half of a render).
+
+    Field names mirror the tela render flags verified against the 0.6.1
+    serve API: size WxH, frame count, random seed, generated audio, and the
+    character reference as a data URI.
+    """
+    return {
+        "prompt": prompt_text,
+        "size": f"{width}x{height}",
+        "frames": frames,
+        "seed": -1,
+        "audio": "generate",
+        "input_reference": image_data_uri(char_image),
+    }
+
+
+@dataclass
+class ServeJob:
+    """One episode's prepared /v1/videos submission."""
+
+    payload: dict[str, Any]
+    output: Path
+    sidecar: dict[str, Any] = field(default_factory=dict)
+
+
+class ServeServer:
+    """A `tela serve` session owned by one video run.
+
+    start() boots the daemon (with --start-free the models load on the first
+    request, so readiness does not wait on a load), submit/wait/download run
+    one episode's job, and close() shuts the daemon down. The run drives
+    episodes strictly one at a time (single GPU) through run_episode().
+    """
+
+    def __init__(self, cfg: Any) -> None:
+        self.cfg = cfg
+        self.port = find_free_port()
+        self.base_url = f"http://{SERVE_HOST}:{self.port}"
+        self.command = build_serve_command(cfg, SERVE_HOST, self.port)
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._client: httpx.Client | None = None
+        self._log_handle = None  # io.BytesIO-ish file handle, kept for the failure tail
+        self._log_name = ""
+
+    def start(self) -> None:
+        """Boot the daemon and wait until /health reports it ready."""
+        log.info("%s", command_text(self.command))
+        # the daemon outlives this statement: keep the log file open until close()
+        fd, name = tempfile.mkstemp(prefix="tela-serve-", suffix=".log")
+        self._log_handle = open(fd, "wb+")  # noqa: SIM115  # pylint: disable=consider-using-with
+        self._log_name = name
+        self._proc = subprocess.Popen(  # argv is assembled, never a shell string
+            self.command,
+            stdout=self._log_handle,
+            stderr=subprocess.STDOUT,
+        )
+        self._client = httpx.Client(base_url=self.base_url, timeout=httpx.Timeout(120.0))
+        deadline = time.monotonic() + SERVE_READY_TIMEOUT
+        while True:
+            if self._proc.poll() is not None:
+                raise TelaError(f"tela serve exited early (code {self._proc.returncode}): {self._log_tail()}")
+            try:
+                health = self._client.get("/health").json()
+            except (httpx.HTTPError, ValueError):
+                health = None
+            if isinstance(health, dict) and health.get("ready"):
+                log.info("tela serve ready on %s", self.base_url)
+                return
+            if time.monotonic() > deadline:
+                self.close()
+                raise TelaError(f"tela serve not ready after {SERVE_READY_TIMEOUT:.0f}s: {self._log_tail()}")
+            time.sleep(0.5)
+
+    def prepare_episode(
+        self,
+        prompt_file: Path,
+        char_image: Path,
+        output: Path,
+        duration_seconds: float,
+        preview: bool = False,
+    ) -> ServeJob:
+        """Build one episode's job payload + the wire-request sidecar record."""
+        width, height = (
+            preview_size(self.cfg.tela_width, self.cfg.tela_height)
+            if preview
+            else (self.cfg.tela_width, self.cfg.tela_height)
+        )
+        payload = build_job_payload(
+            prompt_file.read_text(encoding="utf-8"),
+            char_image,
+            width,
+            height,
+            calc_frames(duration_seconds),
+        )
+        # the sidecar records the job without megabytes of base64: the
+        # reference image goes back to its path on disk
+        fields = dict(payload)
+        fields["input_reference"] = str(char_image)
+        sidecar = {
+            "endpoint": f"tela serve {SERVE_JOB_ENDPOINT}",
+            "server": {"command": command_text(self.command), "url": self.base_url},
+            "job": fields,
+            "output": str(output),
+        }
+        return ServeJob(payload=payload, output=output, sidecar=sidecar)
+
+    def run_episode(self, episode: str, job: ServeJob) -> None:
+        """Submit one job, poll it to completion, save the mp4, clean up."""
+        if self._client is None:
+            raise TelaError("tela serve is not started")
+        log.info(
+            "%s: POST %s size=%s frames=%s",
+            episode,
+            self.base_url + SERVE_JOB_ENDPOINT,
+            job.payload["size"],
+            job.payload["frames"],
+        )
+        response = self._client.post(SERVE_JOB_ENDPOINT, json=job.payload)
+        # the docs (tela docs/cli.md) spec the async enqueue as 202; accept any 2xx
+        if response.status_code not in (200, 202):
+            raise TelaError(f"tela serve refused the job (HTTP {response.status_code}): {response.text.strip()[-500:]}")
+        body = response.json()
+        job_id = str(body.get("id") or "")
+        if not job_id:
+            raise TelaError(f"tela serve returned no job id: {str(body)[:500]}")
+        log.info("%s: job %s queued", episode, job_id)
+        try:
+            self._wait_for(episode, job_id)
+            content = self._client.get(f"{SERVE_JOB_ENDPOINT}/{job_id}/content")
+            if content.status_code != 200:
+                raise TelaError(f"job {job_id} content fetch failed (HTTP {content.status_code})")
+            job.output.write_bytes(content.content)
+        finally:
+            # the job state is server-side only; removing it keeps the daemon lean
+            try:
+                self._client.delete(f"{SERVE_JOB_ENDPOINT}/{job_id}")
+            except httpx.HTTPError:  # cleanup is best-effort, the render already landed
+                log.warning("%s: could not delete job %s from the server", episode, job_id)
+
+    def _wait_for(self, episode: str, job_id: str) -> None:
+        """Poll GET /v1/videos/{id} until the job completes or fails."""
+        client = self._client
+        if client is None:
+            raise TelaError("tela serve is not started")
+        last_report = 0.0
+        while True:
+            if self._proc is not None and self._proc.poll() is not None:
+                raise TelaError(
+                    f"tela serve exited (code {self._proc.returncode}) while {episode} was rendering: {self._log_tail()}"
+                )
+            response = client.get(f"{SERVE_JOB_ENDPOINT}/{job_id}")
+            if response.status_code != 200:
+                raise TelaError(f"job {job_id} status fetch failed (HTTP {response.status_code})")
+            data = response.json()
+            status = str(data.get("status") or "")
+            if status == "completed":
+                return
+            if status in ("failed", "error"):
+                error = data.get("error")
+                detail = error.get("message", "") if isinstance(error, dict) else str(error or "")
+                raise TelaError(f"tela serve job {job_id} {status or 'failed'}: {detail.strip()[-1000:] or 'no error recorded'}")
+            now = time.monotonic()
+            if now - last_report >= SERVE_PROGRESS_EVERY:
+                log.info("%s: job %s %s (progress %s)", episode, job_id, status or "queued", data.get("progress"))
+                last_report = now
+            time.sleep(SERVE_POLL_SECONDS)
+
+    def _log_tail(self) -> str:
+        """The last lines of the daemon log, for a readable failure message."""
+        if self._log_handle is None:
+            return ""
+        try:
+            self._log_handle.seek(0)
+            text = self._log_handle.read().decode("utf-8", "replace").strip()
+        except OSError:
+            return ""
+        return text[-2000:]
+
+    def close(self) -> None:
+        """Stop the daemon. Safe to call more than once / before start()."""
+        proc, self._proc = self._proc, None
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+        if self._log_handle is not None:
+            self._log_handle.close()
+            self._log_handle = None

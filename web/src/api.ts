@@ -34,6 +34,8 @@ export interface SeasonConfig {
   aspect_ratio: string;
   /** video render backend: "online" (provider API) or "local" (tela) */
   video_backend: string;
+  /** local backend sub-mode: "serve" (daemon) or "render" (per-episode) */
+  tela_mode: "serve" | "render";
   /** local backend: tela model folder (--models) */
   tela_models_dir: string;
   /** local backend: tela checkpoint (--checkpoint) */
@@ -182,6 +184,8 @@ export interface InitRequest {
   aspect_ratio?: string;
   /** video render backend: "online" (default) or "local" (tela) */
   video_backend?: string;
+  /** local backend sub-mode: "serve" (default) or "render" */
+  tela_mode?: "serve" | "render";
   tela_models_dir?: string;
   tela_checkpoint?: string;
   tela_lora?: string;
@@ -339,6 +343,14 @@ export class ApiError extends Error {
   }
 }
 
+/** Checkpoint + lora filenames inside a tela models folder */
+export interface TelaModels {
+  /** names in <models_dir>/diffusion_models */
+  models: string[];
+  /** names in <models_dir>/loras */
+  loras: string[];
+}
+
 let apiKey = "";
 
 /** Reactive mirror of the bearer token so views can react to key changes. */
@@ -400,6 +412,17 @@ export const api = {
       const file = (parts.at(-1) ?? entry).replace(/^char-/, "").replace(/\.[^.]+$/, "");
       return { name: file, account: parts[0] ?? "", image: entry };
     });
+  },
+
+  /** Checkpoint + lora filenames for the tela dropdowns. A missing folder
+   * (or any server hiccup) resolves to null so callers keep the stored
+   * values and render the dropdown from whatever it holds. */
+  telaModels: async (modelsDir: string): Promise<TelaModels | null> => {
+    try {
+      return await request<TelaModels>(`/tela/models?models_dir=${encodeURIComponent(modelsDir)}`);
+    } catch {
+      return null;
+    }
   },
 
   initSeason: (account: string, body: InitRequest): Promise<MessageResponse> =>

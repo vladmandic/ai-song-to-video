@@ -129,14 +129,27 @@ A CLI, REST API and Web client manage the whole pipeline.
   capabilities are tabulated in [MODELS.md](MODELS.md)
 - Per-season render backend switch (web UI provider card and the new-project
   form): `online` (default) submits to the provider API through the `client`
-  submodule; `local` runs `tela render` directly on this machine
-  (`app/tela.py`), one episode at a time on the single GPU
-- Local mode exposes the tela model folder (`--models`), checkpoint
-  (`--checkpoint`), lora (`--lora`), render size (`--size`), steps
-  (`--steps`), the spark and upscaler toggles, and a free-form extra-args
-  field appended verbatim; the frame count is calculated from the episode
-  duration (17*n + 5 frames at 24 fps) and every assembled command is
-  captured in the episode's wire-request sidecar
+  submodule; `local` renders on this machine (`app/tela.py`), one episode at
+  a time on the single GPU, in one of two sub-modes:
+  - `serve` (default): boots a single `tela serve` daemon for the run and
+    submits every episode to it over its OpenAI-compatible HTTP API
+    (`POST /v1/videos`, polled to completion, the mp4 downloaded, the job
+    deleted); the daemon shuts down after the last episode
+  - `render`: runs a separate `tela render` process for each episode
+- The new-project form's online mode picks provider/model/resolution/aspect
+  either from dropdowns limited to the validated models (default) or from
+  free-form fields ("manual")
+- Local mode exposes the tela model folder (`--models`) plus checkpoint
+  (`--checkpoint`) and lora (`--lora`) dropdowns listing the safetensors
+  found in that folder's `diffusion_models/` and `loras/` subfolders (the
+  stored value always stays selectable; a lora's `:strength:mode` suffix is
+  preserved when picking a file), render size (`--size`) as width/height
+  sliders (384-1536 px, step 32) with the computed aspect ratio shown
+  beside them, steps (`--steps`), the spark and upscaler toggles, and a
+  free-form extra-args field appended
+  verbatim; the frame count is calculated from the episode duration
+  (17*n + 5 frames at 24 fps) and every assembled command (or serve job
+  payload) is captured in the episode's wire-request sidecar
 - Local mode ignores the reference-audio options (tela generates its own
   audio) and warns when the `tela` binary is not on PATH
 - Optionally sends each episode's song segment as a

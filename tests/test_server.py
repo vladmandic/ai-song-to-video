@@ -1053,3 +1053,21 @@ class TestApiModels:
         assert season.episode_duration == 600
         with pytest.raises(ValidationError):
             InitRequest(season="s01", audio="a", image="b", episode_duration=601)
+
+
+def test_tela_models_lists_safetensors(project: Path, client: TestClient):
+    models = project / "models"
+    (models / "diffusion_models").mkdir(parents=True)
+    (models / "loras").mkdir()
+    (models / "diffusion_models" / "b-model.safetensors").write_bytes(b"b")
+    (models / "diffusion_models" / "a-model.safetensors").write_bytes(b"a")
+    (models / "loras" / "y-lora.safetensors").write_bytes(b"y")
+    (models / "loras" / "x-lora.safetensors").write_bytes(b"x")
+    (models / "loras" / "notes.txt").write_text("decoy", encoding="utf-8")
+    body = client.get("/api/v1/tela/models", params={"models_dir": str(models)}).json()
+    assert body == {"models": ["a-model.safetensors", "b-model.safetensors"], "loras": ["x-lora.safetensors", "y-lora.safetensors"]}
+    # a missing folder and an empty query both 404 so the UI keeps stored values
+    missing = client.get("/api/v1/tela/models", params={"models_dir": str(project / "nope")})
+    assert missing.status_code == 404
+    empty = client.get("/api/v1/tela/models")
+    assert empty.status_code == 404

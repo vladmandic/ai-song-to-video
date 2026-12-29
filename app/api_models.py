@@ -59,6 +59,8 @@ class InitRequest(BaseModel):
     aspect_ratio: str = "9:16"
     # video render backend (docs/PLAN-10.md): online = provider API, local = tela
     video_backend: Literal["online", "local"] = "online"
+    # local backend sub-mode: tela serve daemon (default) or per-episode render
+    tela_mode: Literal["serve", "render"] = "serve"
     # tela local-render knobs (app/tela.py consumes them); the string caps
     # match SeasonConfigRequest's 500-char cap: init accepting a longer string
     # would strand the season, since EVERY later config PUT (the UI always
@@ -66,8 +68,8 @@ class InitRequest(BaseModel):
     tela_models_dir: str = Field(default="/mnt/models/tela", max_length=500)
     tela_checkpoint: str = Field(default="minimax-h3_singularity_ref2va_v3_pruned_int8.safetensors", max_length=500)
     tela_lora: str = Field(default="dmad_minimax_h3_4step_lora_critic_comfyui.safetensors:0.8:fold", max_length=500)
-    tela_width: Annotated[int, Field(ge=64, le=8192)] = 1312
-    tela_height: Annotated[int, Field(ge=64, le=8192)] = 736
+    tela_width: Annotated[int, Field(ge=64, le=8192)] = 1024
+    tela_height: Annotated[int, Field(ge=64, le=8192)] = 768
     tela_steps: Annotated[int, Field(ge=1, le=64)] = 8
     tela_spark: bool = True
     tela_upscaler: bool = False
@@ -213,6 +215,8 @@ class SeasonConfigRequest(BaseModel):
     aspect_ratio: str | None = Field(default=None, min_length=1, max_length=20)
     # video render backend (docs/PLAN-10.md); omitted keys stay untouched
     video_backend: Literal["online", "local"] | None = None
+    # local backend sub-mode: serve (daemon) | render (per-episode)
+    tela_mode: Literal["serve", "render"] | None = None
     # tela local-render knobs (app/tela.py consumes them)
     tela_models_dir: str | None = Field(default=None, max_length=500)
     tela_checkpoint: str | None = Field(default=None, max_length=500)
