@@ -8,11 +8,14 @@ from dataclasses import dataclass
 import pytest
 from app.prompts import (
     BODY_SEP,
+    clean_cue_text,
+    dedupe_cues,
     extract_lyric_hints,
     parse_timecode_seconds,
     prompt_is_stale,
     render_prompt,
     split_prompt,
+    validate_prompt_output,
     validate_sequences,
     verify_prompt,
 )
@@ -816,3 +819,66 @@ class TestPromptStale:
         path = tmp_path / "s01-e01.txt"
         path.write_text("no header separator anywhere", encoding="utf-8")
         assert prompt_is_stale(path, self._entry())
+
+
+class TestCleanCueText:
+    def test_trims_dangling_trailing_fragments(self):
+        # the real test-season case: the ASR phrase ended on "that's"
+        assert clean_cue_text("can you teach me Japanese I said hype hype that's") == "can you teach me Japanese I said hype hype"
+        assert clean_cue_text("we were singin' along   and") == "we were singin' along"
+
+    def test_strips_surrounding_punctuation_and_whitespace(self):
+        assert clean_cue_text('  "my life" … ') == "my life"
+
+    def test_never_eats_contentful_words(self):
+        # mid-phrase words and meaningful endings stay untouched
+        phrase = "your favorite singer wanna rap Baby lie La la Lisa"
+        assert clean_cue_text(phrase) == phrase
+        # at most CUE_MAX_TRIMS words are removed, so a deliberate fragment
+        # chain cannot be consumed entirely
+        assert clean_cue_text("and but so then of") == "and but so"
+
+    def test_empty_result_when_nothing_renderable_remains(self):
+        assert clean_cue_text("the") == ""
+        assert clean_cue_text("   ") == ""
+
+
+class TestDedupeCues:
+    def test_same_time_duplicate_collapses(self):
+        cues = [(1.24, 2.0, "I remember"), (1.24, 2.1, "I remember"), (2.64, 3.0, "forget it")]
+        assert dedupe_cues(cues) == [cues[0], cues[2]]
+
+    def test_repeated_hook_at_different_times_survives(self):
+        cues = [(1.0, 1.5, "no stranger"), (18.28, 19.0, "no stranger")]
+        assert dedupe_cues(cues) == cues
+
+    def test_punctuation_differences_collapse(self):
+        cues = [(5.0, 5.5, "hype hype, that's it!"), (5.0, 5.6, "HYPE HYPE that's it")]
+        assert len(dedupe_cues(cues)) == 1
+
+
+class TestValidatePromptOutput:
+    def test_clean_plan_has_no_problems(self):
+        seqs = [_seq(0, 5), _seq(5, 10), _seq(10, 14.2)]
+        assert validate_prompt_output(14.2, seqs, []) == []
+
+    def test_start_offset_and_cut_gap_reported(self):
+        seqs = [_seq(0.5, 5), _seq(5.4, 10)]
+        problems = validate_prompt_output(10.0, seqs, [])
+        assert any("starts at" in p for p in problems)
+        assert any("gap" in p for p in problems)
+
+    def test_tail_mismatch_reported(self):
+        seqs = [_seq(0, 6), _seq(6, 9)]
+        problems = validate_prompt_output(14.0, seqs, [])
+        assert any("last cut" in p for p in problems)
+
+    def test_small_tail_is_tolerated(self):
+        seqs = [_seq(0, 14.14)]
+        assert validate_prompt_output(14.19, seqs, []) == []
+
+    def test_out_of_clip_cue_decision_reported(self):
+        cues = [(-1.2, 0.4, "early line"), (3.0, 3.5, "fine line")]
+        problems = validate_prompt_output(10.0, [], cues, ["on-screen text", "skip"])
+        assert len(problems) == 1
+        assert "early line" in problems[0]

@@ -16,7 +16,15 @@ tweak values into each guideline JSON's `tweaks` field; `app/prompts.py`
 verbatim (ranges editable in the web guides section; regenerate-guides
 re-rolls; guidelines are hand-editable via the guides REST endpoints before
 prompts run). Seasons with pre-split guides keep working: missing `tweaks`
-falls back to sampling within the configured ranges.
+falls back to sampling within the configured ranges. amended 2026-12-28:
+prompt-quality follow-ups - (1) deterministic cue cleanup in
+`load_season_context` (`clean_cue_text` trims dangling ASR tails and strips
+stray punctuation; `dedupe_cues` drops repeated same-time hypotheses) runs
+before any LLM call; (3) `validate_prompt_output` post-checks each generated
+plan (clip start at 0, gapless cuts, last cut within 0.25s of duration,
+decided cue timestamps inside the clip) and logs warnings - warn-only, it
+never fails the run. The LLM-instruction rework (idea 2) was skipped by
+owner decision.
 scope: TASK.md workflow 5 (generate prompts); depends on PLAN-1 + PLAN-2 (done)
 
 decisions carried over from PLAN-1/PLAN-2:

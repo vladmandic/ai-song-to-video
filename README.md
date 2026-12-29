@@ -101,6 +101,12 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Generates per-episode video prompts with clip-relative timecodes; lyric
   cues serve as imagery clues, lip-sync moments (`@character`), and diegetic
   on-screen text, within the baked per-episode text/cuts/character values
+- Lyric cues are de-fragmented before any LLM sees them: dangling trailing
+  ASR words ("… that's") are trimmed and repeated same-time hypotheses are
+  deduplicated
+- Every generated plan gets a warn-only post-check in the run log: clip
+  start/gaps, last-cut vs duration mismatch, and decided cue timestamps
+  landing outside the clip
 - Optional `@sound` token guidance so prompts steer the model with the episode's
   original song segment
 

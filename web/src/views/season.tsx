@@ -1145,7 +1145,14 @@ const STEP_STAGES: Record<Workflow, Array<{ kind: StageKind; label: string }>> =
     { kind: "llm", label: "season bible" },
     { kind: "llm", label: "episode guidelines" },
   ],
-  prompts: [{ kind: "llm", label: "episode prompts" }],
+  prompts: [
+    // the lyric-cue cleanup (dangling-fragment trim + dedupe) runs locally
+    // on every prompts run, before the LLM call; the warn-only post-check
+    // (starts at 0, gapless cuts, in-bounds cues) runs after each generation
+    { kind: "local", label: "cue cleanup" },
+    { kind: "llm", label: "episode prompts" },
+    { kind: "local", label: "plan validate" },
+  ],
   caption: [{ kind: "llm", label: "social captions" }],
   video: [{ kind: "provider", label: "render episodes" }],
   dlss: [
@@ -3152,6 +3159,153 @@ function promptBody(text: string): string {
   return splitPromptFile(text).body;
 }
 
+/** One timecoded prompt cut: `[start-end]` seconds plus its text. */
+export type PromptCut = { start: number; end: number; text: string };
+
+/** A prompt cut always starts a line with its `[start-end]` timecode; real
+ * prompt files stack cuts back-to-back with no blank line between them. */
+const PROMPT_CUT_LINE = /^\[(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\]\s?/;
+
+/** Parse a prompt body line-wise: every `[start-end]` line opens a cut
+ * (following non-blank lines extend it); other prose becomes head (before
+ * the first cut) or notes (after, e.g. the lyric-cue appendix), grouped
+ * into blank-line-separated paragraphs. Returns null when the body carries
+ * no timecode markers at all, so the caller falls back to the plain
+ * paragraph render. */
+export function parsePromptSegments(body: string): { head: string[]; cuts: PromptCut[]; notes: string[] } | null {
+  if (!/\[\d+(?:\.\d+)?-\d+(?:\.\d+)?\]/.test(body)) return null;
+  const head: string[] = [];
+  const cuts: PromptCut[] = [];
+  const notes: string[] = [];
+  let seenCut = false;
+  let current: PromptCut | null = null;
+  let openPara: string[] = [];
+  const flushPara = () => {
+    if (!openPara.length) return;
+    (seenCut ? notes : head).push(openPara.join("\n"));
+    openPara = [];
+  };
+  for (const raw of body.split("\n")) {
+    const line = raw.trimEnd();
+    const m = line.match(PROMPT_CUT_LINE);
+    if (m) {
+      flushPara();
+      seenCut = true;
+      current = { start: Number(m[1]), end: Number(m[2]), text: line.slice(m[0].length) };
+      cuts.push(current);
+      continue;
+    }
+    if (!line.trim()) {
+      current = null;
+      flushPara();
+      continue;
+    }
+    if (current) current.text += `\n${line}`;
+    else openPara.push(line);
+  }
+  flushPara();
+  return { head, cuts, notes };
+}
+
+/** Clip-relative seconds as `m:ss.cc` (e.g. 137.69 -> "2:17.69"). */
+export function formatTimecode(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds * 100));
+  const minutes = Math.floor(total / 6000);
+  const secs = Math.floor((total % 6000) / 100);
+  const cs = total % 100;
+  return `${minutes}:${String(secs).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
+}
+
+/** Prompt body shown as a timeline plus one block per timecoded cut.
+ * Paragraphs without timecodes stay above (head) or below (notes) the
+ * cuts; bodies without any timecode fall back to the plain render. */
+function PromptSegments(props: { body: string }) {
+  const parsed = parsePromptSegments(props.body);
+  // index of the cut block flashed after a timeline-segment click (-1: none)
+  const [flash, setFlash] = useState(-1);
+  if (!parsed) {
+    return (
+      <div class="textpanel mono prompt-body">
+        {props.body
+          .split("\n")
+          .map((line, i) =>
+            line.trim() ? (
+              <p class="prompt-cut" key={i}>
+                {line}
+              </p>
+            ) : (
+              // blank separator lines: add vertical space only
+              <span class="prompt-gap" key={i}>
+                {"\n"}
+              </span>
+            )
+          )}
+      </div>
+    );
+  }
+  const { head, cuts, notes } = parsed;
+  const total = cuts.reduce((max, cut) => Math.max(max, cut.end), 0);
+  const pct = (value: number) => (total > 0 ? (value / total) * 100 : 0);
+  /** timeline segment click: glide to the cut block and flash it once */
+  const jump = (i: number) => {
+    document.getElementById(`prompt-cut-${i}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setFlash(i);
+    window.setTimeout(() => setFlash(-1), 1300);
+  };
+  return (
+    <>
+      {head.map((para, i) => (
+        <p class="prompt-note" key={`h${i}`}>
+          {para}
+        </p>
+      ))}
+      <div class="prompt-timeline">
+        {cuts.map((cut, i) => (
+          <div
+            key={i}
+            class="prompt-timeline-seg"
+            role="button"
+            tabIndex={0}
+            aria-label={`cut ${String(i + 1)}: ${formatTimecode(cut.start)} to ${formatTimecode(cut.end)}`}
+            style={{
+              left: `${pct(cut.start)}%`,
+              width: `${Math.max(pct(cut.end) - pct(cut.start), 0.5)}%`,
+              animationDelay: `${i * 70}ms`,
+            }}
+            title={`#${i + 1}  ${formatTimecode(cut.start)} - ${formatTimecode(cut.end)}  (${(cut.end - cut.start).toFixed(2)}s)`}
+            onClick={() => jump(i)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                jump(i);
+              }
+            }}
+          />
+        ))}
+      </div>
+      <div class="prompt-timeline-scale" aria-hidden="true">
+        <span>0:00.00</span>
+        <span>{formatTimecode(total)}</span>
+      </div>
+      {cuts.map((cut, i) => (
+        <div class={`prompt-cut-block${flash === i ? " flash" : ""}`} id={`prompt-cut-${i}`} key={i}>
+          <div class="prompt-cut-time mono">
+            <span class="prompt-cut-index">{i + 1}</span>
+            {formatTimecode(cut.start)} - {formatTimecode(cut.end)}
+            <span class="prompt-cut-duration">{(cut.end - cut.start).toFixed(2)}s</span>
+          </div>
+          <div class="prompt-cut-text mono">{cut.text}</div>
+        </div>
+      ))}
+      {notes.map((para, i) => (
+        <p class="prompt-note mono" key={`n${i}`}>
+          {para}
+        </p>
+      ))}
+    </>
+  );
+}
+
 /** The six per-episode tweak range keys (guides workflow). */
 type RangeKey =
   | "text_share_min"
@@ -3195,6 +3349,48 @@ function CaptureJson(props: { text: string }) {
 
 /** Episode picker table shared by the guides and prompts tabs: clicking a
  *  row toggles the selection and loads that episode's artifacts. */
+/** Episode-position timeline shown above the episode tables: every episode
+ *  is a clickable gradient segment spanning its song-seconds slice of the
+ *  season; clicking (or Enter/Space) selects the row below it, and the
+ *  selected episode keeps a highlighted ring. */
+function EpisodeTimeline(props: {
+  episodes: SeasonStatus["episodes"];
+  selected: string;
+  onSelect: (ep: SeasonStatus["episodes"][number]) => void;
+}) {
+  const total = props.episodes.reduce((max, ep) => Math.max(max, ep.end), 0);
+  if (!(total > 0)) return null;
+  const pct = (value: number) => (value / total) * 100;
+  return (
+    <>
+      <div class="prompt-timeline">
+        {props.episodes.map((ep) => (
+          <div
+            key={ep.id}
+            class={`prompt-timeline-seg${ep.id === props.selected ? " active" : ""}`}
+            role="button"
+            tabIndex={0}
+            aria-label={`${ep.id}: ${stamp(ep.start)} to ${stamp(ep.end)}`}
+            style={{ left: `${pct(ep.start)}%`, width: `${Math.max(pct(ep.end - ep.start), 0.5)}%` }}
+            title={`${ep.id}  ${stamp(ep.start)} - ${stamp(ep.end)}  (${(ep.end - ep.start).toFixed(1)}s)`}
+            onClick={() => props.onSelect(ep)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                props.onSelect(ep);
+              }
+            }}
+          />
+        ))}
+      </div>
+      <div class="prompt-timeline-scale" aria-hidden="true">
+        <span>0:00.0</span>
+        <span>{stamp(total)}</span>
+      </div>
+    </>
+  );
+}
+
 function EpisodeTable(props: {
   episodes: SeasonStatus["episodes"];
   selected: string;
@@ -3207,7 +3403,9 @@ function EpisodeTable(props: {
       {props.episodes.length === 0 ? (
         <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
       ) : (
-        <table class="video-table">
+        <>
+          <EpisodeTimeline episodes={props.episodes} selected={props.selected} onSelect={props.onSelect} />
+          <table class="video-table">
           <thead>
             <tr>
               <th>episode</th>
@@ -3248,7 +3446,8 @@ function EpisodeTable(props: {
               </tr>
             ))}
           </tbody>
-        </table>
+          </table>
+        </>
       )}
     </Card>
   );
@@ -3970,16 +4169,6 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
           </>
         )}
       />
-      {selected && directorRaw ? (
-        <Card title="llm prompts" icon={<Icon glyph={Ico.robot} />}>
-          <details>
-            <summary>director llm request (what generated the episode prompt)</summary>
-            <div style={{ marginTop: "6px" }}>
-              <CaptureJson text={directorRaw} />
-            </div>
-          </details>
-        </Card>
-      ) : null}
       {selected ? (
         <Card title="prompt" icon={<Icon glyph={Ico.text} />}>
           <div class="row" style={{ margin: "0 0 10px" }}>
@@ -4023,22 +4212,7 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
                 text={promptText}
                 file={`${s.account}/${s.season}/prompt/${s.season}-${selected}.txt`}
               />
-              <div class="textpanel mono prompt-body">
-                {promptBody(promptText)
-                  .split("\n")
-                  .map((line, i) =>
-                    line.trim() ? (
-                      <p class="prompt-cut" key={i}>
-                        {line}
-                      </p>
-                    ) : (
-                      // blank separator lines: add vertical space only
-                      <span class="prompt-gap" key={i}>
-                        {"\n"}
-                      </span>
-                    )
-                  )}
-              </div>
+              <PromptSegments body={promptBody(promptText)} />
             </>
           )}
         </Card>
@@ -4083,6 +4257,16 @@ function PromptsTab(props: { status: SeasonStatus; reload: () => void }) {
           ) : (
             <div class="textpanel mono">{captionText}</div>
           )}
+        </Card>
+      ) : null}
+      {selected && directorRaw ? (
+        <Card title="llm prompts" icon={<Icon glyph={Ico.robot} />}>
+          <details>
+            <summary>director llm request (what generated the episode prompt)</summary>
+            <div style={{ marginTop: "6px" }}>
+              <CaptureJson text={directorRaw} />
+            </div>
+          </details>
         </Card>
       ) : null}
       <ErrorText error={error} />
@@ -4441,7 +4625,9 @@ function VideosTab(props: {
         {s.episodes.length === 0 ? (
           <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
         ) : (
-          <table class="video-table">
+          <>
+            <EpisodeTimeline episodes={s.episodes} selected={selected} onSelect={selectRow} />
+            <table class="video-table">
             <thead>
               <tr>
                 <th>episode</th>
@@ -4534,7 +4720,8 @@ function VideosTab(props: {
                 );
               })}
             </tbody>
-          </table>
+            </table>
+          </>
         )}
       </Card>
           <ExtraVideoTable title="full video" icon={Ico.film} rows={fullVideos} selected={selected} onPick={selectFile} />

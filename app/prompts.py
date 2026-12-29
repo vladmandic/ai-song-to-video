@@ -304,6 +304,42 @@ def validate_prompt_plan(
     return sequences, uses
 
 
+def validate_prompt_output(
+    duration: float,
+    sequences: list[dict[str, Any]],
+    cues: list[tuple[float, float, str]],
+    lyric_uses: list[str] | None = None,
+) -> list[str]:
+    """Warn-only post-validation of a generated episode plan.
+
+    `validate_prompt_plan` already rejects structural failures (bounds,
+    overlap, empty prompts, text budget); this audits the slips that pass
+    structural validation but still degrade the clip, and reports them as
+    strings for the run log instead of failing the run:
+
+    - the clip does not start at 0 or a cut gap opens (the director contract
+      is gapless coverage),
+    - the last cut ends materially away from the episode duration,
+    - a decided (non-skip) lyric cue lands outside [0, duration] - typically
+      a cue that begins before the episode and renders a negative clip time.
+    """
+    problems: list[str] = []
+    if sequences:
+        if sequences[0]["start"] > 0.05:
+            problems.append(f"clip starts at {sequences[0]['start']:.2f}s instead of 0")
+        for first, second in itertools.pairwise(sequences):
+            gap = second["start"] - first["end"]
+            if gap > 0.05:
+                problems.append(f"gap {first['end']:.2f}s-{second['start']:.2f}s between cuts")
+        tail = duration - sequences[-1]["end"]
+        if abs(tail) > 0.25:
+            problems.append(f"last cut ends at {sequences[-1]['end']:.2f}s, duration is {duration:.2f}s")
+    for (cue_start, _, text), use in zip(cues, lyric_uses or [], strict=False):
+        if use != "skip" and (cue_start < -0.05 or cue_start > duration + 0.05):
+            problems.append(f"cue '{text[:40]}' decided as {use} at {cue_start:.2f}s, outside the clip")
+    return problems
+
+
 def on_screen_text_cap(n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT) -> int:
     """Budget of on-screen-text cues: *text_share* percent of them, rounded.
 
@@ -774,6 +810,60 @@ def _join_phrase(group: list[tuple[float, float, str]]) -> tuple[float, float, s
     return (start, max(end, start), text)
 
 
+# trailing words that make a cue a dangling fragment when the phrase ends on
+# them ("... hype that's", "... sing with me"): grammatical glue, not words a
+# sign or graffiti would carry. At most CUE_MAX_TRIMS are removed per cue so
+# repeated hooks ("oh my", "la la") are never eaten alive.
+_DANGLING_TAIL = re.compile(
+    r"(?:^|\s)+(and|but|or|so|then|that|this|those|these|of|in|on|at|to|for|with|from"
+    r"|the|a|an|is|are|was|were|do|does|did|i'm|we're|they're|you're|he's|she's"
+    r"|it's|that's|what's|let's|there's|don't|doesn't|didn't|can't|won't|i|we|you"
+    r"|my|your|his|her|our|me|him|us|them)$",
+    re.IGNORECASE,
+)
+CUE_MAX_TRIMS = 2
+# characters stripped from both cue ends: whitespace, ASCII quotes/backtick,
+# curly quotes, sentence punctuation, ellipsis, trailing hyphen
+_CUE_TRIM_CHARS = " \t\"'`“”‘’.,;:!?…-"  # noqa: RUF001  # ambiguous unicode quotes
+
+
+def clean_cue_text(text: str) -> str:
+    """Deterministically de-fragment one raw ASR lyric cue.
+
+    Collapses whitespace, strips surrounding quotes/punctuation, and trims at
+    most `CUE_MAX_TRIMS` trailing dangling-fragment words. Mid-phrase words
+    are never touched; an empty result means nothing renderable is left.
+    """
+    cleaned = " ".join(text.split()).strip(_CUE_TRIM_CHARS)
+    for _ in range(CUE_MAX_TRIMS):
+        trimmed = _DANGLING_TAIL.sub("", cleaned).strip(_CUE_TRIM_CHARS)
+        if trimmed == cleaned:
+            break
+        cleaned = trimmed
+        if not cleaned:
+            break
+    return cleaned
+
+
+def dedupe_cues(cues: list[tuple[float, float, str]]) -> list[tuple[float, float, str]]:
+    """Drop repeated cue texts at (near-)identical times.
+
+    qwen3-asr alternative hypotheses repeat the same phrase at the same word
+    timestamp; only exact-normalized duplicates within 0.1s collapse, so a
+    repeated hook at genuinely different times survives.
+    """
+    keep: list[tuple[float, float, str]] = []
+    seen: set[tuple[float, str]] = set()
+    for cue in cues:
+        normalized = re.sub(r"[^a-z0-9' ]", "", cue[2].lower()).strip()
+        key = (round(cue[0], 1), normalized)
+        if key in seen:
+            continue
+        seen.add(key)
+        keep.append(cue)
+    return keep
+
+
 def _build_user_prompt(
     cfg: Any,
     insights: dict[str, Any],
@@ -939,6 +1029,10 @@ def _prompt_for_episode(
         validate=lambda data: validate_prompt_plan(data, 0.0, end - start, len(hints), text_share),
         capture=capture,
     )
+    # warn-only audit of the plan that just passed structural validation:
+    # coverage slips and out-of-clip cue decisions go to the run log
+    for problem in validate_prompt_output(end - start, sequences, hints, lyric_uses):
+        log.warning("prompt post-check %s: %s", episode["id"], problem)
     return render_prompt(
         cfg.account,
         cfg.season,
@@ -1056,8 +1150,19 @@ def load_season_context(root: Path, account: str, season: str, use_lyrics: bool 
         # never single words; the merge keeps any existing phrase structure
         raw = aligned.get("timestamps") or []
         phrases = merge_word_timestamps(raw)
-        aligned = {"timestamps": [tuple(p) for p in phrases]}
-        log.info('lyrics: file="%s" (%d cues after phrase merging)', lyrics_path.name, len(phrases))
+        # de-fragment the raw ASR text deterministically (trailing dangling
+        # words, repeated same-time hypotheses) before any LLM ever sees a
+        # cue, so decided on-screen text is built on clean input
+        cleaned = [(s, e, text) for s, e, text in ((p[0], p[1], clean_cue_text(p[2])) for p in phrases) if text]
+        cues = dedupe_cues(cleaned)
+        aligned = {"timestamps": [tuple(c) for c in cues]}
+        log.info(
+            'lyrics: file="%s" (%d cues after phrase merging, %d -> %d after cleanup)',
+            lyrics_path.name,
+            len(phrases),
+            len(phrases),
+            len(cues),
+        )
     elif aligned is not None:
         log.info("lyrics present but use-lyrics is off; ignoring for this run")
         aligned = None

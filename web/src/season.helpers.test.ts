@@ -8,7 +8,7 @@ vi.stubGlobal("window", { addEventListener: () => undefined, removeEventListener
 vi.stubGlobal("location", { hash: "" });
 vi.stubGlobal("history", { replaceState: () => undefined });
 
-const { stepDone, stagesFor } = await import("./views/season");
+const { stepDone, stagesFor, parsePromptSegments, formatTimecode } = await import("./views/season");
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -155,5 +155,59 @@ describe("stagesFor", () => {
 
   it("keeps the static list for other steps", () => {
     expect(stagesFor(status(), "video" as Workflow).map((st) => st.kind)).toEqual(["provider"]);
+  });
+
+  it("shows the local cue cleanup before the prompts llm stage", () => {
+    expect(stagesFor(status(), "prompts" as Workflow)).toEqual([
+      { kind: "local", label: "cue cleanup" },
+      { kind: "llm", label: "episode prompts" },
+      { kind: "local", label: "plan validate" },
+    ]);
+  });
+});
+
+describe("parsePromptSegments", () => {
+  it("splits timecoded paragraphs into cuts", () => {
+    const body = [
+      "[000000.00-000002.40] first cut text",
+      "[000002.40-000006.60] second cut text",
+    ].join("\n");
+    expect(parsePromptSegments(body)).toEqual({
+      head: [],
+      cuts: [
+        { start: 0, end: 2.4, text: "first cut text" },
+        { start: 2.4, end: 6.6, text: "second cut text" },
+      ],
+      notes: [],
+    });
+  });
+
+  it("keeps non-timecoded paragraphs as head/notes", () => {
+    const body = [
+      "intro paragraph",
+      "[000000.00-000002.40] a cut",
+      "",
+      "Lyric cues (clip-relative timecodes):",
+      "  (000000.00) my",
+    ].join("\n");
+    const parsed = parsePromptSegments(body);
+    expect(parsed?.head).toEqual(["intro paragraph"]);
+    expect(parsed?.cuts).toHaveLength(1);
+    expect(parsed?.notes.join("\n")).toContain("Lyric cues");
+  });
+
+  it("returns null for bodies without any timecode marker", () => {
+    expect(parsePromptSegments("just prose\n\nmore prose")).toBeNull();
+    expect(parsePromptSegments("")).toBeNull();
+  });
+});
+
+describe("formatTimecode", () => {
+  it("renders clip-relative seconds as m:ss.cc", () => {
+    expect(formatTimecode(0)).toBe("0:00.00");
+    expect(formatTimecode(2.4)).toBe("0:02.40");
+    expect(formatTimecode(137.69)).toBe("2:17.69");
+    expect(formatTimecode(3600)).toBe("60:00.00");
+    expect(formatTimecode(-3)).toBe("0:00.00");
   });
 });
