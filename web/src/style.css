@@ -2202,37 +2202,21 @@ video {
   max-width: none;
 }
 
-/* video tab: the flush title-free card keeps the video edge-to-edge (like the
-   audio tab waveforms); file meta and playback controls float as overlays at
-   the top/bottom of the media */
-.card.flush .video-overlay-top {
-  position: absolute;
-  top: 10px;
-  left: 12px;
-  right: 12px;
-  z-index: 2;
+/* video tab: the file-meta / size / hide-video row sits above the video
+   inside the "view player" card */
+.video-overlay-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  margin-bottom: 10px;
 }
 
-/* right half of the top overlay: size/fit controls + hide button */
-.card.flush .video-overlay-right {
+/* right half of the meta row: size/fit controls + hide button */
+.video-overlay-right {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.card.flush .video-overlay-top .muted,
-.card.flush .video-overlay-top .ico-btn {
-  background: color-mix(in srgb, var(--bg-raised) 82%, transparent);
-  border-radius: var(--radius-sm);
-  padding: 2px 8px;
-}
-
-.card.flush .video-native video {
-  border-radius: 0;
 }
 
 /* fit-option icon buttons beside the video heading */
@@ -2611,6 +2595,23 @@ video {
   object-fit: contain;
 }
 
+/* gallery tiles (images tab + artifacts galleries): flat buttons - the
+   neumorphic raised/sunken press around a thumbnail is noise; the selected
+   tile reads as an accent ring instead */
+.grid > button {
+  box-shadow: none;
+}
+
+.grid > button:active,
+.grid > button.pressed {
+  box-shadow: none;
+}
+
+.grid > button.pressed {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* ------------------------------------------------- vertical spine (sections with an icon) */
 
 /* Cards/form sections with an icon get a wide left spine holding the icon,
@@ -2669,7 +2670,6 @@ video {
 .card-spine-title {
   width: 40px; /* two vertical-rl text columns side by side max */
   writing-mode: vertical-rl;
-  rotate: 180deg;
   /* vertical-rl packs text lines against the block-start (right) edge;
      align-content centers them on the block axis in BOTH one- and two-line
      cases so the title sits centered in the rail */
@@ -2681,6 +2681,15 @@ video {
   color: var(--text-dim);
   overflow: hidden;
   margin-top: 4px;
+}
+
+/* the 90°-left rotation applies ONLY while expanded: the collapsed bar's
+   reset rules lose to some CSS minifiers' transform merging (`rotate: none`
+   collapses to `transform: rotate(0)`, which does not cancel the separate
+   `rotate` property, leaving the title upside-down). Gating the rotation on
+   the expanded state means the collapsed bar needs no reset at all. */
+.card.spined:not(.collapsed) .card-spine-title {
+  rotate: 180deg;
 }
 
 /* collapse toggle: pinned to the TOP of the spine, above the icon */

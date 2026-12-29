@@ -4729,8 +4729,123 @@ function VideosTab(props: {
           {liveProgress ? <RunProgressBar progress={liveProgress} /> : null}
         </div>
       ) : null}
-      <ConfigCard account={s.account} season={s.season} />
-      <Card title="videos" icon={<Icon glyph={Ico.video} />}>
+      {selEp || selFile ? (
+        <Card title="view player" icon={<Icon glyph={Ico.play} />}>
+          {detailName ? (
+            <>
+              {/* one meta row on top: file meta left, size/fit controls
+                  + hide button on the right */}
+              <div class="video-overlay-top">
+                {selFile ? (
+                  <>
+                    <span class="mono muted">
+                      {selFile.name} · {Math.round(selFile.size / 1024 / 1024)} MB
+                    </span>
+                    <Badge state={selFile.state} />
+                  </>
+                ) : (
+                  <span />
+                )}
+                <span class="video-overlay-right">
+                  {fitButtons}
+                  <button class="subtle small ico-btn" onClick={() => setPlaying("")}>
+                    <Icon glyph={Ico.eyeOff} />
+                    hide video
+                  </button>
+                </span>
+              </div>
+              {videoError ? (
+                <ErrorText error={videoError} />
+              ) : videoSrc ? (
+                <div class="video-native">
+                  <video key={videoSrc} class={`video-fit-${fitMode}`} controls src={videoSrc} />
+                </div>
+              ) : (
+                <p class="muted">loading video…</p>
+              )}
+            </>
+          ) : (
+            <div class="video-controls-row">
+              <div class="row">
+                <button class="ico-btn" onClick={() => setPlaying(videoFile(selected))}>
+                  <Icon glyph={Ico.play} />
+                  play {videoFile(selected)}
+                </button>
+              </div>
+            </div>
+          )}
+        </Card>
+      ) : null}
+      <ExtraVideoTable title="full video" icon={Ico.film} rows={fullVideos} selected={selected} onPick={selectFile} />
+      {detailName ? (
+        <Card title="video details" icon={<Icon glyph={Ico.fileVideo} />}>
+          {videoDetailError ? (
+            <ErrorText error={videoDetailError} />
+          ) : videoDetail ? (
+            <table class="kv">
+              <tbody>
+                <tr>
+                  <td>file</td>
+                  <td class="mono">{detailName}</td>
+                </tr>
+                {videoDetail.format_name ? (
+                  <tr>
+                    <td>container</td>
+                    <td class="mono">{videoDetail.format_name}</td>
+                  </tr>
+                ) : null}
+                {videoDetail.duration ? (
+                  <tr>
+                    <td>duration</td>
+                    <td class="mono">{stamp(Number(videoDetail.duration))}</td>
+                  </tr>
+                ) : null}
+                {videoDetail.video_width && videoDetail.video_height ? (
+                  <tr>
+                    <td>resolution</td>
+                    <td class="mono">
+                      {videoDetail.video_width}×{videoDetail.video_height}
+                      {videoDetail.video_fps
+                        ? ` @ ${videoDetail.video_fps.toFixed(2)} fps`
+                        : ""}
+                    </td>
+                  </tr>
+                ) : null}
+                {videoDetail.video_codec_name ? (
+                  <tr>
+                    <td>video codec</td>
+                    <td class="mono">{videoDetail.video_codec_name}</td>
+                  </tr>
+                ) : null}
+                {videoDetail.audio_codec_name ? (
+                  <tr>
+                    <td>audio codec</td>
+                    <td class="mono">
+                      {videoDetail.audio_codec_name}
+                      {videoDetail.audio_sample_rate
+                        ? ` @ ${videoDetail.audio_sample_rate} Hz`
+                        : ""}
+                      {videoDetail.audio_channels
+                        ? ` · ${videoDetail.audio_channels} ch`
+                        : ""}
+                    </td>
+                  </tr>
+                ) : null}
+                <tr>
+                  <td>bitrate</td>
+                  <td class="mono">
+                    {formatBitrate(videoDetail.bit_rate)}
+                    {videoDetail.size ? ` · ${Math.round(Number(videoDetail.size) / 1024 / 1024)} MB` : ""}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          ) : (
+            <p class="muted">probing video…</p>
+          )}
+        </Card>
+      ) : null}
+      <Card title="episode videos" icon={<Icon glyph={Ico.video} />}>
         {s.episodes.length === 0 ? (
           <p class="muted">no analysis yet — run “audio” in the workspace tab.</p>
         ) : (
@@ -4833,8 +4948,7 @@ function VideosTab(props: {
           </>
         )}
       </Card>
-          <ExtraVideoTable title="full video" icon={Ico.film} rows={fullVideos} selected={selected} onPick={selectFile} />
-          <ExtraVideoTable title="provider renders" icon={Ico.video} rows={rawRenders} selected={selected} onPick={selectFile} />
+          <ExtraVideoTable title="provider videos" icon={Ico.video} rows={rawRenders} selected={selected} onPick={selectFile} />
           <ExtraVideoTable title="untracked files" icon={Ico.fileVideo} rows={untrackedVideos} selected={selected} onPick={selectFile} />
           {selEp ? (
             <Card title="provider details" icon={<Icon glyph={Ico.network} />}>
@@ -4882,124 +4996,6 @@ function VideosTab(props: {
               </table>
             </Card>
           ) : null}
-          {detailName ? (
-            <Card title="video details" icon={<Icon glyph={Ico.fileVideo} />}>
-              {videoDetailError ? (
-                <ErrorText error={videoDetailError} />
-              ) : videoDetail ? (
-                <table class="kv">
-                  <tbody>
-                    <tr>
-                      <td>file</td>
-                      <td class="mono">{detailName}</td>
-                    </tr>
-                    {videoDetail.format_name ? (
-                      <tr>
-                        <td>container</td>
-                        <td class="mono">{videoDetail.format_name}</td>
-                      </tr>
-                    ) : null}
-                    {videoDetail.duration ? (
-                      <tr>
-                        <td>duration</td>
-                        <td class="mono">{stamp(Number(videoDetail.duration))}</td>
-                      </tr>
-                    ) : null}
-                    {videoDetail.video_width && videoDetail.video_height ? (
-                      <tr>
-                        <td>resolution</td>
-                        <td class="mono">
-                          {videoDetail.video_width}×{videoDetail.video_height}
-                          {videoDetail.video_fps
-                            ? ` @ ${videoDetail.video_fps.toFixed(2)} fps`
-                            : ""}
-                        </td>
-                      </tr>
-                    ) : null}
-                    {videoDetail.video_codec_name ? (
-                      <tr>
-                        <td>video codec</td>
-                        <td class="mono">{videoDetail.video_codec_name}</td>
-                      </tr>
-                    ) : null}
-                    {videoDetail.audio_codec_name ? (
-                      <tr>
-                        <td>audio codec</td>
-                        <td class="mono">
-                          {videoDetail.audio_codec_name}
-                          {videoDetail.audio_sample_rate
-                            ? ` @ ${videoDetail.audio_sample_rate} Hz`
-                            : ""}
-                          {videoDetail.audio_channels
-                            ? ` · ${videoDetail.audio_channels} ch`
-                            : ""}
-                        </td>
-                      </tr>
-                    ) : null}
-                    <tr>
-                      <td>bitrate</td>
-                      <td class="mono">
-                        {formatBitrate(videoDetail.bit_rate)}
-                        {videoDetail.size ? ` · ${Math.round(Number(videoDetail.size) / 1024 / 1024)} MB` : ""}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              ) : (
-                <p class="muted">probing video…</p>
-              )}
-            </Card>
-          ) : null}
-          {selEp || selFile ? (
-            /* flush (title-free) card: the video itself is edge-to-edge, like
-               the audio tab's flush waveform panels; the file meta line and
-               controls float as overlays on top of the media */
-            <Card class="flush">
-              {detailName ? (
-                <>
-                  {/* one overlay row on top: file meta left, size/fit controls
-                      + hide button on the right */}
-                  <div class="video-overlay-top">
-                    {selFile ? (
-                      <>
-                        <span class="mono muted">
-                          {selFile.name} · {Math.round(selFile.size / 1024 / 1024)} MB
-                        </span>
-                        <Badge state={selFile.state} />
-                      </>
-                    ) : (
-                      <span />
-                    )}
-                    <span class="video-overlay-right">
-                      {fitButtons}
-                      <button class="subtle small ico-btn" onClick={() => setPlaying("")}>
-                        <Icon glyph={Ico.eyeOff} />
-                        hide video
-                      </button>
-                    </span>
-                  </div>
-                  {videoError ? (
-                    <ErrorText error={videoError} />
-                  ) : videoSrc ? (
-                    <div class="video-native">
-                      <video key={videoSrc} class={`video-fit-${fitMode}`} controls src={videoSrc} />
-                    </div>
-                  ) : (
-                    <p class="muted">loading video…</p>
-                  )}
-                </>
-              ) : (
-                <div class="video-controls-row">
-                  <div class="row">
-                    <button class="ico-btn" onClick={() => setPlaying(videoFile(selected))}>
-                      <Icon glyph={Ico.play} />
-                      play {videoFile(selected)}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </Card>
-          ) : null}
           {selEp && hasRequest(selected) ? (
             <Card title="provider request" icon={<Icon glyph={Ico.upload} />}>
               {requestText ? (
@@ -5018,6 +5014,7 @@ function VideosTab(props: {
               )}
             </Card>
           ) : null}
+      <ConfigCard account={s.account} season={s.season} />
       <ErrorText error={error} />
     </>
   );
