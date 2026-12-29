@@ -1,6 +1,6 @@
 ---
 name: check
-description: 'Full-repo code check: run all linters/type-checkers/tests for the backend (app/ + tests/, uv) and/or the web frontend (web/, npm), read the actual source for logical errors and latent bugs the linters miss, fix everything found, and re-run until green. USE FOR: /check, "run the checks", "check the code", "lint everything", pre-commit sanity pass, hunting logical errors, checking git submodule modules. Arguments: backend | frontend | all (default: all) | modules:<list> to target git submodules (client, lyrics, madmom, dlss).'
+description: 'Full-repo code check: run all linters/type-checkers/tests for the backend (app/ + tests/, uv) and/or the web frontend (web/, pnpm), read the actual source for logical errors and latent bugs the linters miss, fix everything found, and re-run until green. USE FOR: /check, "run the checks", "check the code", "lint everything", pre-commit sanity pass, hunting logical errors, checking git submodule modules. Arguments: backend | frontend | all (default: all) | modules:<list> to target git submodules (client, lyrics, madmom, dlss).'
 argument-hint: '[backend|frontend|all|modules:<client|lyrics|madmom|dlss>]'
 user-invocable: true
 ---
@@ -10,7 +10,7 @@ user-invocable: true
 Validate and fix the codebase. Arguments (from the user's invocation, e.g. `/check backend`):
 
 - `backend` — only `app/` + `tests/` (uv toolchain from repo root)
-- `frontend` — only `web/` (npm toolchain)
+- `frontend` — only `web/` (pnpm toolchain)
 - `all` (default) — both
 - `modules` or `modules:<list>` — check the **git submodules**. `modules` with no list (e.g. bare `/check modules`) means ALL of them: `client`, `lyrics`, `madmom`, `dlss`. When a list is given, it is comma- or space-separated entries from those four (paths like `client/` or `./client` also accepted, case-insensitive). Error out and list the valid options if an entry matches nothing (don't guess).
 
@@ -43,12 +43,12 @@ Notes:
 From `web/`:
 
 ```bash
-npm run lint     # eslint (flat config)
-npm test         # vitest
-npm run build    # tsc type-check + bundle to web/dist
+pnpm run lint     # eslint (flat config)
+pnpm test         # vitest
+pnpm run build    # tsc type-check + bundle to web/dist
 ```
 
-If `node_modules` is missing, run `npm install` first.
+If `node_modules` is missing, run `pnpm install` first.
 
 ### submodules (only in `modules:` mode, one pass per named submodule)
 

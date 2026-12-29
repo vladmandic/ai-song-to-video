@@ -306,7 +306,7 @@ work is skipped, failed or stale work is retried.
 Build the client once, then everything is served by a single process:
 
 ```bash
-cd web && npm install && npm run build && cd ..
+cd web && pnpm install && pnpm run build && cd ..
 uv run socials serve          # open http://127.0.0.1:8000
 ```
 
@@ -320,7 +320,7 @@ failed item stops the queue), "clear" empties it; queued rows also have
 per-row run/remove buttons. The queue lives in server memory only - it does
 not survive a server restart.
 
-For development, run `npm run dev` in `web/` alongside `socials serve`
+For development, run `pnpm run dev` in `web/` alongside `socials serve`
 (the dev server proxies `/api` to port 8000).
 
 The UI shows every artifact's state per season, triggers each workflow with
@@ -382,7 +382,7 @@ as `<season>-<episode>.request.json` and referenced from
 uv run ruff check && uv run ruff format --check app tests
 uv run pytest -q
 uv run ty check && uv run pyrefly check
-cd web && npm test && npm run build
+cd web && pnpm test && pnpm run build
 ```
 
 See `AGENTS.md` for contributor guidance and `docs/` for the specification

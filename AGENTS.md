@@ -41,8 +41,9 @@ Structure:
   `prompts` (beat/drop telemetry) consume it when the song sha matches, and
   fall back to their pre-madmom behavior otherwise.
 - `web/` - web client: Vite + Preact + TypeScript (signals), plain-CSS neumorphism.
-  Not part of the uv workspace; own `package.json` (`npm install`, `npm run dev`,
-  `npm run build`, `npm test`). Dev mode proxies `/api` to `:8000`.
+  Not part of the uv workspace; own `package.json` (pnpm: `pnpm install`,
+  `pnpm run dev`, `pnpm run build`, `pnpm test`). Dev mode proxies `/api`
+  to `:8000`.
 - `client/` - git submodule: unified media-generation client (providers: kie, fal, luma, pixverse, byteplus, vidlab, higgsfield, runware, seeapi). Package name is `cli`. Has its own `AGENTS.md`, `pyproject.toml`, and `venv/` conventions.
 - `lyrics/` - git submodule: voice separation (demucs) and lyrics extraction (qwen3-asr, gemini). Has its own `AGENTS.md` and venv conventions.
 - `madmom/` - git submodule (Echonos-Madmom): rewritten madmom library plus a
@@ -104,9 +105,12 @@ list documents why each suppressed check stays off (conventions of this repo).
 Note: pylint 4.x has no `per-file-ignores` option - test files suppress their
 pytest-fixture noise with module-top `# pylint: disable=` pragmas.
 
-Web client checks (from `web/`): `npm run lint` (eslint, flat config),
-`npm test` (vitest), and `npm run build` (type-checks with tsc + bundles to
-`web/dist`).
+Web client checks (from `web/`): `pnpm run lint` (eslint, flat config),
+`pnpm test` (vitest), and `pnpm run build` (type-checks with tsc + bundles to
+`web/dist`). `tsc` is TypeScript 7 (native, `@typescript/native`); the
+`typescript` package is aliased to `@typescript/typescript6` because
+typescript-eslint needs the TS 6 API. The `build` script's `tsc --noEmit`
+resolves to the TS 7 compiler.
 
 Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format app`.
 

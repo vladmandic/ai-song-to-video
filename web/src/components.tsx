@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 
 import { api } from "./api";
 import { Ico } from "./icons";
-import type { ComponentChildren, JSX } from "preact";
+import type { ComponentChildren, HTMLInputTypeAttribute, JSX } from "preact";
 
 export function SelectField(props: {
   label: string;
@@ -242,7 +242,7 @@ export function TextField(props: {
   value: string;
   onInput: (v: string) => void;
   placeholder?: string;
-  type?: string;
+  type?: HTMLInputTypeAttribute;
   /** native tooltip content (title attribute) */
   title?: string;
   /** read-only display: the input renders disabled and never calls onInput */
@@ -250,10 +250,14 @@ export function TextField(props: {
   /** fired with the current value when the input loses focus (auto-commit) */
   onBlur?: (v: string) => void;
 }) {
+  // preact 11 types <input> as a discriminated union keyed on `type`; a
+  // dynamic type only satisfies the union when spread through the element's
+  // own attribute type.
+  const typeProps = { type: props.type ?? "text" } as unknown as JSX.IntrinsicElements["input"];
   return (
     <Field label={props.label}>
       <input
-        type={props.type ?? "text"}
+        {...typeProps}
         value={props.value}
         placeholder={props.placeholder}
         title={props.title}
