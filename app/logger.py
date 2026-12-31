@@ -2,12 +2,15 @@ import json
 import logging
 import socket
 import time
+from pathlib import Path
 
 from rich.console import Console
 from rich.theme import Theme
 
 log = logging.getLogger("socials")
 hostname = socket.gethostname()
+# the repo (app) root: every logged path is reported relative to it
+APP_ROOT = Path(__file__).resolve().parents[1]
 theme = Theme(
     {
         "traceback.border": "black",
@@ -18,7 +21,7 @@ theme = Theme(
         "logging.level.trace": "dark_blue",
     }
 )
-LOG_TIME_FORMAT = "%H:%M:%S-%f"
+LOG_TIME_FORMAT = "%Y-%m-%d %H:%M:%S-%f"
 console = Console(
     log_time=True,
     log_time_format=LOG_TIME_FORMAT,
@@ -32,6 +35,27 @@ initialized = False
 # file log format is built in init() via ConsoleFormatter (identical to the
 # console line). The ring buffer keeps its own machine-readable JSON format
 # (built by BufferFormatter in init() so every entry is valid JSON).
+
+
+class RelPathFilter(logging.Filter):
+    """Rewrite absolute paths under the app root to app-root-relative ones.
+
+    Messages embed paths built from --project-root (absolute whenever a
+    server or an out-of-tree cwd hands them over); normalizing them here
+    keeps every log line's filenames relative to the app root, whatever the
+    working directory happens to be.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            text = record.getMessage()
+        except (TypeError, ValueError, KeyError):  # mismatched args: leave as logged
+            return True
+        root = str(APP_ROOT)
+        if root in text:
+            record.msg = text.replace(root + "/", "").replace(root, ".")
+            record.args = ()
+        return True
 
 
 def install_traceback(suppress: list | None = None):
@@ -67,11 +91,11 @@ def init(log_file: str = "socials.log"):
 
     class ConsoleFormatter(logging.Formatter):
         """Formats a record exactly like the console line:
-        HH:MM:SS-microseconds LEVEL module message."""
+        YYYY-MM-DD HH:MM:SS-microseconds LEVEL module message."""
 
         def formatTime(self, record, datefmt=None):
             created = self.converter(record.created)
-            text = time.strftime("%H:%M:%S", created)
+            text = time.strftime("%Y-%m-%d %H:%M:%S", created)
             # console shows HH:MM:SS-<6-digit microseconds> (rich %f = time
             # microseconds field); logging's msecs float rounds imprecisely,
             # so rebuild the value from the exact record.created fraction.
@@ -180,6 +204,7 @@ def init(log_file: str = "socials.log"):
         stale.close()
 
     log_filter = LogFilter()
+    rel_filter = RelPathFilter()
     # handlers
     rh = RichHandler(
         show_time=True,
@@ -193,6 +218,7 @@ def init(log_file: str = "socials.log"):
         console=console,
     )
     rh.formatter = logging.Formatter("")
+    rh.addFilter(rel_filter)
     rh.addFilter(log_filter)
     rh.setLevel(level)
     log.addHandler(rh)
@@ -202,12 +228,14 @@ def init(log_file: str = "socials.log"):
             log_file, maxBytes=32 * 1024 * 1024, backupCount=9, encoding="utf-8", delay=True
         )
         fh.formatter = console_fmt
+        fh.addFilter(rel_filter)
         fh.addFilter(log_filter)
         fh.setLevel(logging.DEBUG)
         log.addHandler(fh)
         # fh.doRollover()
 
     rb = RingBuffer(100)  # 100 entries default in log ring buffer
+    rb.addFilter(rel_filter)
     rb.addFilter(log_filter)
     rb.setLevel(level)
     log.addHandler(rb)

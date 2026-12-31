@@ -29,6 +29,10 @@ from app.config import LlmConfig
 from app.logger import log
 
 MAX_RETRIES = 9
+# INFO-level LLM JSON dumps are truncated to this many characters (the full
+# dump goes to DEBUG and to the capture files); answers routinely run 2k+
+# characters and a whole guideline in one log line is unreadable
+_INFO_DUMP_LIMIT = 400
 # NOT re.MULTILINE: only a fence wrapping the whole output is stripped; an
 # anchored-per-line pattern would also eat fence-looking lines inside strings
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$")
@@ -309,7 +313,10 @@ def chat_json(
             text = chat(llm, system, full_prompt, images, capture=capture)
             data = parse_json(text)
             if isinstance(data, dict):  # show what was analyzed and to what end
-                log.info("llm json: %s", data)
+                dump = json.dumps(data)
+                log.debug("llm json: %s", dump)
+                head = dump if len(dump) <= _INFO_DUMP_LIMIT else f"{dump[:_INFO_DUMP_LIMIT]} ... ({len(dump)} chars)"
+                log.info("llm json: %s", head)
             result = validate(data) if validate is not None else data
         except (
             LlmError,

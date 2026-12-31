@@ -536,7 +536,9 @@ def tile_episodes(cut_points: list[float], count: int, target_duration: float, t
         if cut is None:
             bounds.append(ideal)
         else:
-            log.info("snapped boundary=%s -> %s (cut point)", _fmt_mmss(ideal), _fmt_mmss(cut))
+            # per-boundary chatter stays at DEBUG: with ~20+ episodes it is a
+            # wall of near-identical lines; the saved episodes.json is the record
+            log.debug("snapped boundary=%s -> %s (cut point)", _fmt_mmss(ideal), _fmt_mmss(cut))
             bounds.append(cut)
         prev = bounds[-1]
     return [(0.0, bounds[0]), *itertools.pairwise(bounds), (bounds[-1], total)]
@@ -578,7 +580,7 @@ def snap_to_beats(
             result.append((start, end))
             prev_end = end
             continue
-        log.info(
+        log.debug(
             "snapped start=%s -> %s (%s)",
             _fmt_mmss(start),
             _fmt_mmss(cut),
@@ -632,7 +634,7 @@ def snap_to_cuts(cut_points: list[float], spans: list[tuple[float, float]], targ
             if cut is None or abs(candidate - start) < abs(cut - start):
                 cut = candidate
         if cut is not None:
-            log.info("snapped start=%s -> %s (cut point)", _fmt_mmss(start), _fmt_mmss(cut))
+            log.debug("snapped start=%s -> %s (cut point)", _fmt_mmss(start), _fmt_mmss(cut))
         result.append((cut if cut is not None else start, end))
         prev_end = end
     return result

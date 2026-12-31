@@ -155,7 +155,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
             character["name"] = cfg.character_name
         config.save_json(character_path, character)
         record_sources(character_path, char_images)
-        log.info("character: %s", character_path)
+        log.info('character saved: file="%s"', character_path)
         done += 1
         progress.report(done, steps, "character analysis")
 
@@ -187,7 +187,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     )
     config.save_json(style_path, style)
     record_sources(style_path, style_images)
-    log.info("style: %s", style_path)
+    log.info('style saved: file="%s"', style_path)
     done += 1
     progress.report(done, steps, "style analysis")
     return 0

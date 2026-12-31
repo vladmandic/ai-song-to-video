@@ -7,16 +7,30 @@ so the UI can show a real progress bar instead of log-scraping.
 Reporting is thread-keyed: server runs execute on ``asyncio.to_thread``
 workers whose thread name is the run id (``run-<id>``, see app/server.py);
 standalone CLI runs simply fall back to the main thread and only log.
+
+While a terminal is attached, every workflow also renders a live rich
+progress bar (rich.progress) for its ``begin()`` .. ``report()`` sequence:
+one Progress+Live per thread, so concurrent server runs each get their own
+bar and the log lines keep flowing above it. Non-terminal contexts (pytest,
+redirected output, the per-run log files) keep the pure log-line behavior.
 """
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import threading
 from collections.abc import MutableMapping
 from dataclasses import dataclass
 from typing import Any
 
-from app.logger import log
+from rich.live import Live
+from rich.progress import BarColumn, MofNCompleteColumn, TaskID, TextColumn, TimeElapsedColumn
+
+# aliased: this module defines its own Progress dataclass for the run registry
+from rich.progress import Progress as RichProgress
+
+from app.logger import console, log
 
 RUN_ID_PREFIX = "run-"
 
@@ -55,6 +69,80 @@ def _evict(mapping: MutableMapping[str, Any]) -> None:  # caller holds _lock
         mapping.pop(next(iter(mapping)), None)
 
 
+# --- live rich progress bars -------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Bar:
+    """One thread's live rich progress display for its workflow."""
+
+    progress: RichProgress
+    live: Live
+    task: TaskID
+    done: int = 0
+
+
+_bars: dict[str, _Bar] = {}
+_bars_lock = threading.Lock()
+
+
+def _stop_bar(bar: _Bar) -> None:
+    with contextlib.suppress(Exception):
+        bar.live.stop()
+
+
+def _stop_all_bars() -> None:
+    with _bars_lock:
+        bars = list(_bars.values())
+        _bars.clear()
+    for bar in bars:
+        _stop_bar(bar)
+
+
+atexit.register(_stop_all_bars)
+
+
+def _start_bar(total: int, label: str) -> None:
+    """Render a live progress bar for the calling thread's workflow.
+
+    Best effort: any display failure (closed console, exotic terminal)
+    silently degrades to the log-line behavior. A bar from an earlier run of
+    the same thread is stopped first.
+    """
+    key = threading.current_thread().name
+    with _bars_lock:
+        stale = _bars.pop(key, None)
+    if stale is not None:
+        _stop_bar(stale)
+    if total < 1 or not console.is_terminal:
+        return
+    try:
+        rp = RichProgress(
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(),
+            MofNCompleteColumn(),
+            TimeElapsedColumn(),
+            console=console,
+        )
+        live = Live(rp, console=console)
+        live.start()
+        task = rp.add_task(label, total=total)
+        with _bars_lock:
+            _bars[key] = _Bar(progress=rp, live=live, task=task)
+    except Exception:  # pylint: disable=broad-exception-caught
+        pass
+
+
+def _update_bar(done: int, total: int, label: str, fraction: float = 0.0) -> None:
+    """Advance the calling thread's bar, when it has one."""
+    bar = _bars.get(threading.current_thread().name)
+    if bar is None:
+        return
+    bar.done = done
+    with contextlib.suppress(Exception):
+        bar.progress.update(bar.task, completed=done + fraction, total=total, description=label)
+
+
 def _current_run_id() -> str | None:
     """The run id of the calling worker thread, when it is a server run."""
     name = threading.current_thread().name
@@ -74,6 +162,7 @@ def report(done: int, total: int, label: str = "") -> None:
         with _lock:
             _latest[run_id] = progress
             _evict(_latest)
+    _update_bar(done, total, label)
 
 
 def forget(run_id: str) -> None:
@@ -85,6 +174,11 @@ def forget(run_id: str) -> None:
     """
     with _lock:
         _latest.pop(run_id, None)
+    key = f"{RUN_ID_PREFIX}{run_id}"
+    with _bars_lock:
+        display = _bars.pop(key, None)
+    if display is not None:
+        _stop_bar(display)
 
 
 def get(run_id: str) -> Progress | None:
@@ -94,7 +188,12 @@ def get(run_id: str) -> Progress | None:
 
 
 def begin(total: int, label: str = "") -> None:
-    """Announce the planned step count at the start of a workflow run."""
+    """Announce the planned step count at the start of a workflow run.
+
+    Also opens the live rich progress bar for the run (terminal contexts
+    only); every later ``report()`` advances it.
+    """
+    _start_bar(total, label)
     report(0, total, label)
 
 
@@ -109,12 +208,16 @@ def set_detail(fraction: float) -> None:
     """
     frac = min(1.0, max(0.0, float(fraction)))
     run_id = _current_run_id()
-    if run_id is None:
-        return
-    with _lock:
-        state = _latest.get(run_id)
-        if state is not None:
-            state.detail = frac
+    if run_id is not None:
+        with _lock:
+            state = _latest.get(run_id)
+            if state is not None:
+                state.detail = frac
+    # the bar exists on CLI threads too (no run id there): move it as well
+    display = _bars.get(threading.current_thread().name)
+    if display is not None:
+        with contextlib.suppress(Exception):
+            display.progress.update(display.task, completed=display.done + frac)
 
 
 # --- cancellation -----------------------------------------------------------
