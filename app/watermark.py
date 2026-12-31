@@ -41,7 +41,7 @@ TMP_SUFFIX = ".watermark-tmp.mp4"
 # changed-option re-burn never overlays a render that already carries the mark
 PREMARK_SUFFIX = ".premark.mp4"
 # the burn-in is an intermediate render: fixed near-lossless rate on the
-# software encoder of the configured codec family (dlss_encode's rationale)
+# encoder the dlss intermediate uses (dlss_encode)
 BURN_CRF = 16
 
 

@@ -132,6 +132,37 @@ def build_client(llm: LlmConfig) -> OpenAI:
     return OpenAI(base_url=base, api_key=llm.api_key)
 
 
+# the local model catalog is queried once per base URL, on the first chat call
+_MODELS_LOGGED: set[str] = set()
+
+
+def log_local_models(llm: LlmConfig) -> None:
+    """Log the model catalog of a local LLM endpoint once per base URL.
+
+    Queries <base>/v1/models (the same base `build_client` would use) so every
+    run log records what server is actually listening: the model count, the
+    model ids, and whether the configured `llm.model` is among them.
+    Best effort: a failed query logs a warning and never breaks the chat call.
+    """
+    if not is_local_endpoint(llm.base_url) or llm.base_url in _MODELS_LOGGED:
+        return
+    _MODELS_LOGGED.add(llm.base_url)
+    try:
+        models = list(build_client(llm).with_options(timeout=15.0, max_retries=0).models.list())
+    except Exception as exc:  # pylint: disable=broad-exception-caught  # any endpoint/auth failure just skips the line
+        log.warning("local llm models query against %s failed (%s)", llm.base_url, exc)
+        return
+    ids = [model.id for model in models]
+    configured = "yes" if llm.model in ids else "NOT LISTED"
+    log.info(
+        "local llm %s: %d model(s) [%s]: %s",
+        server_root(llm.base_url),
+        len(ids),
+        f"configured model {llm.model}: {configured}",
+        ", ".join(ids) or "(none)",
+    )
+
+
 def chat(
     llm: LlmConfig,
     system: str,
@@ -161,6 +192,7 @@ def chat(
         {"role": "system", "content": system},
         {"role": "user", "content": user_content},
     ]
+    log_local_models(llm)
     if capture is not None:
         write_request_capture(capture, llm, messages)
     started = time.monotonic()

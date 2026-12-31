@@ -98,6 +98,16 @@ def reset_tool_cache() -> None:
     _ENCODER_CACHE.clear()
 
 
+def _version_line(exe: str) -> str:
+    """First line of `exe -version`, best effort (never raises)."""
+    try:
+        proc = subprocess.run([exe, "-version"], capture_output=True, text=True, errors="replace", timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    lines = (proc.stdout or "").strip().splitlines()
+    return lines[0].strip() if lines else ""
+
+
 def _ffmpeg() -> str:
     """Absolute ffmpeg path: override when set, else the PATH-resolved one."""
     global _FFMPEG_PATH
@@ -114,7 +124,8 @@ def _ffmpeg() -> str:
     if not Path(found).is_file():
         raise FfmpegError(f"ffmpeg binary not found: {found}")
     _FFMPEG_PATH = found
-    log.debug("ffmpeg located: %s", _FFMPEG_PATH)
+    banner = _version_line(found)
+    log.info("ffmpeg located: %s%s", _FFMPEG_PATH, f" | {banner}" if banner else "")
     return _FFMPEG_PATH
 
 
@@ -1221,26 +1232,29 @@ def compress_args(src: Path, out: Path, encoder: str, quality: int | None = None
 
 
 def dlss_encode() -> tuple[str, int]:
-    """(encoder name, crf rate) for the dlss intermediate render.
+    """(encoder name, rate) for the dlss intermediate render.
 
-    The dlss pipeline encodes through PyAV, whose generic `crf` stream option
-    only the software encoders honour (nvenc warns UnusedOption and defaults),
-    so the intermediate render always uses the configured codec family's
-    software encoder at the quality slider's rate for it. The hw preference
-    still governs the 7c compress, which re-encodes the delivered file.
+    The intermediate follows the hw preference like the 7c compress: the
+    nvenc encoder of the configured family when hw is on, its software
+    encoder otherwise. The rate is the quality slider's value on that
+    encoder's ladder; under nvenc the dlss module passes it as `cq` instead
+    of the generic `crf` stream option, which nvenc ignores.
     """
-    sw = _CODECS[_CODEC_NAME][1]
-    return sw, _QUALITY[sw][_CODEC_QUALITY]
+    enc = _CODECS[_CODEC_NAME][0 if _CODEC_HW else 1]
+    return enc, _QUALITY[enc][_CODEC_QUALITY]
 
 
 def dlss_preset() -> str:
-    """The encoder preset the 7c compress uses for the current software codec.
+    """The encoder preset the intermediate render runs with.
 
     The dlss intermediate must rate-control like the delivered encode, not
-    like the encoder's defaults: libsvtav1 runs preset 6, the x265/x264
-    software encoders run preset medium.
+    like the encoder's defaults: the hw encoders run p7 (what 7c passes),
+    libsvtav1 preset 6, the x265/x264 software encoders preset medium.
     """
-    return {"libsvtav1": "6"}.get(_CODECS[_CODEC_NAME][1], "medium")
+    enc, _ = dlss_encode()
+    if enc.endswith("_nvenc"):
+        return "p7"
+    return {"libsvtav1": "6"}.get(enc, "medium")
 
 
 def compress(src: Path, out: Path, codec: str = "") -> Path:

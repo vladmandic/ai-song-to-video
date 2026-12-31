@@ -23,11 +23,18 @@ RUN_ID_PREFIX = "run-"
 
 @dataclass(slots=True)
 class Progress:
-    """One workflow's progress: completed steps out of the total, plus label."""
+    """One workflow's progress: completed steps out of the total, plus label.
+
+    ``detail`` is the intra-step fraction (0..1) of the CURRENT step, for
+    tools that report live progress inside a job (tela serve jobs expose a
+    0..100 percentage). The UI combines it with ``done`` for a smooth bar
+    while the integer counters only move when a step completes.
+    """
 
     done: int
     total: int
     label: str = ""
+    detail: float = 0.0
 
 
 class Aborted(Exception):
@@ -89,6 +96,25 @@ def get(run_id: str) -> Progress | None:
 def begin(total: int, label: str = "") -> None:
     """Announce the planned step count at the start of a workflow run."""
     report(0, total, label)
+
+
+def set_detail(fraction: float) -> None:
+    """Record intra-step progress (0..1) for the calling thread's run.
+
+    Called from tools that expose a live percentage inside the current step
+    (tela serve job polling): it moves no counters and logs nothing - the
+    stored latest record simply gains a fractional advance the UI renders
+    between ``done`` and ``done + 1``. A no-op outside a server run or when
+    the run has not reported a step yet.
+    """
+    frac = min(1.0, max(0.0, float(fraction)))
+    run_id = _current_run_id()
+    if run_id is None:
+        return
+    with _lock:
+        state = _latest.get(run_id)
+        if state is not None:
+            state.detail = frac
 
 
 # --- cancellation -----------------------------------------------------------

@@ -161,6 +161,12 @@ A CLI, REST API and Web client manage the whole pipeline.
   payload) is captured in the episode's wire-request sidecar
 - Local mode ignores the reference-audio options (tela generates its own
   audio) and warns when the `tela` binary is not on PATH
+- Serve-mode jobs report their live progress percentage (the `progress`
+  field of `GET /v1/videos/{id}`) into the run's progress record, so the
+  web UI's task progress bar advances smoothly while an episode renders -
+  tela is the only provider that exposes progress inside a job rather
+  than per job; every provider's per-episode step count still advances
+  the integer bar
 - When both the LLM endpoint and the render backend are local, the LLM is
   asked to unload its weights (`POST /unload` on the server root) right
   before a local render so the two do not contend for VRAM; a failed
@@ -182,9 +188,9 @@ A CLI, REST API and Web client manage the whole pipeline.
   dlss tab; the output encoder and rate follow the project codec settings,
   and the compute device is the shared project setting
 - The intermediate render carries the codec family's pixel depth
-  (10-bit for the av1/hevc families) and the same encoder preset the 7c
-  compress uses; the watermark burn keeps the depth too, so no stage
-  silently downgrades the render
+  (10-bit for the av1/hevc families) and the same encoder + preset the hw
+  preference and the 7c compress use; the watermark burn keeps the depth
+  too, so no stage silently downgrades the render
 - The provider original is preserved as `<episode>.provider.mp4` and every
   run enhances from it, so changing the options re-processes the provider
   render instead of double-enhancing; a sha-indexed sidecar skips episodes
@@ -319,6 +325,11 @@ for the open season, "run" executes everything queued serially in order (a
 failed item stops the queue), "clear" empties it; queued rows also have
 per-row run/remove buttons. The queue lives in server memory only - it does
 not survive a server restart.
+
+The workspace "run log" card names the current step and carries two progress
+bars: an overall one across the chained workflows of the run, and an
+individual one for the running task (e.g. `video 2/9`; tela serve renders
+additionally advance it smoothly with the job's live intra-job percentage).
 
 For development, run `pnpm run dev` in `web/` alongside `socials serve`
 (the dev server proxies `/api` to port 8000).

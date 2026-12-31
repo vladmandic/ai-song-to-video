@@ -143,6 +143,9 @@ class RunProgress(BaseModel):
     done: int
     total: int
     label: str = ""
+    # intra-step fraction (0..1) of the current step when the tool reports it
+    # (tela serve jobs expose a live 0..100 percentage); absent/0 = no detail
+    detail: float = 0.0
 
 
 class RunStatus(BaseModel):

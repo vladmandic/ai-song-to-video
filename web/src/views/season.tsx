@@ -61,15 +61,29 @@ const chainOwner = signal("");
 const chainBusy = signal(false);
 const chainCurrent = signal<Workflow | "">("");
 const chainFailed = signal("");
+// the chain's task plan + completed count: drives the run-log card's overall
+// progress bar (all selected workflows combined). A lone adopted run has no
+// chain and mirrors its own progress onto both bars instead.
+const chainSteps = signal<string[]>([]);
+const chainDone = signal(0);
 
 /** Chain writes go through this module-scope helper: the react-hooks
  *  immutability rule rejects direct signal writes from the run-chain
  *  event handler, but not writes performed here at module level. */
-function setChainState(patch: { owner?: string; busy?: boolean; current?: Workflow | ""; failed?: string }) {
+function setChainState(patch: {
+  owner?: string;
+  busy?: boolean;
+  current?: Workflow | "";
+  failed?: string;
+  steps?: string[];
+  completed?: number;
+}) {
   if (patch.owner !== undefined) chainOwner.value = patch.owner;
   if (patch.busy !== undefined) chainBusy.value = patch.busy;
   if (patch.current !== undefined) chainCurrent.value = patch.current;
   if (patch.failed !== undefined) chainFailed.value = patch.failed;
+  if (patch.steps !== undefined) chainSteps.value = patch.steps;
+  if (patch.completed !== undefined) chainDone.value = patch.completed;
 }
 
 export function SeasonView(props: SeasonViewProps) {
@@ -446,6 +460,14 @@ function WorkspaceTab(props: {
   const [stickToTail, setStickToTail] = useState(true);
   const hasLog = Boolean(logText);
 
+  // the run-log progress block: while THIS tab's chain is running, the overall
+  // bar combines every selected workflow (completed tasks + the running one's
+  // live fraction); a lone run (redone from another tab, or adopted) is its
+  // own only task, so both bars mirror it
+  const chainTasks = busy && chainSteps.value.length ? chainSteps.value : [];
+  const runTasks = chainTasks.length ? chainTasks : activeRun ? [activeRun.workflow] : [];
+  const runCompleted = busy ? chainDone.value : 0;
+
   // autoscroll to the newest line while the log keeps its scroll pinned at
   // the bottom; scrolling up (e.g. to read an error) stops the autoscroll
   useEffect(() => {
@@ -473,10 +495,10 @@ function WorkspaceTab(props: {
   async function runSelected() {
     const steps = pipes.filter((w) => include[w]);
     if (!steps.length) return;
-    setChainState({ owner: chainMine, busy: true, failed: "" });
+    setChainState({ owner: chainMine, busy: true, failed: "", steps, completed: 0 });
     setStickToTail(true);
     try {
-      for (const step of steps) {
+      for (const [idx, step] of steps.entries()) {
         setChainState({ current: step });
         const run0 = await api.startRun(s.account, s.season, {
           workflow: step,
@@ -500,6 +522,8 @@ function WorkspaceTab(props: {
           setChainState({ failed: `${step}: ${final.error || final.status}` });
           break;
         }
+        // the overall bar counts this task as fully done before the next starts
+        setChainState({ completed: idx + 1 });
       }
     } catch (err) {
       setChainState({ failed: (err as Error).message });
@@ -721,19 +745,18 @@ function WorkspaceTab(props: {
           page and the housekeeping cards step aside - seeing the workflow
           progress matters more than config/export/delete */}
       {busy || hasLog ? (
-        <Card
-          title={`run log${activeRun ? ` - ${activeRun.workflow}` : " - last run"}`}
-          icon={<Icon glyph={Ico.file} />}
-        >
+        <Card title="run log" icon={<Icon glyph={Ico.file} />}>
           <div class="run-log-head">
             <span class="muted">
-              {activeRun ? `run ${activeRun.id}` : "the last run"}
               {activeRun ? (
                 <>
+                  current step: <b>{activeRun.workflow}</b> · run {activeRun.id}
                   {" — "}
                   <Badge state={activeRun.status} />
                 </>
-              ) : null}
+              ) : (
+                "the last run"
+              )}
               {logTruncated ? " (showing the server-side tail)" : ""}
             </span>
             <label class="run-log-stick">
@@ -745,7 +768,9 @@ function WorkspaceTab(props: {
               follow
             </label>
           </div>
-          {activeRun?.progress ? <RunProgressBar progress={activeRun.progress} /> : null}
+          {runTasks.length ? (
+            <RunLogProgress tasks={runTasks} completed={runCompleted} run={activeRun} busy={busy} />
+          ) : null}
           <div ref={logRef} class="textpanel runlog" onScroll={onLogScroll} tabIndex={0}>
             <pre>{logText || (busy ? "waiting for the first lines…" : "(no log captured)")}</pre>
           </div>
@@ -946,15 +971,18 @@ function QueueCard(props: {
 }
 
 function RunProgressBar(props: { progress: RunProgress }) {
-  const { done, total, label } = props.progress;
-  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  const { done, total, label, detail } = props.progress;
+  // `detail` is the intra-step fraction of the current step (tela serve jobs
+  // report a live percentage); it smooths the bar between step completions
+  const eff = Math.min(total, done + (detail ?? 0));
+  const pct = total > 0 ? Math.min(100, Math.round((eff / total) * 100)) : 0;
   return (
     <div class="run-progress">
       <div
         class="run-progress-track"
         role="progressbar"
         aria-valuemin={0}
-        aria-valuenow={done}
+        aria-valuenow={eff}
         aria-valuemax={total}
       >
         <div class="run-progress-fill" style={{ width: `${pct}%` }} />
@@ -963,6 +991,66 @@ function RunProgressBar(props: { progress: RunProgress }) {
         {done}/{total}
         {label ? ` — ${label}` : ""}
       </span>
+    </div>
+  );
+}
+
+/** Run-log card progress block: an "overall" bar across the whole run chain
+ *  (all selected workflows combined) plus an individual bar for the running
+ *  task, which advances with the run's own step reports - and, for tela
+ *  renders, smoothly with the job's live intra-job percentage (`detail`).
+ *  With no chain the single task's progress mirrors onto both bars; a task
+ *  that ended successfully counts as complete. */
+function RunLogProgress(props: { tasks: string[]; completed: number; run: RunStatus | null; busy: boolean }) {
+  const prog = props.run?.progress ?? null;
+  const succeededEnd = Boolean(props.run && isTerminal(props.run) && props.run.status === "succeeded");
+  const taskFrac =
+    prog && prog.total > 0
+      ? Math.min(1, (prog.done + (prog.detail ?? 0)) / prog.total)
+      : succeededEnd
+        ? 1
+        : 0;
+  const overallFrac = props.tasks.length ? Math.min(1, (props.completed + taskFrac) / props.tasks.length) : 0;
+  const overallPct = Math.round(overallFrac * 100);
+  const taskPct = Math.round(taskFrac * 100);
+  const currentName = props.run?.workflow || props.tasks[Math.min(props.completed, props.tasks.length - 1)] || "task";
+  // the task row only makes sense while something is running or reporting:
+  // a finished run with no progress record keeps the overall bar only
+  const showTask = Boolean(prog) || props.busy;
+  return (
+    <div class="run-progress-block">
+      <div class="run-progress">
+        <span class="run-progress-name">overall</span>
+        <div
+          class="run-progress-track"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={overallPct}
+          aria-label="overall run progress"
+        >
+          <div class="run-progress-fill" style={{ width: `${overallPct}%` }} />
+        </div>
+        <span class="run-progress-label">{overallPct}%</span>
+      </div>
+      {showTask ? (
+        <div class="run-progress">
+          <span class="run-progress-name">{currentName}</span>
+          <div
+            class="run-progress-track"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={taskPct}
+            aria-label={`${currentName} progress`}
+          >
+            <div class="run-progress-fill" style={{ width: `${taskPct}%` }} />
+          </div>
+          <span class="run-progress-label">
+            {prog ? `${prog.done}/${prog.total}${prog.label ? ` — ${prog.label}` : ""}` : "waiting…"}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 }

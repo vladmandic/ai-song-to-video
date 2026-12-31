@@ -327,3 +327,22 @@ master/slave sync, lyric word grouping/seek, watermark+dlss range bounds
 vs backend, delete confirm flows, video-fit localStorage, export/copy blob
 downloads, JsonPanel guards, style.css balance + load-bearing classes,
 vite/eslint/tsconfig aliases.
+
+## follow-up (2026-12-31): run-log card rework + real progress reporting
+
+- the run-log card's vertical title is now just "run log"; the current step
+  (workflow + run id + status badge) is displayed inside the card instead
+- two progress bars: an "overall" bar across the whole run chain (all
+  selected workflows combined, smoothed with the running task's fraction)
+  and an individual bar for the running task (e.g. `video 2/9`); a lone
+  adopted run has no chain, so both bars mirror its own progress
+- fixed: the video workflow's per-episode progress reports never reached
+  the UI (the bar sat at 0/N for the whole run) - the ThreadPoolExecutor
+  workers were not the run thread, and both progress.report and the
+  run-log filter key on the thread name; workers are now renamed to
+  `run-<id>` (their log lines land in the run log too)
+- tela serve job polling forwards the job's live 0..100 `progress`
+  percentage as an intra-step `detail` fraction (new Progress/RunProgress
+  field + progress.set_detail); the UI blends it into the bar so tela —
+  the only provider reporting progress inside a job — advances smoothly
+  while an episode renders

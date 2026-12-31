@@ -139,6 +139,13 @@ class TestRunRegistry:
         assert snapshot.progress is not None
         assert (snapshot.progress.done, snapshot.progress.total) == (3, 7)
         assert snapshot.progress.label == "e02 summary"
+        # an intra-step detail (tela serve job percentage) rides along
+        detail = threading.Thread(target=progress.set_detail, args=(0.42,), name=f"run-{run.id}")
+        detail.start()
+        detail.join()
+        snapshot = next(r for r in registry.snapshot() if r.id == run.id)
+        assert snapshot.progress is not None
+        assert snapshot.progress.detail == 0.42
         # a finished run shows its outcome, not its step count
         registry.update(run.id, "succeeded")
         snapshot = next(r for r in registry.snapshot() if r.id == run.id)

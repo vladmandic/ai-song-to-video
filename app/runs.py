@@ -87,7 +87,7 @@ class RunRegistry:
         copy = run.model_copy()
         state = progress_tools.get(run.id)
         if state:
-            copy.progress = models.RunProgress(done=state.done, total=state.total, label=state.label)
+            copy.progress = models.RunProgress(done=state.done, total=state.total, label=state.label, detail=state.detail)
         return copy
 
     def snapshot(self) -> list[models.RunStatus]:

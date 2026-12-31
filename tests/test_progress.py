@@ -46,6 +46,43 @@ class TestProgress:
     def test_get_unknown_run_is_none(self):
         assert progress.get("nope") is None
 
+    def test_set_detail_updates_stored_progress(self):
+        def body():
+            progress.begin(4, "video")
+            progress.set_detail(0.42)
+
+        thread = threading.Thread(target=body, name="run-detail")
+        thread.start()
+        thread.join()
+        state = progress.get("detail")
+        assert state is not None
+        assert (state.done, state.total) == (0, 4)
+        assert state.detail == 0.42
+
+    def test_set_detail_clamps_to_unit_interval(self):
+        def body():
+            progress.begin(2, "video")
+            progress.set_detail(-0.5)
+            progress.set_detail(1.5)
+
+        thread = threading.Thread(target=body, name="run-clamp")
+        thread.start()
+        thread.join()
+        state = progress.get("clamp")
+        assert state is not None
+        assert state.detail == 1.0
+
+    def test_set_detail_without_a_reported_step_is_noop(self):
+        # no begin()/report() yet: nothing to attach the fraction to
+        thread = threading.Thread(target=progress.set_detail, args=(0.5,), name="run-nostep")
+        thread.start()
+        thread.join()
+        assert progress.get("nostep") is None
+
+    def test_set_detail_off_a_run_thread_is_noop(self):
+        # CLI-style thread: no run id, nothing stored, no crash
+        progress.set_detail(0.25)
+
 
 class TestAborts:
     def test_cancelled_run_raises_on_its_own_thread(self):

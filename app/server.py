@@ -1955,8 +1955,13 @@ def main(argv: list[str] | None = None) -> int:
     app = create_app(Path(args.project_root), show_hidden=args.all)
     _install_access_log()
     # log_config=None makes uvicorn skip its default LOGGING_CONFIG, which
-    # would otherwise re-add its own plain-format handlers on top of ours
-    uvicorn.run(app, host=args.host, port=args.port, reload=args.reload, log_config=None)
+    # would otherwise re-add its own plain-format handlers on top of ours.
+    # Ctrl+c: uvicorn shuts down gracefully (its "Finished server process"
+    # line prints), THEN re-raises SIGINT to restore the default behaviour -
+    # without this catch, rich's excepthook renders that KeyboardInterrupt +
+    # the chained lifespan CancelledError as a full traceback on a clean exit.
+    with contextlib.suppress(KeyboardInterrupt):
+        uvicorn.run(app, host=args.host, port=args.port, reload=args.reload, log_config=None)
     return 0
 
 

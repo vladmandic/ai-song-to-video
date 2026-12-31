@@ -35,7 +35,7 @@ from typing import Any
 
 import httpx
 
-from app import config
+from app import config, progress
 from app.logger import log
 
 # manifest provider/model identity for local renders
@@ -195,6 +195,30 @@ def command_text(cmd: list[str]) -> str:
     return " ".join(shlex.quote(part) for part in cmd)
 
 
+# the tela binary path + version banner are logged once per process, on the
+# first use (render or serve start), the same way ffmpeg does when it locates
+_TELA_BINARY_LOGGED = False
+
+
+def log_binary_once() -> None:
+    """Log the resolved `tela` path and its version banner on first use."""
+    global _TELA_BINARY_LOGGED  # pylint: disable=global-statement
+    if _TELA_BINARY_LOGGED:
+        return
+    _TELA_BINARY_LOGGED = True
+    exe = shutil.which("tela")
+    if exe is None:
+        return
+    version = ""
+    try:
+        proc = subprocess.run([exe, "--version"], capture_output=True, text=True, errors="replace", timeout=60, check=False)
+        lines = (proc.stdout or "").strip().splitlines()
+        version = lines[0].strip() if lines else ""
+    except (OSError, subprocess.SubprocessError):
+        pass
+    log.info("tela located: %s%s", exe, f" | {version}" if version else "")
+
+
 # one GPU per machine: workers=1 only serializes a single season's run, so
 # renders from CONCURRENT runs (another season's direct run, or the queue
 # draining alongside a direct run) share this process-wide lock
@@ -207,6 +231,7 @@ def render(cmd: list[str], episode: str) -> None:
     Raises TelaError with the stderr tail when the process exits non-zero; a
     zero exit with no output file is the caller's problem to detect.
     """
+    log_binary_once()
     log.info("%s: %s", episode, command_text(cmd))
     with _RENDER_LOCK:  # never two tela renders on the one GPU at once
         proc = subprocess.run(  # argv is assembled, never a shell string
@@ -361,7 +386,8 @@ class ServeServer:
         self._log_name = ""
 
     def start(self) -> None:
-        """Boot the daemon and wait until /health reports it ready."""
+        """_binary_once()
+        logBoot the daemon and wait until /health reports it ready."""
         log.info("%s", command_text(self.command))
         # the daemon outlives this statement: keep the log file open until close()
         fd, name = tempfile.mkstemp(prefix="tela-serve-", suffix=".log")
@@ -474,6 +500,13 @@ class ServeServer:
             if response.status_code != 200:
                 raise TelaError(f"job {job_id} status fetch failed (HTTP {response.status_code})")
             data = response.json()
+            # tela is the only provider that reports progress INSIDE a job:
+            # forward the 0..100 percentage to the run's progress record as an
+            # intra-step fraction so the UI bar advances while the episode
+            # renders (the integer step counter only moves on completion)
+            pct = data.get("progress")
+            if isinstance(pct, (int, float)) and not isinstance(pct, bool):
+                progress.set_detail(float(pct) / 100.0)
             status = str(data.get("status") or "")
             if status == "completed":
                 return

@@ -118,3 +118,12 @@ HuggingFace `SD-Next/DLSS` on first use).
   `app/watermark.py` burns with `pix_fmt_for(encoder)`. Both knobs are part
   of the sidecar options record, so existing seasons re-enhance once after
   this change.
+
+- hw intermediate fix (2026-12-31): `ffmpeg.dlss_encode()` used to always
+  pick the family's SOFTWARE encoder because the generic `crf` stream option
+  does nothing on nvenc. The dlss pipeline now maps `--crf` to `cq` with
+  `rc=vbr`/`-b:v 0` when the codec ends in `_nvenc` (verified through PyAV),
+  so `dlss_encode()`/`dlss_preset()` follow the hw setting like the 7c
+  compress (nvenc encoders at preset p7, software encoders unchanged). The
+  sidecar options record carries the encoder, so existing seasons re-enhance
+  once; the watermark burn inherits the same encoder via `dlss_encode()`.

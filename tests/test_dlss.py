@@ -80,10 +80,10 @@ class TestDlssOptions:
             "ops": "nsf",
             "vsr_scale": 2.0,
             "fg_factor": 2,
-            "encoder": "libsvtav1",  # default av1 family's software encoder
-            "crf": 32,  # quality 5 on the libsvtav1 ladder
-            "pix_fmt": "yuv420p10le",  # the av1 family encodes 10-bit
-            "preset": "6",  # the same preset the 7c compress uses
+            "encoder": "av1_nvenc",  # default av1 family, hw on
+            "crf": 32,  # quality 5 on the av1_nvenc ladder
+            "pix_fmt": "p010le",  # the av1 family encodes 10-bit
+            "preset": "p7",  # the preset the 7c compress uses for nvenc
             "nr_intensity": 1.0,
             "nr_colour": 1.0,
             "nr_local_tone": 1.0,
@@ -110,7 +110,16 @@ class TestDlssOptions:
         assert options["nr_colour"] == 1.0
 
     def test_options_track_the_codec_settings(self):
-        ffmpeg_tools.set_codecs(config.CodecConfig(codec="x264", quality=8))
+        # the default codec settings enable hw acceleration, so the
+        # intermediate follows the family's nvenc encoder
+        options = dlss_module.dlss_options(Cfg())
+        assert options["encoder"] == "av1_nvenc"
+        assert options["crf"] == 32  # quality 5 on the av1_nvenc ladder
+        assert options["pix_fmt"] == "p010le"
+        assert options["preset"] == "p7"
+
+    def test_options_fall_back_to_software_without_hw(self):
+        ffmpeg_tools.set_codecs(config.CodecConfig(codec="x264", hw=False, quality=8))
         try:
             options = dlss_module.dlss_options(Cfg())
             assert options["encoder"] == "libx264"

@@ -1900,6 +1900,28 @@ tbody tr:nth-child(odd) {
   white-space: nowrap;
 }
 
+/* run-log card progress block: an "overall" row across the whole run chain
+   plus the current task's row; same inset-track styling as a single bar */
+.run-progress-block {
+  margin: 8px 0 16px;
+}
+
+.run-progress-block .run-progress {
+  margin-top: 10px;
+  margin-bottom: 10px;
+}
+
+.run-progress-name {
+  flex: none;
+  min-width: 76px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .textpanel.runlog,
 .textpanel.runlog pre {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

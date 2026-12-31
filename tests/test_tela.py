@@ -1,5 +1,9 @@
 """Unit tests for the tela local-render backend (docs/PLAN-10.md)."""
 
+# the serve-mode tests drive the private job poll loop directly, and their
+# fake subprocess/job stubs ignore signature arguments on purpose
+# pylint: disable=protected-access,unused-argument
+
 from __future__ import annotations
 
 import itertools
@@ -259,3 +263,38 @@ class TestServeServer:
         server = tela.ServeServer(_cfg())
         with pytest.raises(tela.TelaError, match=r"exited early \(code 3\)"):
             server.start()
+
+    def test_wait_for_reports_intra_job_detail(self, monkeypatch: pytest.MonkeyPatch):
+        """The serve API's live job percentage must reach the run's progress
+        record as an intra-step fraction (tela is the only provider that
+        reports progress inside a job, not just per job)."""
+        server = tela.ServeServer(_cfg())
+
+        class _Resp:
+            status_code = 200
+
+            def __init__(self, payload):
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        responses = iter(
+            [
+                _Resp({"status": "queued", "progress": 0}),
+                _Resp({"status": "in_progress", "progress": 40}),
+                _Resp({"status": "in_progress", "progress": 77.5}),
+                _Resp({"status": "completed"}),
+            ]
+        )
+
+        class _Client:
+            def get(self, _url):
+                return next(responses)
+
+        server._client = _Client()
+        monkeypatch.setattr(tela.time, "sleep", lambda _s: None)
+        seen: list[float] = []
+        monkeypatch.setattr(tela.progress, "set_detail", seen.append)
+        server._wait_for("e01", "job1")
+        assert seen == [0.0, 0.4, 0.775]

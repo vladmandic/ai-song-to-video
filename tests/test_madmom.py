@@ -1,5 +1,9 @@
 """Unit tests for app/madmom.py and the beat-grid snapping in app/analyze.py."""
 
+# the fake analysis stubs mirror the real call signature (keyword arguments)
+# without using every one of them
+# pylint: disable=unused-argument
+
 from __future__ import annotations
 
 import logging

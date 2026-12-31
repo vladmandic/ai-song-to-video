@@ -1298,6 +1298,13 @@ def video(
 
         def run_job(job: EpisodeJob) -> bool:
             nonlocal done
+            # pool workers are NOT the run thread: rename them to the run tag
+            # so their progress reports and log lines are attributed to this
+            # run (progress.report and the server's run-log filter both key on
+            # the thread name). Without this the per-episode reports never
+            # reached the UI - the bar sat at 0/N for the whole video workflow.
+            if run_id is not None:
+                threading.current_thread().name = f"run-{run_id}"
             # cancelled run: skip the generator call, count the episode as done
             if _aborting():
                 with done_lock:
