@@ -102,10 +102,14 @@ def test_unload_posts_to_root_with_bearer(monkeypatch):
     ok = llm_tools.unload(LlmConfig(base_url="http://localhost:8080/v1"))
     assert ok
     request, kwargs = calls[0]
-    assert request.full_url == "http://localhost:8080/unload"
+    # /unload lives on the root and, per Strata's docs, takes ?wait=N so a
+    # running request yields 409-free once its turn finishes
+    assert request.full_url.startswith("http://localhost:8080/unload")
+    assert f"wait={llm_tools.UNLOAD_WAIT_SECONDS}" in request.full_url
     assert request.get_method() == "POST"
+    assert request.get_header("Content-type") == "application/json"
     assert request.get_header("Authorization") == "Bearer test"  # DEFAULT_LLM_API_KEY
-    assert kwargs["timeout"] > 0
+    assert kwargs["timeout"] > llm_tools.UNLOAD_WAIT_SECONDS
 
 
 def test_unload_never_raises(monkeypatch):

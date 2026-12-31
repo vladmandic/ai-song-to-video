@@ -84,22 +84,35 @@ def server_root(base_url: str) -> str:
     return root
 
 
+UNLOAD_WAIT_SECONDS = 120  # how long /unload?wait=N may wait for a running request
+
+
 def unload(llm: LlmConfig) -> bool:
     """Best-effort POST /unload to the LLM server so it releases its weights.
 
     Servers expose /unload on the root (not under /v1); it forwards QUIT to
     the engine, freeing VRAM/pinned RAM while the HTTP listener stays up.
+    Contract (Strata docs/DETAILS.md, "Sharing the GPU with other programs"):
+    the request needs Content-Type: application/json, and /unload answers 409
+    while a request is running - with ``?wait=N`` it waits up to N seconds
+    for the in-flight turn instead. Unloading is also transient by design:
+    the next prompt reloads the weights (seconds while the model files sit
+    in the OS file cache), so callers must unload right before the render,
+    not once and done.
     Never raises: a failed unload only means the render will contend for
     memory, so callers log and continue either way.
     """
-    url = f"{server_root(llm.base_url)}/unload"
+    url = f"{server_root(llm.base_url)}/unload?wait={UNLOAD_WAIT_SECONDS}"
     request = Request(url, method="POST")
+    # servers gate /unload on a JSON content type even for an empty body
+    # (Strata's BaseHTTP-based server answers 415 Unsupported Media Type without it)
+    request.add_header("Content-Type", "application/json")
     if llm.api_key:
         request.add_header("Authorization", f"Bearer {llm.api_key}")
     try:
-        with urlopen(request, timeout=60) as response:
+        with urlopen(request, timeout=UNLOAD_WAIT_SECONDS + 30) as response:
             status = getattr(response, "status", "?")
-            log.info("llm unload accepted by %s (HTTP %s)", url, status)
+            log.info("llm weights released by %s (HTTP %s)", url, status)
             return True
     except OSError as exc:  # URLError and HTTPError are both OSError subclasses
         log.warning("llm unload request to %s failed (%s); the render will contend for memory", url, exc)

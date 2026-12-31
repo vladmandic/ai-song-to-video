@@ -1891,7 +1891,6 @@ def _install_access_log() -> None:
     # lines per call ("HTTP Response: GET 200", "request_id: None") - those
     # inherit root DEBUG unless clamped on the openai logger itself.
     for noisy in (
-        "httpx",
         "httpcore",
         "httpcore2",
         "asyncio",
@@ -1909,6 +1908,12 @@ def _install_access_log() -> None:
     # the openai SDK ships a forked httpx under its own "httpx2" logger name;
     # "httpx" above does not match it, so its per-request "HTTP Request: GET
     # ... 200 OK" INFO line lands in socials.log on every /health ping
+    # the openai SDK ships a forked httpx under its own "httpx2" logger name;
+    # "httpx" does not match it, so both forks are pinned to WARNING: at INFO
+    # their per-request "HTTP Request: GET ... 200 OK" line floods socials.log
+    # (the tela serve daemon health-poll alone fires twice a second). Workflows
+    # log their own meaningful lines, so the wire summaries add nothing.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("openai").setLevel(logging.WARNING)
 

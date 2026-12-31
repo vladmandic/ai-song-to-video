@@ -233,3 +233,29 @@ class TestLocalRerenderIdentity:
         assert entry.url is None
         assert entry.credits is None
         assert entry.wire_response == ""
+
+
+class TestServeServer:
+    def test_start_reports_early_exit_with_code(self, monkeypatch: pytest.MonkeyPatch):
+        """A daemon that dies at boot must raise TelaError with its exit code.
+
+        Regression: close() nulls _proc, so reading the returncode after it
+        used to raise AttributeError and mask the real failure.
+        """
+
+        class _DeadProc:
+            returncode = 3
+
+            def poll(self):
+                return 3
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 3
+
+        monkeypatch.setattr(tela.subprocess, "Popen", lambda *args, **kwargs: _DeadProc())
+        server = tela.ServeServer(_cfg())
+        with pytest.raises(tela.TelaError, match=r"exited early \(code 3\)"):
+            server.start()

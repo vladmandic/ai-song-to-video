@@ -70,7 +70,9 @@ FIXED_ARGS: tuple[tuple[str, ...], ...] = (
     ("--spectral", _OFF),
     ("--cuda-graph", _OFF),
     ("--encode-cache", _ON),
-    ("--strict-fastpath", _ON),
+    # no --strict-fastpath: tela 0.6.3 fail-closes on benign degradation
+    # (heap_parks/ensure_vram + cudaHostRegister fallback) that every render
+    # hits on a 24 GiB card - the DiT and the text encoder cannot stay resident
     ("--ref-cache", "auto"),
     ("--sampler", "er_sde"),
     ("--video-codec", "h264_nvenc"),
@@ -282,7 +284,7 @@ def build_serve_command(cfg: Any, host: str, port: int) -> list[str]:
         ("--spectral", _OFF),
         ("--cuda-graph", _OFF),
         ("--encode-cache", _ON),
-        ("--strict-fastpath", _ON),
+        # --strict-fastpath intentionally absent: see FIXED_ARGS above
         ("--ref-cache", "auto"),
         ("--sampler", "er_sde"),
         ("--video-codec", "h264_nvenc"),
@@ -374,13 +376,16 @@ class ServeServer:
         )
         self._client = httpx.Client(base_url=self.base_url, timeout=httpx.Timeout(120.0))
         deadline = time.monotonic() + SERVE_READY_TIMEOUT
+        proc = self._proc
         while True:
-            if self._proc.poll() is not None:
-                # capture BEFORE close(): close() drops the log handle, and the
-                # daemon's own output is the only clue why it died
+            if proc.poll() is not None:
+                # capture BEFORE close(): close() drops the log handle (and
+                # nulls self._proc), and the daemon's own output is the only
+                # clue why it died
+                code = proc.returncode
                 tail = self._log_tail()
                 self.close()
-                raise TelaError(f"tela serve exited early (code {self._proc.returncode}): {tail}")
+                raise TelaError(f"tela serve exited early (code {code}): {tail}")
             try:
                 health = self._client.get("/health").json()
             except (httpx.HTTPError, ValueError):

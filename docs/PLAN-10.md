@@ -20,6 +20,20 @@ completion, mp4 downloaded, job deleted); `render` keeps the original
 per-episode `tela render` flow. Wired through `app/tela.py` (ServeServer),
 `app/video.py`, init/API/server plumbing, and the web UI provider panels.
 
+Follow-up (2026-12-31): tela 0.6.1 -> 0.6.3 + three serve-mode fixes.
+(1) `ServeServer.start()` read the daemon's exit code after `close()` had
+nulled `_proc`, masking boot failures as `'NoneType' object has no
+attribute 'returncode'`; the code is now captured before close.
+(2) `llm.unload()` posted without `Content-Type`, so the strata server
+answered `415` and never released VRAM (tela serve then died at boot on
+"GPU out of memory"); the header is now sent.
+(3) `--strict-fastpath on` was dropped from the fixed flags: tela 0.6.3
+fail-closes on benign degradation (`heap_parks`/`ensure_vram` +
+`cudaHostRegister` fallback) that every render hits on a 24 GiB card.
+Also: the httpx logger is pinned to WARNING in the server so the serve
+health-poll no longer floods socials.log. End-to-end verified with a real
+e01 render through ServeServer on 0.6.3.
+
 Follow-up (2026-12-29): the local `model` and `lora` fields became
 dropdowns of the safetensors in the model folder's `diffusion_models/` and
 `loras/` subfolders. New `GET /api/v1/tela/models?models_dir=…` endpoint
@@ -39,5 +53,11 @@ the local backend AND the project's LLM endpoint host is local
 `/unload` on the LLM server root (new `llm_tools.unload`/
 `is_local_endpoint`/`server_root` helpers) right before rendering, so
 the LLM releases its weights and does not compete with tela for VRAM.
+Follow-up (2026-12-31): the unload matches Strata's documented GPU-sharing
+contract (its docs/DETAILS.md): `?wait=120` so an in-flight request yields
+instead of answering 409 (which silently lost the unload), a JSON
+Content-Type (Strata 415s without it), and the docstring records that the
+unload is transient by design - the next prompt reloads the weights from
+the OS file cache, so the guard fires right before each render batch.
 Best-effort: a failed unload only logs and the render proceeds (covers
 both `tela_mode` serve and render, server runs and CLI alike).
