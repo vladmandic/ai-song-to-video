@@ -540,7 +540,7 @@ def generate_season_summary(
     if out.is_file() and not force:
         cached = _load_optional_json(out)
         if cached:
-            log.info('reuse file="%s" (--force to redo)', out.name)
+            log.info('reuse file="%s"', out.name)
             return cached
     parts = [
         *hints_directive(cfg),
@@ -593,7 +593,7 @@ def generate_episode_summary(
     if out.is_file() and not force:
         cached = _load_optional_json(out)
         if cached:
-            log.info('reuse file="%s" (--force to redo)', out.name)
+            log.info('reuse file="%s"', out.name)
             return cached
     duration = float(episode["end"]) - float(episode["start"])
     parts = [
@@ -1205,6 +1205,7 @@ def prompts(
     done = 0
     progress.begin(steps, "prompts")
     failures = 0
+    did_work = False  # any prompt generated; an all-skipped pass exits EXIT_REUSED
     # sequential episode loop: the story must evolve, so each episode is
     # told where the previous ones left off (condensed) and what number it
     # is in the season; prior guides stay in-memory only
@@ -1238,7 +1239,7 @@ def prompts(
                     # regenerate so the prompts never stay coherently stale
                     log.info('regenerating stale prompt file="%s" (episode moved)', out.name)
                 else:
-                    log.info('skip existing file="%s" (--force to redo)', out.name)
+                    log.info('skip existing file="%s"', out.name)
                     done += 1
                     progress.report(done, steps, f"{episode_id} skipped")
                     continue
@@ -1279,6 +1280,7 @@ def prompts(
                 cuts=cuts,
                 character_pct=character_pct,
             )
+            did_work = True
             if dry_run:
                 log.info('=== "%s" ===\n%s', out.name, text)
                 done += 1
@@ -1303,7 +1305,7 @@ def prompts(
         log.error(msg)
         return 1
     log.info("prompts complete for %s/%s (%d episodes)", account, season, len(ctx.episodes))
-    return 0
+    return config.EXIT_REUSED if not did_work else 0
 
 
 def build_parser() -> argparse.ArgumentParser:

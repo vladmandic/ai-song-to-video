@@ -27,6 +27,7 @@ function status(over: Partial<SeasonStatus> = {}): SeasonStatus {
     mode: "audio",
     story_total_duration: 0,
     episode_duration: 0,
+    episode_count: 0,
     episodes: [],
     image_analysis: {},
     images: [],

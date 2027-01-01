@@ -26,6 +26,10 @@ from typing import Any
 from uuid import uuid4
 
 CONFIG_VERSION = 1
+# workflow exit codes: 0 = did work, EXIT_REUSED = everything was already done
+# (nothing generated - the server records the run as succeeded with a
+# "reused" note), anything else = failed. Partial reuse still counts as work.
+EXIT_REUSED = 2
 DEFAULT_PROJECT_ROOT = "project"
 DEFAULT_LLM_BASE_URL = "http://localhost:8080"
 # secret VALUE fallback; the env var NAME default lives in DEFAULT_LLM_API_KEY_ENV
@@ -423,6 +427,10 @@ def load_season_config(root: Path, account: str, season: str) -> SeasonConfig:
     extra = {k: v for k, v in data.items() if k in known and k not in reserved}
     if "prompt_hints" not in extra and isinstance(data.get("theme"), str):
         extra["prompt_hints"] = data["theme"]  # pre-rename config.json compat
+    # the project-level defaults fill every defaults-managed key this season
+    # config does not set (hand-edited configs, future keys); the season's own
+    # values always win over defaults.json, which wins over the hardcoded ones
+    extra = {**default_season_values(root), **extra}
     _validate_season_fields(path, extra)
     return SeasonConfig(
         account=account,
@@ -431,6 +439,89 @@ def load_season_config(root: Path, account: str, season: str) -> SeasonConfig:
         path=path,
         **extra,
     )
+
+
+# ---------------------------------------------------------------------------
+# project-level defaults (project/defaults.json): the "set default" targets of
+# the new-project form's provider/tweaks sections and the dlss/watermark tabs.
+# Merge order for every season config: hardcoded DEFAULT_* < defaults.json <
+# the season config on disk. Keys are filtered to DEFAULTS_KEYS on read/write.
+# ---------------------------------------------------------------------------
+
+PROVIDER_DEFAULT_KEYS = (
+    "provider",
+    "provider_model",
+    "resolution",
+    "aspect_ratio",
+    "video_backend",
+    "tela_mode",
+    "tela_models_dir",
+    "tela_checkpoint",
+    "tela_lora",
+    "tela_width",
+    "tela_height",
+    "tela_steps",
+    "tela_spark",
+    "tela_upscaler",
+    "tela_extra_args",
+)
+TWEAKS_DEFAULT_KEYS = (
+    "text_share_min",
+    "text_share_max",
+    "cuts_min",
+    "cuts_max",
+    "character_min",
+    "character_max",
+)
+DLSS_DEFAULT_KEYS = (
+    "dlss_ops",
+    "dlss_vsr_scale",
+    "dlss_fg_factor",
+    "dlss_nr_intensity",
+    "dlss_nr_colour",
+    "dlss_nr_local_tone",
+    "dlss_nr_skin_structure",
+)
+# the watermark IMAGE stays per-season (its file lives in the season's image/
+# dir); only the burn placement options are defaults-managed
+WATERMARK_DEFAULT_KEYS = (
+    "watermark_enabled",
+    "watermark_position",
+    "watermark_scale",
+    "watermark_opacity",
+    "watermark_padding",
+)
+DEFAULTS_KEYS = PROVIDER_DEFAULT_KEYS + TWEAKS_DEFAULT_KEYS + DLSS_DEFAULT_KEYS + WATERMARK_DEFAULT_KEYS
+
+
+def defaults_path(root: Path) -> Path:
+    return root / "defaults.json"
+
+
+def load_defaults(root: Path) -> dict[str, Any]:
+    """Stored defaults.json overrides (empty when absent); wrong keys dropped."""
+    path = defaults_path(root)
+    if not path.is_file():
+        return {}
+    data = load_json(path)
+    return {k: v for k, v in data.items() if k in DEFAULTS_KEYS}
+
+
+def default_season_values(root: Path) -> dict[str, Any]:
+    """Effective defaults for every defaults-managed key: the hardcoded
+    SeasonConfig values with the stored defaults.json overrides on top."""
+    base = asdict(SeasonConfig())
+    values = {key: base[key] for key in DEFAULTS_KEYS}
+    values.update(load_defaults(root))
+    return values
+
+
+def save_defaults(root: Path, updates: dict[str, Any]) -> None:
+    """Merge updates into defaults.json (atomic); unknown keys are dropped."""
+    path = defaults_path(root)
+    data = load_json(path) if path.is_file() else {}
+    data.update({k: v for k, v in updates.items() if k in DEFAULTS_KEYS})
+    save_json(path, data)
 
 
 def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:

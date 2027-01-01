@@ -17,6 +17,7 @@ import json
 import logging
 import mimetypes
 import os
+import platform
 import shutil
 import subprocess
 import threading
@@ -119,11 +120,15 @@ def _run_workflow(registry: RunRegistry, request: Request, run: models.RunStatus
                 registry.update(run.id, "failed", "cancelled by user")
                 raise progress.Aborted(f"run {run.id} cancelled before start")
             code = _invoke(body.workflow, root, run.account, run.season, body)
-            final_status = "succeeded" if code == 0 else "failed"
+            # EXIT_REUSED: every step was already done (nothing generated) -
+            # still a success, recorded with a "reused" note for the UI
+            reused = code == config.EXIT_REUSED
+            final_status = "succeeded" if code in (0, config.EXIT_REUSED) else "failed"
             registry.update(
                 run.id,
                 final_status,
-                "" if code == 0 else f"exit code {code}",
+                "" if final_status == "succeeded" else f"exit code {code}",
+                "reused" if reused else "",
             )
         # workflow errors surface through the run record
         # pylint: disable-next=broad-exception-caught
@@ -273,6 +278,37 @@ def _safe_child(base: Path, *parts: str) -> Path:
         msg = f"path escapes season directory: {'/'.join(parts)}"
         raise HTTPException(status_code=400, detail=msg)
     return resolved
+
+
+def _open_in_file_manager(path: Path) -> None:
+    """Open a directory in the desktop file manager, detached from the server.
+
+    Windows spawns `start` (opens Explorer; `os.startfile` is Windows-only and
+    unresolvable for the type checkers); WSL prefers `wslview` (falls back to
+    `wsl-open`) so the path opens inside the Windows file manager instead of
+    a desktop browser; macOS uses `open`; plain Linux uses `xdg-open`
+    (honours the user's default file manager). Servers without a desktop
+    simply log the failure.
+    """
+    system = platform.system()
+    if system == "Windows":
+        command = ["cmd", "/c", "start", "", str(path)]
+    elif system == "Darwin":
+        command = ["open", str(path)]
+    elif "microsoft-standard-WSL2" in platform.uname().release:
+        opener = "wslview" if shutil.which("wslview") is not None else "wsl-open"
+        command = [opener, str(path)]
+    else:
+        command = ["xdg-open", str(path)]
+    try:
+        subprocess.Popen(  # pylint: disable=consider-using-with
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        log.warning("file manager open failed for %s: %s", path, exc)
 
 
 def _optional_json(path: Path) -> dict[str, Any]:
@@ -456,29 +492,47 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 continue  # underscore-prefixed accounts are hidden unless serve --all
             bases.append(base)
 
-        # image decoding is blocking file work: batch it into one thread
-        def _tints() -> list[str]:
+        # image decoding + video-dir globs are blocking file work: one thread
+        def _meta() -> list[tuple[str, int]]:
             out = []
             for base in bases:
                 image = _character_image(base, root)
-                out.append(_character_tint_cached(image) if image else "")
+                tint = _character_tint_cached(image) if image else ""
+                # delivered final videos: every mp4 in a season's video/ dir
+                finals = sum(len(list(season.glob("video/*.mp4"))) for season in (b.parent for b in base.glob("*/config.json")))
+                out.append((tint, finals))
             return out
 
-        tints = await asyncio.to_thread(_tints)
+        meta = await asyncio.to_thread(_meta)
         return [
             {
                 "account": base.name,
                 "path": str(base),
                 "character": _account_character(base),
                 "tint": tint,
+                "final_videos": finals,
             }
-            for base, tint in zip(bases, tints, strict=True)
+            for base, (tint, finals) in zip(bases, meta, strict=True)
         ]
 
     @app.post(f"{API_PREFIX}/projects", response_model=models.MessageResponse)
     async def list_or_create(body: dict[str, Any]) -> models.MessageResponse:
         del body
         return models.MessageResponse(message="use POST /projects/{account}/init to create seasons")
+
+    @app.post(f"{API_PREFIX}/projects/{{account}}/reveal", response_model=models.MessageResponse)
+    async def reveal_project(account: str) -> models.MessageResponse:
+        """Open the account's project directory in the desktop file manager
+        (the homepage card's path row calls this)."""
+        try:
+            account_name = config.validate_name(account, "account")
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        base = Path(app.state.project_root) / account_name
+        if not base.is_dir():
+            raise HTTPException(status_code=404, detail=f"account not found: {account_name}")
+        await asyncio.to_thread(_open_in_file_manager, base)
+        return models.MessageResponse(message=f"opened {base}")
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/character")
     async def get_character(account: str) -> FileResponse:
@@ -575,7 +629,8 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             # than failing the whole list
             with contextlib.suppress(ConfigError, OSError, ValueError):
                 mode = config.load_season_config(Path(app.state.project_root), account, season).mode
-            rows.append(models.SeasonSummary(id=season, mode=mode))
+            has_final = next((cfg_path.parent / "video").glob("*.mp4"), None) is not None
+            rows.append(models.SeasonSummary(id=season, mode=mode, has_final_video=has_final))
         return rows
 
     @app.get(f"{API_PREFIX}/seasons/active", response_model=list[models.RunStatus])
@@ -889,7 +944,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             code = await asyncio.to_thread(init_module.main, argv)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if code != 0:
+        if code not in (0, config.EXIT_REUSED):
             raise HTTPException(status_code=400, detail="init failed (see server log)")
         return models.MessageResponse(message=f"initialized {account}/{body.season}")
 
@@ -1041,6 +1096,30 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         await asyncio.to_thread(config.save_config, path, data)
         return models.MessageResponse(message=f"updated {account}/{season} config")
 
+    @app.get(f"{API_PREFIX}/defaults")
+    async def get_defaults() -> dict[str, Any]:
+        """Effective project defaults: the hardcoded SeasonConfig values with
+        the defaults.json overrides on top. These are the "set default" and
+        "reset" targets of the new-project form and the dlss/watermark tabs."""
+        return config.default_season_values(Path(app.state.project_root))
+
+    @app.put(f"{API_PREFIX}/defaults", response_model=models.MessageResponse)
+    async def put_defaults(body: models.DefaultsRequest) -> models.MessageResponse:
+        root = Path(app.state.project_root)
+        updates = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+        # pylint: disable=protected-access
+        try:
+            # validate the MERGED view: the tweaks min<=max pairs are
+            # cross-field, so a one-sided edit must 400 here
+            config._validate_season_fields(
+                config.defaults_path(root),
+                {**config.default_season_values(root), **updates},
+            )
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await asyncio.to_thread(config.save_defaults, root, updates)
+        return models.MessageResponse(message="updated defaults")
+
     @app.get(f"{API_PREFIX}/settings")
     async def get_settings() -> dict[str, Any]:
         """Project llm + compute + codec config as stored on disk (env overrides win)."""
@@ -1174,6 +1253,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         season_mode = "audio"
         story_total_duration = 0.0
         episode_duration = 0.0
+        episode_count = 0
         try:
             season_cfg = config.load_season_config(Path(app.state.project_root), account, season)
             dlss_options = dlss_tools.dlss_options(season_cfg)
@@ -1181,6 +1261,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             season_mode = season_cfg.mode
             story_total_duration = season_cfg.story_total_duration
             episode_duration = season_cfg.episode_duration
+            episode_count = season_cfg.episode_count
         except (ConfigError, OSError, ValueError):
             dlss_options = None
         if episodes_path.is_file():
@@ -1268,6 +1349,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             mode=season_mode,
             story_total_duration=story_total_duration,
             episode_duration=episode_duration,
+            episode_count=episode_count,
             episodes=episodes,
             image_analysis=image_analysis,
             images=images,
@@ -1330,6 +1412,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             workflow=item["workflow"],
             status=item["status"],
             error=item["error"],
+            note=item["note"],
             run_id=item["run_id"],
         )
 
@@ -1365,6 +1448,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 final = registry.runs[run.id]
                 item["status"] = final.status
                 item["error"] = final.error
+                item["note"] = final.note
                 # free the season's busy flag once nothing else waits on it
                 season_key = (account, season)
                 if not _queue_holds(season_key):
@@ -1401,6 +1485,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 "workflow": body.options.workflow,
                 "status": "pending",
                 "error": "",
+                "note": "",
                 "run_id": "",
                 "options": body.options.model_dump(),
             }

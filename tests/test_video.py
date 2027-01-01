@@ -1150,7 +1150,8 @@ class TestCaptionStaleness:
             raise AssertionError("chat must not run for a matching sidecar")
 
         monkeypatch.setattr(caption_module.llm_tools, "chat", _boom)
-        assert caption_module.captions(tmp_path, "acc", "s01", force=False) == 0
+        # the only episode was reused: EXIT_REUSED
+        assert caption_module.captions(tmp_path, "acc", "s01", force=False) == caption_module.config.EXIT_REUSED
         assert "cached" in (prompt.parent / "s01-e01.caption.txt").read_text(encoding="utf-8")
 
     def test_stale_sidecar_regenerates(self, tmp_path, monkeypatch):
@@ -1174,7 +1175,8 @@ class TestCaptionStaleness:
             raise AssertionError("chat must not run without a sidecar")
 
         monkeypatch.setattr(caption_module.llm_tools, "chat", _boom)
-        assert caption_module.captions(tmp_path, "acc", "s01", force=False) == 0
+        # the only episode was reused: EXIT_REUSED
+        assert caption_module.captions(tmp_path, "acc", "s01", force=False) == caption_module.config.EXIT_REUSED
 
     def test_llm_failure_isolated(self, tmp_path, monkeypatch):
         self._setup(tmp_path)

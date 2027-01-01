@@ -194,6 +194,7 @@ def finalize(
         raise ConfigError(msg)
 
     manifest = video_tools.load_manifest(dirs)
+    did_work = False  # any burn/mux/concat generated; an all-reused pass exits EXIT_REUSED
     # 7a watermark pass: burns the configured watermark into every raw render
     # BEFORE the mux/compress plan, so a re-burn re-runs finalize and a
     # disabled watermark leaves untouched raws alone
@@ -211,12 +212,15 @@ def finalize(
                 # an actual change under a delivered entry re-arms compress,
                 # so unchanged runs never rewrite every final video
                 was_watermarked = watermark_tools.episode_watermarked(dirs, wm_options, entry.file)
+                burned = watermark_tools.watermark_episode(cfg, dirs, episode, force)
+                if burned:
+                    did_work = True
                 # re-arm ANY non-manual entry, not only fully-compressed ones:
                 # a --no-compress ("skipped") or retry-pending entry also
                 # carries a delivered video the re-burn must replace (is_final
                 # would otherwise skip it forever); only user-placed ("manual")
                 # artifacts are left alone
-                if watermark_tools.watermark_episode(cfg, dirs, episode, force) and entry.compress != "manual" and not was_watermarked and not force:
+                if burned and entry.compress != "manual" and not was_watermarked and not force:
                     entry.compress = "pending"
                     entry.compress_error = ""
             # one bad episode must not abort the season here either: the
@@ -232,7 +236,7 @@ def finalize(
             continue
         finished = dirs["video"] / entry.file if entry.file else dirs["video"] / video_tools.video_name(cfg, episode)
         if not needs_finalize(entry, finished, force):
-            log.info("%s: already finalized (skip; --force to redo)", episode)
+            log.info("%s: already finalized (skip)", episode)
             continue
         todo.append((episode, entry))
 
@@ -262,6 +266,8 @@ def finalize(
         ok = entry.compress in ("done", "skipped")
         if not ok:
             failures += 1
+        else:
+            did_work = True
         progress.report(done, steps, f"{episode} {'done' if ok else 'failed'}")
     if failures:
         log.error(
@@ -270,9 +276,9 @@ def finalize(
             len(todo),
         )
         return 1
-    video_tools.maybe_concat_full(cfg, dirs, manifest, episodes, preview=False, force=force)
+    concat_worked = video_tools.maybe_concat_full(cfg, dirs, manifest, episodes, preview=False, force=force)
     progress.report(steps, steps, "full video")
-    return 0
+    return config.EXIT_REUSED if not (did_work or concat_worked) else 0
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -143,7 +143,7 @@ class RunRegistry:
                 self._save()
             return count
 
-    def update(self, run_id: str, status: str, error: str = "") -> None:
+    def update(self, run_id: str, status: str, error: str = "", note: str = "") -> None:
         with self._lock:
             run = self.runs.get(run_id)
             if run is None:
@@ -153,6 +153,8 @@ class RunRegistry:
             # trigger resumes lost runs, so their late outcome is meaningless)
             if run.status == "lost" or (run.status == "failed" and run.error == "cancelled by user"):
                 return
+            if note:
+                run.note = note
             if status in ("succeeded", "failed", "lost"):
                 self._terminal(run, status, error)
             else:

@@ -282,9 +282,9 @@ def madmom(root: Path, account: str, season: str, force: bool) -> int:
     sha = song_sha(song)
     progress.begin(1, "madmom")
     if artifact_is_fresh(path, song, force):
-        log.info('reusing madmom artifact="%s" (song sha matches; --force to redo)', MADMOM_PATH)
+        log.info('reusing madmom artifact="%s" (song sha matches)', MADMOM_PATH)
         progress.report(1, 1, "cached")
-        return 0
+        return config.EXIT_REUSED
     log.info("madmom: song=%s duration-probe skipped (submodule resamples)", song.name)
     log.info("madmom: analyzing (rnn+dbn beat tracking is the slow path)")
     artifact = run_analysis(song)

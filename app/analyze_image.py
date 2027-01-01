@@ -2,7 +2,9 @@
 
 Feeds image/char-*.jpg (required) and image/style-*.jpg (optional) to the
 vision LLM; writes image/analysis/character.json (series bible + separate
-short character-description for PixVerse) and image/analysis/style.json.
+short character-description for PixVerse), image/analysis/style.json and
+image/analysis/safety.json (the SFW/NSFW check: 0-100 score + rating +
+reason over every season image).
 Each artifact gets a `<name>.sha` sidecar recording the sha256 of the images
 it was built from, so replacing, editing or removing an image invalidates it.
 Usage: `python -m app.analyze_image` or `socials image`.
@@ -34,6 +36,15 @@ STYLE_SYSTEM = (
     " strict JSON only, no prose. Keys: style (string), palette (array of"
     " colors), lighting (string), mood (string), rendering (string)."
 )
+SAFETY_SYSTEM = (
+    "You are a content-safety reviewer for an episodic music video that ships"
+    " to public social accounts. Judge how revealing/explicit every attached"
+    " image is, as a whole. Reply with strict JSON only, no prose. Keys:"
+    " safety (object: score - integer 0-100 where 100 is fully safe/SFW and"
+    ' 0 is fully explicit; rating - one of "safe", "suggestive", "nsfw";'
+    " reason - one short sentence explaining the rating, naming what in the"
+    " images drove it)."
+)
 
 
 def validate_character(data: Any) -> dict[str, Any]:
@@ -61,6 +72,38 @@ def validate_style(data: Any) -> dict[str, Any]:
             raise ValueError(msg)
     if not isinstance(data.get("palette"), list) or not data["palette"]:
         msg = "style analysis missing non-empty list 'palette'"
+        raise ValueError(msg)
+    return data
+
+
+def _as_score(data: Any) -> int:
+    """Strict int score check: bools and floats fail, out-of-range fails."""
+    if isinstance(data, bool) or not isinstance(data, int):
+        msg = f"safety score must be an integer: {data!r}"
+        raise ValueError(msg)
+    if not 0 <= data <= 100:
+        msg = f"safety score out of range: {data}"
+        raise ValueError(msg)
+    return data
+
+
+def validate_safety(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        msg = "safety analysis must be a JSON object"
+        raise ValueError(msg)
+    safety = data.get("safety")
+    if not isinstance(safety, dict):
+        msg = "safety analysis missing object 'safety'"
+        raise ValueError(msg)
+    if "score" not in safety:
+        msg = "safety analysis missing 'safety.score'"
+        raise ValueError(msg)
+    safety["score"] = _as_score(safety["score"])
+    if safety.get("rating") not in ("safe", "suggestive", "nsfw"):
+        msg = f"invalid safety rating: {safety.get('rating')!r}"
+        raise ValueError(msg)
+    if not isinstance(safety.get("reason"), str) or not safety["reason"]:
+        msg = "safety analysis missing string 'safety.reason'"
         raise ValueError(msg)
     return data
 
@@ -132,12 +175,15 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     project = config.load_project_config(root)
 
     character_path = dirs["image_analysis"] / "character.json"
-    steps = 2  # character analysis + style analysis
+    safety_path = dirs["image_analysis"] / "safety.json"
+    all_images = char_images + style_images
+    steps = 3  # character analysis + safety check + style analysis
     done = 0
+    did_work = False  # any generated/re-written artifact; all-reused exits EXIT_REUSED
     progress.begin(steps, "image analysis")
     fresh = not force and analysis_is_fresh(character_path, char_images)
     if fresh:
-        log.info("reusing %s (--force to redo)", character_path.name)
+        log.info("reusing %s", character_path.name)
         done += 1
         progress.report(done, steps, "character reused")
     else:
@@ -156,6 +202,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
         config.save_json(character_path, character)
         record_sources(character_path, char_images)
         log.info('character saved: file="%s"', character_path)
+        did_work = True
         done += 1
         progress.report(done, steps, "character analysis")
 
@@ -165,18 +212,45 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
         if isinstance(character, dict) and character.get("name") != cfg.character_name:
             character["name"] = cfg.character_name
             config.save_json(character_path, character)
+            did_work = True
             log.info('character name from config: name="%s"', cfg.character_name)
+
+    # safety check over every season image: scores the set 0-100 and rates it
+    # safe/suggestive/nsfw for the social delivery target
+    fresh_safety = not force and analysis_is_fresh(safety_path, all_images)
+    if fresh_safety:
+        log.info("reusing %s", safety_path.name)
+        done += 1
+        progress.report(done, steps, "safety reused")
+    else:
+        safety = llm_tools.chat_json(
+            project.llm,
+            SAFETY_SYSTEM,
+            "Judge how safe these images are for an SFW public social feed.",
+            validate=validate_safety,
+            images=all_images,
+            capture=dirs["image_analysis"],
+        )
+        config.save_json(safety_path, safety)
+        record_sources(safety_path, all_images)
+        rating = safety["safety"]["rating"]
+        log.info('safety saved: rating="%s" file="%s"', rating, safety_path)
+        did_work = True
+        done += 1
+        progress.report(done, steps, "safety analysis")
 
     style_path = dirs["image_analysis"] / "style.json"
     if not style_images:
         log.info("no style images (style-*); skipping style analysis")
-        return 0
+        # the bar always reaches its total: report the skipped style step
+        progress.report(steps, steps, "style skipped")
+        return config.EXIT_REUSED if not did_work else 0
     fresh_style = not force and analysis_is_fresh(style_path, style_images)
     if fresh_style:
-        log.info("reusing %s (--force to redo)", style_path.name)
+        log.info("reusing %s", style_path.name)
         done += 1
         progress.report(done, steps, "style reused")
-        return 0
+        return config.EXIT_REUSED if not did_work else 0
     style = llm_tools.chat_json(
         project.llm,
         STYLE_SYSTEM,
@@ -188,6 +262,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     config.save_json(style_path, style)
     record_sources(style_path, style_images)
     log.info('style saved: file="%s"', style_path)
+    did_work = True
     done += 1
     progress.report(done, steps, "style analysis")
     return 0

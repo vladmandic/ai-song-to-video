@@ -89,6 +89,7 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
     failures = 0
     steps = len(episode_ids)
     done = 0
+    did_work = False  # any caption generated; an all-skipped pass exits EXIT_REUSED
     progress.begin(steps, "captions")
     for episode_id in episode_ids:
         # a cancelled run stops here; no further captions are submitted
@@ -119,7 +120,7 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
             else:
                 stale = prompt_file.stat().st_mtime > out.stat().st_mtime
             if not stale:
-                log.info("skip existing %s (--force to redo)", out.name)
+                log.info("skip existing %s", out.name)
                 done += 1
                 progress.report(done, steps, f"{episode_id} skipped")
                 continue
@@ -144,6 +145,7 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
             # only, never the whole season loop
             out.write_text(text + "\n", encoding="utf-8")
             caption_sha_path(dirs["prompt"], cfg.season, episode_id).write_text(prompt_sha256(prompt_file) + "\n", encoding="utf-8")
+            did_work = True
         # a malformed prompt file or an unwritable directory fails this
         # episode only; the season continues like the other per-episode paths
         except (llm_tools.LlmError, ValueError, OSError) as exc:
@@ -158,7 +160,7 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
     if failures:
         log.error("%d caption(s) failed", failures)
         return 1
-    return 0
+    return config.EXIT_REUSED if not did_work else 0
 
 
 def _load_episodes(episodes_file: Path) -> list[str]:

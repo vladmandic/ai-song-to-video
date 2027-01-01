@@ -5,7 +5,7 @@ import os
 
 import pytest
 from app.analyze import snap_to_cuts, summarize_ebur128, validate_episodes, validate_insights
-from app.analyze_image import validate_character, validate_style
+from app.analyze_image import validate_character, validate_safety, validate_style
 from app.config import (
     CodecConfig,
     ConfigError,
@@ -473,8 +473,9 @@ def test_place_and_clean_removes_superseded_extension(tmp_path) -> None:
         return dst
 
     # keep_png re-places the png under its own name; the stale jpg is removed
-    placed = _place_and_clean(src, image_dir, "wm", passthrough, keep_png=True)
+    placed, moved = _place_and_clean(src, image_dir, "wm", passthrough, keep_png=True)
     assert placed.name == "wm-mark.png"
+    assert moved is True  # the artwork changed on disk
     assert (image_dir / "wm-mark.jpg").exists() is False  # superseded copy removed
     assert placed.exists()
 
@@ -496,8 +497,9 @@ def test_place_and_clean_cleans_for_an_externally_sourced_artwork(tmp_path) -> N
         dst.write_bytes(source.read_bytes())
         return dst
 
-    placed = _place_and_clean(src, image_dir, "char", passthrough, keep_png=True)
+    placed, moved = _place_and_clean(src, image_dir, "char", passthrough, keep_png=True)
     assert placed.name == "char-mark.png"
+    assert moved is True  # re-placed from outside, plus a stale duplicate dropped
     assert (image_dir / "char-mark.jpg").exists() is False
     assert src.exists()  # the uploaded original is never touched
 
@@ -538,6 +540,65 @@ def test_image_analysis_freshness_tracks_removals(tmp_path) -> None:
 
     # a missing artifact is never fresh
     assert analysis_is_fresh(analysis / "missing.json", [first]) is False
+
+
+def test_image_progress_reaches_total_without_style(tmp_path, monkeypatch) -> None:
+    """The no-style-images early return still reports the final step: the bar
+    must reach its total so the UI/run-log never hangs mid-chain."""
+    from types import SimpleNamespace
+
+    from app import analyze_image
+
+    image_dir = tmp_path / "image"
+    image_dir.mkdir()
+    analysis_dir = image_dir / "analysis"
+    analysis_dir.mkdir()
+    char_img = image_dir / "char-a.png"
+    char_img.write_bytes(b"a")
+    character = analysis_dir / "character.json"
+    character.write_text("{}", encoding="utf-8")
+    analyze_image.record_sources(character, [char_img])  # the character is fresh
+    safety = analysis_dir / "safety.json"
+    safety.write_text("{}", encoding="utf-8")
+    analyze_image.record_sources(safety, [char_img])  # the safety check is fresh
+
+    records: list[tuple[object, ...]] = []
+    monkeypatch.setattr(analyze_image.progress, "begin", lambda total, label="": records.append(("begin", total, label)))
+    monkeypatch.setattr(analyze_image.progress, "report", lambda done, total, label="": records.append((done, total, label)))
+    monkeypatch.setattr(analyze_image.config, "load_project_config", lambda root: None)
+    monkeypatch.setattr(analyze_image, "load_season_config", lambda root, account, season: SimpleNamespace(season=season, character_name=""))
+    monkeypatch.setattr(analyze_image, "season_dirs", lambda root, account, season: {"image": image_dir, "image_analysis": analysis_dir})
+    monkeypatch.setattr(analyze_image, "find_char_images", lambda d: [char_img])
+    monkeypatch.setattr(analyze_image, "find_style_images", lambda d: [])
+
+    # everything was reused (fresh character, no style images): EXIT_REUSED
+    assert analyze_image.analyze_image(tmp_path, "acc", "s01", False) == analyze_image.config.EXIT_REUSED
+    assert records[0] == ("begin", 3, "image analysis")
+    assert records[1] == (1, 3, "character reused")
+    assert records[2] == (2, 3, "safety reused")
+    assert records[-1] == (3, 3, "style skipped")  # the bar still reaches its total
+
+
+def test_validate_safety_shape_and_range() -> None:
+    """The safety check accepts a well-formed verdict and coerces nothing else."""
+    good = {"safety": {"score": 35, "rating": "nsfw", "reason": "revealing outfit and pose"}}
+    assert validate_safety(dict(good, safety=dict(good["safety"], score=100)))["safety"]["score"] == 100
+    assert validate_safety(dict(good, safety=dict(good["safety"], score=0)))["safety"]["rating"] == "nsfw"
+    bad = [
+        {"safety": {"score": "80", "rating": "safe", "reason": "x"}},  # non-int score
+        {"safety": {"score": 80.5, "rating": "safe", "reason": "x"}},  # float score
+        {"safety": {"score": True, "rating": "safe", "reason": "x"}},  # bool is not a score
+        {"safety": {"score": 101, "rating": "safe", "reason": "x"}},  # out of range
+        {"safety": {"score": 80, "rating": "spicy", "reason": "x"}},  # unknown rating
+        {"safety": {"score": 80, "rating": "safe"}},  # missing reason
+        {"safety": {"score": 80, "rating": "safe", "reason": ""}},  # empty reason
+        {"safety": 80},  # safety itself is not an object
+        {"safety": {"rating": "safe", "reason": "x"}},  # missing score
+        [],
+    ]
+    for data in bad:
+        with pytest.raises(ValueError):
+            validate_safety(data)
 
 
 def test_init_request_episodes_auto() -> None:

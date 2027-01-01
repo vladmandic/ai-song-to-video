@@ -86,17 +86,17 @@ _bars: dict[str, _Bar] = {}
 _bars_lock = threading.Lock()
 
 
-def _stop_bar(bar: _Bar) -> None:
+def _stop_bar(entry: _Bar) -> None:
     with contextlib.suppress(Exception):
-        bar.live.stop()
+        entry.live.stop()
 
 
 def _stop_all_bars() -> None:
     with _bars_lock:
         bars = list(_bars.values())
         _bars.clear()
-    for bar in bars:
-        _stop_bar(bar)
+    for entry in bars:
+        _stop_bar(entry)
 
 
 atexit.register(_stop_all_bars)
@@ -122,11 +122,14 @@ def _start_bar(total: int, label: str) -> None:
             BarColumn(),
             MofNCompleteColumn(),
             TimeElapsedColumn(),
+            # the trailing column carries the per-step label: the prefix stays
+            # the fixed step name for the whole run
+            TextColumn("{task.fields[note]}"),
             console=console,
         )
         live = Live(rp, console=console)
         live.start()
-        task = rp.add_task(label, total=total)
+        task = rp.add_task(label, total=total, note="")
         with _bars_lock:
             _bars[key] = _Bar(progress=rp, live=live, task=task)
     except Exception:  # pylint: disable=broad-exception-caught
@@ -134,13 +137,18 @@ def _start_bar(total: int, label: str) -> None:
 
 
 def _update_bar(done: int, total: int, label: str, fraction: float = 0.0) -> None:
-    """Advance the calling thread's bar, when it has one."""
-    bar = _bars.get(threading.current_thread().name)
-    if bar is None:
+    """Advance the calling thread's bar, when it has one.
+
+    The prefix is FIXED: it stays the step name given to ``begin()``. The
+    per-step label is appended at the END of the line (the ``note`` task
+    field of the trailing column) so the prefix never changes mid-run.
+    """
+    entry = _bars.get(threading.current_thread().name)
+    if entry is None:
         return
-    bar.done = done
+    entry.done = done
     with contextlib.suppress(Exception):
-        bar.progress.update(bar.task, completed=done + fraction, total=total, description=label)
+        entry.progress.update(entry.task, completed=done + fraction, total=total, note=label)
 
 
 def _current_run_id() -> str | None:

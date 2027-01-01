@@ -1,0 +1,23 @@
+<!-- The app's mark: the brand orb (blue -> violet, the same gradient pair the
+     topbar wordmark and the header button use) with a white music note.
+     Source of truth for the raster icons in this folder - regenerate them with
+     tmp/make_favicon.py after editing. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="g" x1="10%" y1="6%" x2="92%" y2="96%">
+      <stop offset="0%" stop-color="#2b7fff" />
+      <stop offset="55%" stop-color="#1668f0" />
+      <stop offset="100%" stop-color="#8b5cf6" />
+    </linearGradient>
+    <radialGradient id="sheen" cx="34%" cy="26%" r="62%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <circle cx="32" cy="32" r="31" fill="url(#g)" />
+  <circle cx="32" cy="32" r="31" fill="url(#sheen)" />
+  <!-- material design "music" note, centered -->
+  <g transform="translate(14 14) scale(1.5)" fill="#ffffff">
+    <path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z" />
+  </g>
+</svg>

@@ -197,7 +197,7 @@ def dlss_episode(
     record = _read_sidecar(sidecar)
     raw_sha = file_sha256(raw)
     if not force and record.get("options") == options and raw_sha == record.get("output_sha256"):
-        log.info("%s: already enhanced (skip; --force to redo)", episode)
+        log.info("%s: already enhanced (skip)", episode)
         return True
     # a render that changed under a record was replaced by a provider
     # re-render: the new bytes are the provider original now
@@ -254,7 +254,7 @@ def dlss_workflow(
     options = dlss_options(cfg)
     if not options["ops"]:
         log.info("dlss_ops is empty; the dlss step is disabled, nothing to do")
-        return 0
+        return config.EXIT_REUSED
     project_cfg = config.load_project_config(root)
     device = resolve_device(project_cfg.device)
     dirs = season_dirs(root, account, cfg.season)
@@ -284,10 +284,18 @@ def dlss_workflow(
     progress.begin(len(todo), "dlss")
     run_id = progress.current()
     failures = 0
+    did_work = False  # any episode enhanced now; an all-fresh pass exits EXIT_REUSED
     for done, episode in enumerate(todo, start=1):
         if run_id is not None and progress.cancelled(run_id):
             log.info("dlss run cancelled; stopping")
             return 0
+        # a fresh sidecar certifies the raw render: short-circuit here so the
+        # workflow can tell reuse apart from work (dlss_episode's own skip
+        # branch stays for direct callers)
+        if not force and episode_enhanced(dirs, options, video_tools.video_name(cfg, episode)):
+            log.info("%s: already enhanced (skip)", episode)
+            progress.report(done, len(todo), f"{episode} skipped")
+            continue
         try:
             enhanced = dlss_episode(cfg, dirs, episode, device, force)
         # one bad episode must not abort the season: unexpected errors are
@@ -303,10 +311,12 @@ def dlss_workflow(
         progress.report(done, len(todo), f"{episode} {'enhanced' if enhanced else 'missing'}")
         if not enhanced:
             failures += 1
+        else:
+            did_work = True
     if failures:
         log.error("%d of %d episode(s) failed", failures, len(todo))
         return 1
-    return 0
+    return config.EXIT_REUSED if not did_work else 0
 
 
 def build_parser() -> argparse.ArgumentParser:

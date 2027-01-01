@@ -8,6 +8,7 @@ Run standalone: `python -m app.init` or via `socials init`.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import shutil
 from collections.abc import Callable
@@ -149,7 +150,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _place_media(src: Path, dst: Path, convert: Callable[[Path, Path], Path]) -> Path:
+def _write_json_if_changed(path: Path, data: dict) -> bool:
+    """Write path with data when its content would differ; True when written.
+
+    init re-runs rewrite the same configs and episode plans every time;
+    comparing first keeps a no-op re-init observable as EXIT_REUSED
+    (nothing generated, per the workflow exit-code convention).
+    """
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
+        return False
+    config.save_json(path, data)
+    return True
+
+
+def _place_media(src: Path, dst: Path, convert: Callable[[Path, Path], Path]) -> tuple[Path, bool]:
+    """Place src at dst (converting through convert); returns (dst, moved).
+
+    moved=False means the file was already in place - no work was done."""
     if not src.is_file():
         msg = f"input file not found: {src}"
         raise ConfigError(msg)
@@ -157,10 +175,10 @@ def _place_media(src: Path, dst: Path, convert: Callable[[Path, Path], Path]) ->
     if _same_file(src, dst):
         # e.g. a file uploaded straight into its final season location
         log.info('file="%s" already in place; skipping', dst)
-        return dst
+        return dst, False
     log.info('converting file="%s" -> file="%s"', src, dst)
     convert(src, dst)
-    return dst
+    return dst, True
 
 
 def _normalized_media_name(src: Path, prefix: str, keep_png: bool = False) -> str:
@@ -180,19 +198,22 @@ def _normalized_media_name(src: Path, prefix: str, keep_png: bool = False) -> st
     return f"{prefix}-{base}{ext}"
 
 
-def _place_and_clean(src: Path, image_dir: Path, prefix: str, convert: Callable[[Path, Path], Path], keep_png: bool = False) -> Path:
+def _place_and_clean(src: Path, image_dir: Path, prefix: str, convert: Callable[[Path, Path], Path], keep_png: bool = False) -> tuple[Path, bool]:
     """Place src into image_dir under its canonical name, then drop a left-behind
     duplicate of the SAME artwork under the old extension convention (e.g. a
     `char-x.jpg` superseded by `char-x.png`) so one artwork never lingers as two
     images. The dedupe runs for sources from anywhere: a previously uploaded
-    duplicate living in image/ is just as stale as a left-behind one."""
+    duplicate living in image/ is just as stale as a left-behind one.
+
+    Returns (placed, moved): moved=False when nothing changed on disk."""
     dst = image_dir / _normalized_media_name(src, prefix, keep_png)
-    placed = _place_media(src, dst, convert)
+    placed, moved = _place_media(src, dst, convert)
     # stale duplicate of the placed artwork under another extension (e.g. a
     # left-behind watermark.jpg when the watermark is a watermark.png): same
     # stem, different extension. Files with other stems (char-old.jpg vs
     # char-new.png) are different artworks and stay.
     keep = {src.resolve(), placed.resolve()}
+    removed_stale = 0
     for stale in image_dir.iterdir():
         if stale.stem != placed.stem or stale.suffix.lower() == placed.suffix.lower():
             continue
@@ -202,7 +223,8 @@ def _place_and_clean(src: Path, image_dir: Path, prefix: str, convert: Callable[
             continue
         log.info('removing superseded upload file="%s"', stale)
         stale.unlink()
-    return placed
+        removed_stale += 1
+    return placed, moved or removed_stale > 0
 
 
 def _parse_episodes(raw: str) -> int | None:
@@ -227,7 +249,10 @@ def _same_file(a: Path, b: Path) -> bool:
         return False
 
 
-def initialize(args: argparse.Namespace) -> Path:
+def initialize(args: argparse.Namespace) -> int:
+    """Create/re-create the season. Returns the workflow exit code: 0 when
+    something changed on disk, `config.EXIT_REUSED` when a re-init left every
+    file byte-identical (nothing generated)."""
     root = Path(args.project_root)
     account = config.validate_name(args.account, "account")
     season = config.validate_season(args.season)
@@ -263,6 +288,7 @@ def initialize(args: argparse.Namespace) -> Path:
 
     dirs = season_dirs(root, account, season)
     season_config_path = dirs["base"] / "config.json"
+    did_work = False
     if season_config_path.exists():
         if not args.force:
             msg = f"season already exists: {season_config_path} (use --force to re-init)"
@@ -277,6 +303,7 @@ def initialize(args: argparse.Namespace) -> Path:
             for stale in sorted(dirs["audio"].glob(pattern)):
                 stale.unlink()
                 removed += 1
+        did_work = removed > 0
         log.info(
             "re-initializing %s/%s; removed %d stale episode segment(s)",
             account,
@@ -284,6 +311,8 @@ def initialize(args: argparse.Namespace) -> Path:
             removed,
         )
     else:
+        # a brand-new season always generates something (the config + tree)
+        did_work = True
         dirs["base"].mkdir(parents=True, exist_ok=True)
 
     # main config (keep an existing one unless llm args are explicitly changed)
@@ -299,16 +328,21 @@ def initialize(args: argparse.Namespace) -> Path:
                 llm_data["model"] = args.llm_model
             raw["llm"] = llm_data
             config.save_config(project_config_path, raw)
+            did_work = True
     else:
         project = ProjectConfig(llm=config.LlmConfig(model=args.llm_model, base_url=args.llm_base_url))
         config.save_config(project_config_path, project.to_dict())
+        did_work = True
     project = config.load_project_config(root)
     log.info('project config: config="%s"', project_config_path)
 
     # account config
     account_dir = root / account
     account_dir.mkdir(parents=True, exist_ok=True)
-    config.save_config(account_dir / "config.json", {"version": config.CONFIG_VERSION, "account": account})
+    # NB: the helper must be called unconditionally - `did_work or helper(...)`
+    # would short-circuit the write away once did_work is already True
+    changed = _write_json_if_changed(account_dir / "config.json", {"version": config.CONFIG_VERSION, "account": account})
+    did_work = did_work or changed
 
     # season folder tree
     for key in ("audio", "analysis", "asr", "prompt", "image", "image_analysis", "video"):
@@ -332,6 +366,9 @@ def initialize(args: argparse.Namespace) -> Path:
         if not _same_file(video_src, video_dst):
             log.info('copying video file="%s" -> file="%s"', video_src, video_dst)
             shutil.copy2(video_src, video_dst)
+        # the song normalize always re-encodes: a video-sourced season counts
+        # as work on every init run
+        did_work = True
         ffmpeg_tools.normalize_song(video_dst, dirs["audio"] / f"{song_stem}.mp3")
         song, song_file = video_dst.stem, f"{song_stem}.mp3"
         # analyze() cuts the episode video segments from this file and measures
@@ -340,13 +377,16 @@ def initialize(args: argparse.Namespace) -> Path:
         video_file = video_dst.name
     else:
         audio_src = Path(args.audio)
-        _place_media(audio_src, dirs["audio"] / f"{song_stem}.mp3", ffmpeg_tools.normalize_song)
+        _, moved = _place_media(audio_src, dirs["audio"] / f"{song_stem}.mp3", ffmpeg_tools.normalize_song)
+        did_work = did_work or moved
         song, song_file = audio_src.stem, f"{song_stem}.mp3"
     char_src = Path(args.image)
-    _place_and_clean(char_src, dirs["image"], "char", ffmpeg_tools.normalize_image)
+    _, moved = _place_and_clean(char_src, dirs["image"], "char", ffmpeg_tools.normalize_image)
+    did_work = did_work or moved
     if args.style_image:
         style_src = Path(args.style_image)
-        _place_and_clean(style_src, dirs["image"], "style", ffmpeg_tools.normalize_image)
+        _, moved = _place_and_clean(style_src, dirs["image"], "style", ffmpeg_tools.normalize_image)
+        did_work = did_work or moved
 
     episodes = episode_spec
     if mode == "story":
@@ -430,7 +470,8 @@ def initialize(args: argparse.Namespace) -> Path:
     # or tweak value would otherwise brick EVERY later load of the season
     # pylint: disable-next=protected-access
     config._validate_season_fields(season_config_path, season_cfg.to_dict())
-    config.save_config(season_config_path, season_cfg.to_dict())
+    changed = _write_json_if_changed(season_config_path, season_cfg.to_dict())
+    did_work = did_work or changed
     log.info('season config: config="%s"', season_config_path)
 
     if mode == "story":
@@ -446,14 +487,15 @@ def initialize(args: argparse.Namespace) -> Path:
             for i in range(1, episodes + 1)
         ]
         episodes_path = dirs["analysis"] / "episodes.json"
-        config.save_json(episodes_path, {"version": config.CONFIG_VERSION, "episodes": entries})
+        changed = _write_json_if_changed(episodes_path, {"version": config.CONFIG_VERSION, "episodes": entries})
+        did_work = did_work or changed
         log.info('story episode plan: episodes="%s" (%d episodes)', episodes_path, episodes)
 
     # non-fatal endpoint ping
     if not llm_tools.ping(project.llm):
         log.warning("continuing despite unreachable LLM endpoint; analysis will skip llm steps")
     log.info("project initialized: %s/%s", account, season)
-    return dirs["base"]
+    return 0 if did_work else config.EXIT_REUSED
 
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
@@ -470,6 +512,8 @@ def re_init(root: Path, account: str, season: str, force: bool) -> int:
 
     Story seasons re-tile episodes.json deterministically (force rewrites it);
     audio seasons re-place the existing song + character images. No LLM work.
+    Returns the workflow exit code (0, or EXIT_REUSED when every file was
+    already byte-identical).
     """
     cfg = config.load_season_config(root, account, season)
     dirs = season_dirs(root, account, season)
@@ -539,18 +583,16 @@ def re_init(root: Path, account: str, season: str, force: bool) -> int:
         # (the "season already exists" guard only protects song re-init work)
         force=force or cfg.mode == "story",
     )
-    initialize(args)
-    return 0
+    return initialize(args)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        initialize(args)
+        return initialize(args)
     except (ConfigError, ffmpeg_tools.FfmpegError) as exc:
         log.error("%s", exc)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

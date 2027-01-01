@@ -5,12 +5,14 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
 import { api, setApiKey } from "./api";
 import { Icon } from "./components";
+import { RunDock, RunIndicator } from "./dock";
 import { Ico } from "./icons";
 import { nav, openProjects, openSettings } from "./store";
 import { cycleTheme, theme } from "./theme";
 import { ProjectsView } from "./views/projects";
 import { SeasonView } from "./views/season";
 import { SettingsView } from "./views/settings";
+import { readUiWidth, setUiWidth } from "./ui-width";
 
 const TOKEN_KEY = "socials_api_key";
 
@@ -70,6 +72,11 @@ export function App() {
     if (stored) setApiKey(stored);
     checkHealth();
   }, [checkHealth]);
+
+  // restore the content column width preference from settings > ui
+  useEffect(() => {
+    setUiWidth(readUiWidth());
+  }, []);
 
   // keep the health pill fresh while the app is open: poll + refetch on focus
   useEffect(() => {
@@ -149,6 +156,10 @@ export function App() {
           <span class="dot" aria-hidden="true" />
           {llmLabel}
         </button>
+        {/* run status: the global queue/drainer is server-wide, so its state
+            sits on every route beside the LLM health pill; clicking it opens
+            the run console dock */}
+        <RunIndicator />
         </div>
       </header>
       <div class="app">
@@ -164,6 +175,9 @@ export function App() {
       {nav.value.view === "settings" ? <SettingsView /> : null}
       </ErrorBoundary>
       </div>
+      {/* the global run console: fixed at the viewport bottom, outside the
+          content column so it spans the full width like the topbar */}
+      <RunDock />
     </>
   );
 }

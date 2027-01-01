@@ -12,6 +12,7 @@ import {
   TextField,
 } from "../components";
 import { Ico } from "../icons";
+import { readUiWidth, setUiWidth } from "../ui-width";
 
 /** Native select wrapped in the shared field label layout. */
 function SelectField(props: {
@@ -54,6 +55,16 @@ export function SettingsView() {
   const [message, setMessage] = useState("");
   const [testing, setTesting] = useState(false);
   const [llmOk, setLlmOk] = useState<boolean | null>(null);
+  // ui preferences are browser-local (localStorage), not project settings:
+  // they take effect immediately and do not go through the save button
+  const [uiWidth, setUiWidthValue] = useState(readUiWidth);
+
+  function changeUiWidth(value: string) {
+    const next = Number(value);
+    if (!Number.isFinite(next)) return;
+    setUiWidthValue(next);
+    setUiWidth(next);
+  }
 
   // also refetch when the bearer token changes: a 401 on first load only
   // recovers in place once the user fixes the key (matches projects view)
@@ -186,8 +197,18 @@ export function SettingsView() {
           onInput={(v) => setQuality(Number(v) || 0)}
         />
       </Card>
+      <Card title="ui">
+        <RangeField
+          label="app width"
+          title="width of the app content column"
+          value={String(uiWidth)}
+          min={30}
+          max={100}
+          onInput={changeUiWidth}
+        />
+      </Card>
       <div class="row">
-        <button class="accent ico-btn" type="submit" disabled={busy || settings === null}>
+        <button class="ico-btn" type="submit" disabled={busy || settings === null}>
           <Icon glyph={Ico.check} />
           {busy ? "saving…" : "save"}
         </button>

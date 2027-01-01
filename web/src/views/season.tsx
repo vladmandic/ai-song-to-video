@@ -1,5 +1,5 @@
 import type { ComponentChildren, CSSProperties } from "preact";
-import { signal, useSignal } from "@preact/signals";
+import { useSignal } from "@preact/signals";
 import { defaultStyles, JsonView } from "react-json-view-lite";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
@@ -9,11 +9,13 @@ import {
   activeRunOf,
   pollRun,
   pollSeasonStatus,
+  pickDefaults,
+  DLSS_DEFAULT_KEYS,
+  WATERMARK_DEFAULT_KEYS,
   type ArtifactFile,
-  type RunProgress,
   type RunStatus,
-  type QueueItem,
   type SeasonConfig,
+  type SeasonDefaults,
   type SeasonStatus,
   type Settings,
   type SongInfo,
@@ -27,6 +29,7 @@ import {
   ErrorText,
   Icon,
   RangeField,
+  RunProgressBar,
   SelectField,
   TextArea,
   TextField,
@@ -36,55 +39,19 @@ import {
   useTelaCatalog,
 } from "../components";
 import { Ico, type IcoGlyph } from "../icons";
+import {
+  attachRun,
+  adoptFromSeasonRuns,
+  liveActive,
+  liveRun,
+  liveRunId,
+  queueItems,
+  resetLive,
+  stageWork,
+} from "../runs";
 import { nav, openProjects, openSeasonTab, type SeasonTab as Tab } from "../store";
 
 export type SeasonViewProps = { account: string; season: string };
-
-// live-run pane state lives at module scope (not inside SeasonView) so the
-// progress bar and log survive tab switches AND the react-hooks rules accept
-// writes from SeasonView's callbacks: signals created outside a component
-// are not hook return values, so capturing them is unrestricted. App keys
-// SeasonView by account/season and every action is season-scoped, so the
-// module state never leaks across accounts; switching seasons simply resets
-// it via the setter below.
-const liveRun = signal<RunStatus | null>(null);
-const liveLog = signal("");
-const liveTruncated = signal(false);
-const liveRunId = signal("");
-const logFetchSeq = { value: 0 };
-// Multi-step run-chain state lives at module scope: the chain closure keeps
-// running while the user switches tabs (which unmounts WorkspaceTab), so
-// per-mount useState would hide its busy/current/failed state after a
-// remount. chainOwner ties the state to the season it started for, so it
-// never bleeds into a different season's workspace.
-const chainOwner = signal("");
-const chainBusy = signal(false);
-const chainCurrent = signal<Workflow | "">("");
-const chainFailed = signal("");
-// the chain's task plan + completed count: drives the run-log card's overall
-// progress bar (all selected workflows combined). A lone adopted run has no
-// chain and mirrors its own progress onto both bars instead.
-const chainSteps = signal<string[]>([]);
-const chainDone = signal(0);
-
-/** Chain writes go through this module-scope helper: the react-hooks
- *  immutability rule rejects direct signal writes from the run-chain
- *  event handler, but not writes performed here at module level. */
-function setChainState(patch: {
-  owner?: string;
-  busy?: boolean;
-  current?: Workflow | "";
-  failed?: string;
-  steps?: string[];
-  completed?: number;
-}) {
-  if (patch.owner !== undefined) chainOwner.value = patch.owner;
-  if (patch.busy !== undefined) chainBusy.value = patch.busy;
-  if (patch.current !== undefined) chainCurrent.value = patch.current;
-  if (patch.failed !== undefined) chainFailed.value = patch.failed;
-  if (patch.steps !== undefined) chainSteps.value = patch.steps;
-  if (patch.completed !== undefined) chainDone.value = patch.completed;
-}
 
 export function SeasonView(props: SeasonViewProps) {
   // the active tab lives in the URL (via the nav store): refresh (F5), deep
@@ -96,74 +63,18 @@ export function SeasonView(props: SeasonViewProps) {
   const statusError = useSignal("");
   const seqRef = useRef(0);
 
-  // live run state lives at module scope (see the top-of-file comment):
-  // the progress bar + log pane survive tab switches and the callbacks
-  // above write it freely
+  // the followed run + its log live at module scope in ../runs: the global run
+  // console (dock) renders them wherever the user is, so attaching a run here
+  // only has to hand it to the shared state
 
-  /** Follow *fresh* season status into the live run pane: adopt an in-flight
-   *  run (ours, or one started from another tab/browser); once the followed
-   *  run ends, keep showing its outcome instead of dropping it. */
-  const setLiveState = useCallback(
-    (fresh: SeasonStatus) => {
-      const inFlight = fresh.runs.find((r) => activeRunOf([r]));
-      const trackedId = liveRunId.value;
-      const mine = trackedId ? fresh.runs.find((r) => r.id === trackedId) : undefined;
-      let next: RunStatus | null = null;
-      // the run the user attached (workspace chain, videos tab, dlss tab) wins
-      // over any other in-flight run: otherwise the next tick displaces it with
-      // the queue's run and the pane's stop button cancels the wrong one while
-      // the chain keeps submitting
-      const mineActive = mine && activeRunOf([mine]);
-      if (mine && mineActive) {
-        next = mine;
-      } else if (inFlight) {
-        next = inFlight;
-      } else if (mine && (!liveRun.value || mine.finished_at !== liveRun.value.finished_at)) {
-        next = mine; // the followed run just finished: keep its outcome
-      }
-      if (!next) return; // nothing to track: the current pane stays as-is
-      if (liveRunId.value !== next.id) {
-        logFetchSeq.value += 1; // supersede any in-flight log fetch
-        liveRunId.value = next.id;
-        liveLog.value = "";
-        liveTruncated.value = false;
-      }
-      liveRun.value = next;
-      const my = logFetchSeq.value;
-      api
-        .runLog(next.id)
-        .then((log) => {
-          if (logFetchSeq.value !== my || liveRunId.value !== next?.id) return;
-          liveLog.value = log.text;
-          liveTruncated.value = log.truncated;
-        })
-        .catch(() => {
-          // no log captured (yet)
-        });
-    },
-    []
-  );
+  /** Follow *fresh* season status: adopt an in-flight run (ours, or one started
+   *  from another tab/browser) into the shared console state; once the
+   *  followed run ends, keep showing its outcome instead of dropping it. */
+  const setLiveState = useCallback((fresh: SeasonStatus) => adoptFromSeasonRuns(fresh.runs), []);
 
-  /** Attach a freshly started run to the live pane (used by the run loop in
-   *  the workspace tab; the live poller below tails it to a terminal state). */
-  const setLiveRun = useCallback(
-    (run: RunStatus | null) => {
-      if (!run) {
-        liveRunId.value = "";
-        logFetchSeq.value += 1;
-        liveRun.value = null;
-        return;
-      }
-      if (liveRunId.value !== run.id) {
-        logFetchSeq.value += 1;
-        liveRunId.value = run.id;
-        liveLog.value = "";
-        liveTruncated.value = false;
-      }
-      liveRun.value = run;
-    },
-    []
-  );
+  /** Attach a freshly started run to the console (the run loops below start
+   *  runs and tail them through the shared state). */
+  const setLiveRun = useCallback((run: RunStatus | null) => attachRun(run), []);
 
   const reload = useCallback(() => {
     const my = ++seqRef.current; // drops late responses when switching accounts
@@ -184,16 +95,12 @@ export function SeasonView(props: SeasonViewProps) {
   }, [props.account, props.season, status, statusError, setLiveState]);
 
   // App keys this view by account/season, so switching always remounts with
-  // fresh signals; but the live pane signals live at module scope and would
-  // otherwise leak the PREVIOUS season's finished-run pane into a season with
-  // no runs (setLiveState never clears, it only adopts). Reset on mount;
-  // the reload below re-adopts any run actually in flight here.
+  // fresh signals; the console state lives at module scope and would otherwise
+  // leak the PREVIOUS season's finished run into a season with no runs (the
+  // adoption helper never clears, it only adopts). Reset on mount; the reload
+  // below re-adopts any run actually in flight here.
   useEffect(() => {
-    liveRun.value = null;
-    liveRunId.value = "";
-    liveLog.value = "";
-    liveTruncated.value = false;
-    logFetchSeq.value += 1; // supersede any in-flight log fetch
+    resetLive();
     reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -243,39 +150,6 @@ export function SeasonView(props: SeasonViewProps) {
     return () => window.clearInterval(id);
   }, [props.account, props.season, status, setLiveState]);
 
-  /** Wait until run *id* reaches a terminal state by polling the server
-   *  directly. The live status signal cannot drive this: App keys SeasonView
-   *  by account/season, so navigating away mid-chain remounts a fresh instance
-   *  and the OLD signal freezes (its poller stopped on unmount) - a signal-
-   *  driven wait would burn the whole deadline and hand the chain a stale
-   *  non-terminal state. Fetch errors are tolerated: the next tick retries. */
-  const settleRun = useCallback(async (runId: string): Promise<RunStatus> => {
-    const deadline = Date.now() + 3 * 60 * 60 * 1000; // give up after ~3h
-    let last: RunStatus | undefined;
-    while (Date.now() < deadline) {
-      try {
-        const run = await api.run(runId);
-        last = run;
-        if (isTerminal(run)) return run;
-      } catch {
-        // transient fetch failure: keep waiting, the deadline still applies
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-    }
-    return (
-      last ?? {
-        id: runId,
-        workflow: "",
-        account: "",
-        season: "",
-        status: "lost",
-        started_at: "",
-        finished_at: "",
-        error: "timed out",
-      }
-    );
-  }, []);
-
   const s = status.value;
 
   if (statusError.value && !s) {
@@ -294,14 +168,15 @@ export function SeasonView(props: SeasonViewProps) {
   const pipes = pipelineFor(s);
   const story = s.mode === "story";
   // tabs that do not exist for THIS season fall back to the workspace: a
-  // stale URL deep link on audio/asr (story) or init (audio) would otherwise
-  // render a tab built around the wrong mode's data
-  const missingTab = story ? urlTab === "audio" || urlTab === "asr" : urlTab === "init";
+  // stale URL deep link on audio/asr (story) would otherwise render a tab
+  // built around the wrong mode's data
+  const missingTab = story && (urlTab === "audio" || urlTab === "asr");
   const tab: Tab = missingTab ? "workspace" : urlTab;
   const tabs: { id: Tab; label: string; icon: string }[] = [
     { id: "workspace", label: "workspace", icon: Ico.home },
-    // story seasons have no song: the init plan card replaces the audio/asr tabs
-    ...(story ? [{ id: "init" as Tab, label: "init", icon: Ico.robot }] : []),
+    // the timing tab exists for every season: story re-tiles episodes.json,
+    // audio re-cuts the segments (it replaces the audio/asr tabs for story)
+    { id: "init" as Tab, label: "init", icon: Ico.robot },
     ...(story
       ? []
       : [
@@ -363,15 +238,7 @@ export function SeasonView(props: SeasonViewProps) {
         ))}
       </div>
       {tab === "workspace" ? (
-        <WorkspaceTab
-          status={s}
-          reload={reload}
-          settleRun={settleRun}
-          liveRun={liveRun.value}
-          liveLog={liveLog.value}
-          liveTruncated={liveTruncated.value}
-          setLiveRun={setLiveRun}
-        />
+        <WorkspaceTab status={s} reload={reload} />
       ) : null}
       {tab === "init" ? <InitTab status={s} reload={reload} /> : null}
       {tab === "audio" ? <AudioTab status={s} /> : null}
@@ -423,17 +290,7 @@ export function SeasonView(props: SeasonViewProps) {
   );
 }
 
-function WorkspaceTab(props: {
-  status: SeasonStatus;
-  reload: () => void;
-  /** Wait out a started run to its terminal state (reads the live status in
-   *  SeasonView; a captured props snapshot would go stale). */
-  settleRun: (runId: string) => Promise<RunStatus>;
-  liveRun: RunStatus | null;
-  liveLog: string;
-  liveTruncated: boolean;
-  setLiveRun: (r: RunStatus | null) => void;
-}) {
+function WorkspaceTab(props: { status: SeasonStatus; reload: () => void }) {
   const s = props.status;
   const pipes = pipelineFor(s);
   const [include, setInclude] = useState<Record<string, boolean>>({});
@@ -447,61 +304,28 @@ function WorkspaceTab(props: {
   const [useLyrics, setUseLyrics] = useState(true); // on by default
   const [refVocals, setRefVocals] = useState(true); // on by default
   const [episodes, setEpisodes] = useState("");
-  // chain state lives in module-scope signals scoped to this season (above),
-  // so its busy/failed display survives a mid-chain tab switch
-  const chainMine = `${s.account}/${s.season}`;
-  const busy = chainBusy.value && chainOwner.value === chainMine;
-  const current = chainOwner.value === chainMine ? chainCurrent.value : "";
-  const failed = chainOwner.value === chainMine ? chainFailed.value : "";
-  const activeRun = props.liveRun;
-  const logText = props.liveLog;
-  const logTruncated = props.liveTruncated;
-  const logRef = useRef<HTMLDivElement>(null);
-  const [stickToTail, setStickToTail] = useState(true);
-  const hasLog = Boolean(logText);
 
-  // the run-log progress block: while THIS tab's chain is running, the overall
-  // bar combines every selected workflow (completed tasks + the running one's
-  // live fraction); a lone run (redone from another tab, or adopted) is its
-  // own only task, so both bars mirror it
-  const chainTasks = busy && chainSteps.value.length ? chainSteps.value : [];
-  const runTasks = chainTasks.length ? chainTasks : activeRun ? [activeRun.workflow] : [];
-  const runCompleted = busy ? chainDone.value : 0;
+  // The workspace only STAGES work: the queue is polled globally by the run
+  // console (../runs + the dock), and execution/monitoring live there too.
+  // What is left here is the season-scoped part - whether this season has work
+  // in flight, which keeps the housekeeping cards (copy/delete) out of the way
+  // while it runs.
+  const seasonQueue = queueItems.value.filter((i) => i.account === s.account && i.season === s.season);
+  const seasonActive = seasonQueue.some((i) => i.status === "pending" || i.status === "running");
+  const activeChain = liveActive() || seasonActive;
 
-  // autoscroll to the newest line while the log keeps its scroll pinned at
-  // the bottom; scrolling up (e.g. to read an error) stops the autoscroll
-  useEffect(() => {
-    if (stickToTail) logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
-  }, [logText, stickToTail]);
-
-  function onLogScroll() {
-    const el = logRef.current;
-    if (!el) return;
-    setStickToTail(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
-  }
-
-  /** Ask the server to abort the active run; the poll/SSE picks the terminal
-   *  status up on its own tick. */
-  async function stopRun() {
-    if (!activeRun) return;
-    try {
-      const stopped = await api.cancelRun(activeRun.id);
-      props.setLiveRun({ ...stopped });
-    } catch {
-      // the run may have finished already: the next tick resolves the state
-    }
-  }
-
+  /** Stage the selected workflows (in pipeline order) into the queue: the run
+   *  console drains them, and more items can be added while it runs. The
+   *  enqueue + chain bookkeeping live in ../runs (module-level writes). */
   async function runSelected() {
     const steps = pipes.filter((w) => include[w]);
     if (!steps.length) return;
-    setChainState({ owner: chainMine, busy: true, failed: "", steps, completed: 0 });
-    setStickToTail(true);
     try {
-      for (const [idx, step] of steps.entries()) {
-        setChainState({ current: step });
-        const run0 = await api.startRun(s.account, s.season, {
-          workflow: step,
+      await stageWork({
+        account: s.account,
+        season: s.season,
+        steps,
+        options: {
           force,
           preview,
           no_compress: !compress,
@@ -510,25 +334,12 @@ function WorkspaceTab(props: {
           use_lyrics: useLyrics,
           ref_vocals: refVocals,
           episodes,
-        });
-        // SeasonView takes the run over: its live-run poller (status ticks,
-        // progress bar, log tailing) is attached by the setLiveRun signal, so
-        // switching tabs mid-run keeps the progress bar. Wait out this run and
-        // chain the next selected step once it settles.
-        props.setLiveRun(run0);
-        const final = await props.settleRun(run0.id);
-        props.reload();
-        if (final.status !== "succeeded") {
-          setChainState({ failed: `${step}: ${final.error || final.status}` });
-          break;
-        }
-        // the overall bar counts this task as fully done before the next starts
-        setChainState({ completed: idx + 1 });
-      }
-    } catch (err) {
-      setChainState({ failed: (err as Error).message });
+        },
+      });
+    } catch {
+      // stageWork records the failure in the shared queue error, which the
+      // console displays
     } finally {
-      setChainState({ busy: false, current: "" });
       props.reload();
     }
   }
@@ -591,7 +402,7 @@ function WorkspaceTab(props: {
           ));
         })()}
       </Card>
-      <Card title="run" icon={<Icon glyph={Ico.play} />}>
+      <Card title="execute" icon={<Icon glyph={Ico.play} />}>
         <div class="field-row" style={{ marginTop: "8px" }}>
           <TextField
             label="episodes filter (video)"
@@ -694,364 +505,25 @@ function WorkspaceTab(props: {
           </div>
         </details>
         <div class="row" style={{ marginTop: "12px" }}>
-          <button class="accent big ico-btn" disabled={busy || !anyIncluded} onClick={runSelected}>
-            <Icon glyph={busy ? Ico.sync : Ico.play} />
-            {busy ? `running ${current}…` : "run"}
-          </button>
-          {/* stop lives next to run: dark magenta while a run is in flight,
-              plain gray (disabled) when nothing is running. It gates on the
-              live run, not on `busy`: runs adopted from another tab (or an
-              earlier session) are stoppable here too. */}
           <button
-            class="stop big ico-btn"
+            class="big ico-btn"
             type="button"
-            disabled={!activeRun || isTerminal(activeRun)}
-            title="Stop after the current provider call finishes; no further steps are submitted"
-            onClick={() => void stopRun()}
+            disabled={!anyIncluded}
+            title="Add the selected workflows (pipeline order, current options) to the queue; press run to execute them"
+            onClick={runSelected}
           >
-            stop
+            <Icon glyph={activeChain ? Ico.sync : Ico.history} />
+            queue
           </button>
         </div>
-        <p class="muted">
-          Runs the selected workflows in chain order<br />
-          <b>{pipes.join(" → ")}</b><br />
-          a failed step stops the chain (fix, then run again to resume)<br />
-          Steps already completed are skipped fast by the workflows.
-        </p>
-        <ErrorText error={failed} />
-        {activeRun ? (
-          <p class="muted">
-            run {activeRun.id}: <Badge state={activeRun.status} /> {activeRun.error}
-          </p>
-        ) : null}
       </Card>
-      <QueueCard
-        account={s.account}
-        season={s.season}
-        include={include}
-        pipeline={pipes}
-        options={{
-          force,
-          preview,
-          no_compress: !compress,
-          refAudio,
-          align,
-          useLyrics,
-          refVocals,
-          episodes,
-        }}
-      />
-      {/* while a run is active (or right after it) the log pane takes the
-          page and the housekeeping cards step aside - seeing the workflow
-          progress matters more than config/export/delete */}
-      {busy || hasLog ? (
-        <Card title="run log" icon={<Icon glyph={Ico.file} />}>
-          <div class="run-log-head">
-            <span class="muted">
-              {activeRun ? (
-                <>
-                  current step: <b>{activeRun.workflow}</b> · run {activeRun.id}
-                  {" — "}
-                  <Badge state={activeRun.status} />
-                </>
-              ) : (
-                "the last run"
-              )}
-              {logTruncated ? " (showing the server-side tail)" : ""}
-            </span>
-            <label class="run-log-stick">
-              <input
-                type="checkbox"
-                checked={stickToTail}
-                onChange={(e) => setStickToTail((e.target as HTMLInputElement).checked)}
-              />
-              follow
-            </label>
-          </div>
-          {runTasks.length ? (
-            <RunLogProgress tasks={runTasks} completed={runCompleted} run={activeRun} busy={busy} />
-          ) : null}
-          <div ref={logRef} class="textpanel runlog" onScroll={onLogScroll} tabIndex={0}>
-            <pre>{logText || (busy ? "waiting for the first lines…" : "(no log captured)")}</pre>
-          </div>
-        </Card>
-      ) : null}
-      {!busy ? (
+      {!activeChain ? (
         <>
           <CopyExportCard account={s.account} season={s.season} reload={props.reload} />
           <DeleteSeasonCard account={s.account} season={s.season} />
         </>
       ) : null}
     </>
-  );
-}
-
-/** Progress bar for the workflow currently running: the server reports the
- *  planned step count and the completed steps (app/progress.py); this renders
- *  it as a deterministic bar with the current step label. */
-/**
- * Global work queue: queue units built from the current selection (any
- * account/season, not just this one) and drain them serially with "run".
- * Queue state lives server-side (in-memory), so every view sees the same
- * queue; this card polls it and offers per-row remove/run controls.
- */
-function QueueCard(props: {
-  account: string;
-  season: string;
-  include: Record<string, boolean>;
-  /** the season's pipeline in order: the queue drains serially, so the selected
-   *  steps must be enqueued in PIPELINE order, not in the order the pills
-   *  happened to be clicked */
-  pipeline: Workflow[];
-  options: {
-    force: boolean;
-    preview: boolean;
-    no_compress: boolean;
-    refAudio: boolean;
-    align: boolean;
-    useLyrics: boolean;
-    refVocals: boolean;
-    episodes: string;
-  };
-}) {
-  const [items, setItems] = useState<QueueItem[]>([]);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  // poll while mounted: the queue drains in the background and other tabs'
-  // actions change it too
-  useEffect(() => {
-    let alive = true;
-    const tick = async () => {
-      try {
-        const next = await api.queue();
-        if (alive) setItems(next);
-      } catch (err) {
-        if (alive) setError((err as Error).message);
-      }
-    };
-    void tick();
-    const id = setInterval(() => void tick(), 2500);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
-  }, []);
-
-  async function act(fn: () => Promise<unknown>) {
-    setBusy(true);
-    try {
-      await fn();
-      setItems(await api.queue());
-      setError("");
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function enqueueSelected() {
-    const steps = props.pipeline.filter((w) => props.include[w]);
-    if (!steps.length) return;
-    void act(async () => {
-      for (const w of steps) {
-        await api.queueAdd({
-          account: props.account,
-          season: props.season,
-          options: {
-            workflow: w,
-            force: props.options.force,
-            preview: props.options.preview,
-            no_compress: props.options.no_compress,
-            ref_audio: props.options.refAudio,
-            align: props.options.align,
-            use_lyrics: props.options.useLyrics,
-            ref_vocals: props.options.refVocals,
-            episodes: props.options.episodes,
-          },
-        });
-      }
-    });
-  }
-
-  const anyPending = items.some((i) => i.status === "pending");
-  const anyRunning = items.some((i) => i.status === "running");
-
-  return (
-    <Card title="queue" icon={<Icon glyph={Ico.history} />}>
-      <div class="row" style={{ marginTop: "8px" }}>
-        <button
-          class="accent big ico-btn"
-          type="button"
-          disabled={busy || !anyPending || anyRunning}
-          title="Execute every queued work unit, one at a time, in queue order"
-          onClick={() => void act(() => api.queueRun())}
-        >
-          <Icon glyph={Ico.play} />
-          run
-        </button>
-        <button
-          class="big ico-btn"
-          type="button"
-          disabled={busy || !Object.values(props.include).includes(true)}
-          title="Add the run section's selected workflows (with its options) to the queue"
-          onClick={enqueueSelected}
-        >
-          <Icon glyph={Ico.history} />
-          queue
-        </button>
-        <button
-          class="big ico-btn"
-          type="button"
-          disabled={busy || items.length === 0}
-          title="Clear the queue (an in-flight run finishes)"
-          onClick={() => void act(() => api.queueClear())}
-        >
-          clear
-        </button>
-      </div>
-      {items.length === 0 ? (
-        <p class="muted" style={{ marginTop: "8px" }}>
-          queue empty — select workflows above and press “queue”, then “run” here
-          (or from any season) to execute them.
-        </p>
-      ) : (
-        <table class="video-table" style={{ marginTop: "8px" }}>
-          <thead>
-            <tr>
-              <th>project</th>
-              <th>workflow</th>
-              <th>status</th>
-              <th>actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((i) => (
-              <tr key={i.id}>
-                <td>
-                  {i.account} / {i.season}
-                </td>
-                <td>{i.workflow}</td>
-                <td title={i.error || undefined}>
-                  <Badge state={i.status} />
-                </td>
-                <td class="row-actions">
-                  {i.status === "pending" ? (
-                    <>
-                      <button
-                        class="small"
-                        type="button"
-                        disabled={busy || anyRunning}
-                        title="Run this item now"
-                        onClick={() => void act(() => api.queueRunItem(i.id))}
-                      >
-                        run
-                      </button>
-                      <button
-                        class="small"
-                        type="button"
-                        disabled={busy}
-                        title="Remove from the queue"
-                        onClick={() => void act(() => api.queueRemove(i.id))}
-                      >
-                        remove
-                      </button>
-                    </>
-                  ) : null}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <ErrorText error={error} />
-    </Card>
-  );
-}
-
-function RunProgressBar(props: { progress: RunProgress }) {
-  const { done, total, label, detail } = props.progress;
-  // `detail` is the intra-step fraction of the current step (tela serve jobs
-  // report a live percentage); it smooths the bar between step completions
-  const eff = Math.min(total, done + (detail ?? 0));
-  const pct = total > 0 ? Math.min(100, Math.round((eff / total) * 100)) : 0;
-  return (
-    <div class="run-progress">
-      <div
-        class="run-progress-track"
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuenow={eff}
-        aria-valuemax={total}
-      >
-        <div class="run-progress-fill" style={{ width: `${pct}%` }} />
-      </div>
-      <span class="run-progress-label">
-        {done}/{total}
-        {label ? ` — ${label}` : ""}
-      </span>
-    </div>
-  );
-}
-
-/** Run-log card progress block: an "overall" bar across the whole run chain
- *  (all selected workflows combined) plus an individual bar for the running
- *  task, which advances with the run's own step reports - and, for tela
- *  renders, smoothly with the job's live intra-job percentage (`detail`).
- *  With no chain the single task's progress mirrors onto both bars; a task
- *  that ended successfully counts as complete. */
-function RunLogProgress(props: { tasks: string[]; completed: number; run: RunStatus | null; busy: boolean }) {
-  const prog = props.run?.progress ?? null;
-  const succeededEnd = Boolean(props.run && isTerminal(props.run) && props.run.status === "succeeded");
-  const taskFrac =
-    prog && prog.total > 0
-      ? Math.min(1, (prog.done + (prog.detail ?? 0)) / prog.total)
-      : succeededEnd
-        ? 1
-        : 0;
-  const overallFrac = props.tasks.length ? Math.min(1, (props.completed + taskFrac) / props.tasks.length) : 0;
-  const overallPct = Math.round(overallFrac * 100);
-  const taskPct = Math.round(taskFrac * 100);
-  const currentName = props.run?.workflow || props.tasks[Math.min(props.completed, props.tasks.length - 1)] || "task";
-  // the task row only makes sense while something is running or reporting:
-  // a finished run with no progress record keeps the overall bar only
-  const showTask = Boolean(prog) || props.busy;
-  return (
-    <div class="run-progress-block">
-      <div class="run-progress">
-        <span class="run-progress-name">overall</span>
-        <div
-          class="run-progress-track"
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={overallPct}
-          aria-label="overall run progress"
-        >
-          <div class="run-progress-fill" style={{ width: `${overallPct}%` }} />
-        </div>
-        <span class="run-progress-label">{overallPct}%</span>
-      </div>
-      {showTask ? (
-        <div class="run-progress">
-          <span class="run-progress-name">{currentName}</span>
-          <div
-            class="run-progress-track"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={taskPct}
-            aria-label={`${currentName} progress`}
-          >
-            <div class="run-progress-fill" style={{ width: `${taskPct}%` }} />
-          </div>
-          <span class="run-progress-label">
-            {prog ? `${prog.done}/${prog.total}${prog.label ? ` — ${prog.label}` : ""}` : "waiting…"}
-          </span>
-        </div>
-      ) : null}
-    </div>
   );
 }
 
@@ -1114,7 +586,7 @@ function CopyExportCard(props: { account: string; season: string; reload: () => 
         <div class="row">
           <CheckField label="copy audio (song + analysis)" checked={copyAudio} onChange={setCopyAudio} />
           <CheckField label="copy videos" checked={copyVideo} onChange={setCopyVideo} />
-          <button class="accent ico-btn" type="submit" disabled={busy || !target}>
+          <button class="ico-btn" type="submit" disabled={busy || !target}>
             <Icon glyph={Ico.copy} />
             {busy ? "copying…" : "copy season"}
           </button>
@@ -1223,7 +695,7 @@ const INCLUDE_TITLES: Record<Workflow, string> = {
     "Analyze the season song: loudness, energy, detected cuts/segments; episode boundaries and the insights.json insights used by later steps (run this first)",
   asr: "Separate vocals with demucs and extract lyrics (qwen3-asr); with asr-align also runs word-level alignment used by the prompts lyric cues",
   image:
-    "LLM analysis of the character/style images into character.json + style.json bibles that the prompts reference; skipped when both already exist",
+    "LLM analysis of the character/style images into character.json + style.json bibles that the prompts reference, plus a safety check (image/analysis/safety.json) scoring how SFW the images are; skipped when the artifacts already exist",
   guides:
     "Generate the season series bible and the per-episode guidelines (prompt/<season>-summary.json + -<episode>-summary.json), rolling and baking the per-episode tweak values; the guidelines are editable before prompts run",
   prompts:
@@ -1272,6 +744,7 @@ const STEP_STAGES: Record<Workflow, Array<{ kind: StageKind; label: string }>> =
   image: [
     { kind: "vlm", label: "character analysis" },
     { kind: "vlm", label: "style analysis" },
+    { kind: "vlm", label: "safety check" },
   ],
   guides: [
     { kind: "llm", label: "season bible" },
@@ -1638,7 +1111,7 @@ function ConfigCard(props: { account: string; season: string }) {
           song: {config.song_file || "(none)"} · episodes: {config.episode_count} @ {stamp(config.episode_duration)}
         </p>
         <div class="row">
-          <button class="accent ico-btn" type="submit" disabled={busy}>
+          <button class="ico-btn" type="submit" disabled={busy}>
             <Icon glyph={Ico.check} />
             {busy ? "saving…" : "save config"}
           </button>
@@ -1650,25 +1123,69 @@ function ConfigCard(props: { account: string; season: string }) {
   );
 }
 
-/** Story-mode plan card (PLAN-9): shows the episode plan the season config
- *  derives (total duration / episode duration -> ceil, fixed at creation) and
- *  the timeline init writes, plus the deterministic re-tile run. */
+/** Timing card (PLAN-9): the episode plan is editable here. Story seasons
+ *  keep episodes derived (ceil(total / duration)) and re-tile episodes.json
+ *  via the init workflow; audio seasons edit the explicit episode count and
+ *  re-cut the segments through the audio workflow. */
 function InitTab(props: { status: SeasonStatus; reload: () => void }) {
   const s = props.status;
-  const total = s.story_total_duration;
-  const dur = s.episode_duration;
-  const count = total > 0 && dur > 0 ? Math.ceil(total / dur) : 0;
+  const story = s.mode === "story";
+  const [dur, setDur] = useState(String(s.episode_duration || ""));
+  const [total, setTotal] = useState(String(s.story_total_duration || ""));
+  // the stored plan count, not the analyzed timeline length: they diverge
+  // exactly when the config was edited without a re-cut
+  const [count, setCount] = useState(String(s.episode_count || s.episodes.length || ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  async function retile() {
+  const durNum = Number(dur);
+  const totalNum = Number(total);
+  const countNum = Number(count);
+  const derivedCount = story && durNum > 0 && totalNum > 0 ? Math.ceil(totalNum / durNum) : 0;
+
+  async function apply() {
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      const run = await api.startRun(s.account, s.season, { workflow: "init" });
-      setMessage(`re-tile started (run ${run.id}); it only refreshes the folder tree and the episode timeline`);
+      if (!(durNum > 0) || durNum > 600) {
+        throw new Error("episode duration must be a number in (0, 600] seconds");
+      }
+      let payload: Partial<SeasonConfig>;
+      let workflow: Workflow;
+      if (story) {
+        if (!(totalNum > 0) || totalNum > 99 * 600) {
+          throw new Error("total duration must be a number in (0, 59400] seconds");
+        }
+        if (derivedCount > 99) {
+          throw new Error(`the timing derives ${derivedCount} episodes (max 99)`);
+        }
+        payload = { episode_duration: durNum, story_total_duration: totalNum, episode_count: derivedCount };
+        workflow = "init";
+      } else {
+        if (!Number.isInteger(countNum) || countNum < 1 || countNum > 99) {
+          throw new Error("episodes must be a whole number in 1..99");
+        }
+        payload = { episode_duration: durNum, episode_count: countNum };
+        workflow = "audio";
+      }
+      const untouched =
+        durNum === s.episode_duration &&
+        (story
+          ? totalNum === s.story_total_duration && derivedCount === Math.ceil(s.story_total_duration / s.episode_duration)
+          : countNum === (s.episode_count || s.episodes.length));
+      if (untouched) {
+        setMessage("nothing changed");
+        return;
+      }
+      await api.putSeasonConfig(s.account, s.season, payload);
+      // audio re-cuts forced: a fresh manual season otherwise reuses the
+      // stored plan and never resizes on an episode-count change
+      const run = await api.startRun(s.account, s.season, story ? { workflow } : { workflow, force: true });
+      setMessage(
+        `timing saved; ${story ? "re-tile" : "re-cut"} started (run ${run.id}); existing prompts, captions and videos are kept`,
+      );
       props.reload();
     } catch (err) {
       setError((err as Error).message);
@@ -1677,45 +1194,56 @@ function InitTab(props: { status: SeasonStatus; reload: () => void }) {
     }
   }
 
+  // story previews the derived plan from the current inputs; audio shows the
+  // plan the current analysis actually produced
+  const timeline = story
+    ? Array.from({ length: derivedCount }, (_, i) => ({
+        id: `e${String(i + 1).padStart(2, "0")}`,
+        start: i * durNum,
+        end: (i + 1) * durNum,
+      }))
+    : s.episodes.map((ep) => ({ id: ep.id, start: ep.start, end: ep.end }));
+
   return (
     <Card title="init" icon={<Icon glyph={Ico.robot} />}>
-      <table class="kv">
-        <tbody>
-          <tr>
-            <td>mode</td>
-            <td>story (fixed at creation)</td>
-          </tr>
-          <tr>
-            <td>total duration</td>
-            <td class="mono">{stamp(total)}</td>
-          </tr>
-          <tr>
-            <td>episode duration</td>
-            <td class="mono">{stamp(dur)}</td>
-          </tr>
-          <tr>
-            <td>episodes</td>
-            <td class="mono">{count}</td>
-          </tr>
-        </tbody>
-      </table>
-      <p class="muted" style={{ margin: "14px 0 6px" }}>episode timeline</p>
-      <table class="kv">
-        <tbody>
-          {Array.from({ length: count }, (_, i) => (
-            <tr key={i}>
-              <td>{`e${String(i + 1).padStart(2, "0")}`}</td>
-              <td class="mono">
-                {stamp(i * dur)} &rarr; {stamp((i + 1) * dur)}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div class="field">
+        <TextField label="episode duration (s)" value={dur} onInput={setDur} />
+      </div>
+      {story ? (
+        <div class="field">
+          <TextField label="total duration (s)" value={total} onInput={setTotal} />
+        </div>
+      ) : (
+        <div class="field">
+          <TextField label="episodes" value={count} onInput={setCount} />
+        </div>
+      )}
+      <p class="hint">
+        {story
+          ? `episodes: ${derivedCount || 0} (total duration / episode duration, rounded up)`
+          : "the audio step re-cuts the song into this many segments"}
+      </p>
+      {timeline.length > 0 ? (
+        <>
+          <p class="muted" style={{ margin: "14px 0 6px" }}>episode timeline</p>
+          <table class="kv">
+            <tbody>
+              {timeline.map((t) => (
+                <tr key={t.id}>
+                  <td>{t.id}</td>
+                  <td class="mono">
+                    {stamp(t.start)} &rarr; {stamp(t.end)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ) : null}
       <div class="row" style={{ marginTop: "12px" }}>
-        <button class="ico-btn" type="button" disabled={busy} onClick={() => void retile()}>
+        <button class="ico-btn" type="button" disabled={busy} onClick={() => void apply()}>
           <Icon glyph={Ico.sync} />
-          {busy ? "re-tiling…" : "re-tile workspace"}
+          {busy ? "applying…" : story ? "apply & re-tile" : "apply & re-cut"}
         </button>
       </div>
       <ErrorText error={error} />
@@ -2214,7 +1742,7 @@ function SongTransport(props: {
     <div class="transport">
       <button
         type="button"
-        class="transport-play accent ico-btn"
+        class="transport-play ico-btn"
         onClick={props.onToggle}
         aria-label={props.playing ? "pause" : "play"}
       >
@@ -3120,6 +2648,7 @@ function ImageDetails(props: { status: SeasonStatus; selected: string }) {
   const [raw, setRaw] = useState("");
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [safety, setSafety] = useState<Record<string, unknown> | null>(null);
 
   const isChar = props.selected.startsWith("char-");
   const isStyle = props.selected.startsWith("style-");
@@ -3133,6 +2662,7 @@ function ImageDetails(props: { status: SeasonStatus; selected: string }) {
     setRaw("");
     setError("");
     setLoaded(false);
+    setSafety(null);
     if (!analysisPath) return;
     api
       .artifactText(s.account, s.season, analysisPath)
@@ -3148,6 +2678,10 @@ function ImageDetails(props: { status: SeasonStatus; selected: string }) {
         setError(`no ${isChar ? "character" : "style"} analysis yet — run “image” first: ${err.message}`);
         setLoaded(true);
       });
+    api
+      .artifactText(s.account, s.season, "image/analysis/safety.json")
+      .then((text) => setSafety(JSON.parse(text) as Record<string, unknown>))
+      .catch(() => setSafety(null)); // older projects analyzed before the safety check exist
   }, [analysisPath, s.account, s.season, isChar, isStyle]);
 
   if (!props.selected) {
@@ -3190,6 +2724,7 @@ function ImageDetails(props: { status: SeasonStatus; selected: string }) {
       </table>
       <ErrorText error={error} />
       {json ? <AnalysisDetails json={json} /> : null}
+      {safety ? <SafetyDetails safety={safety} /> : null}
       {raw && !json ? (
         <>
           <h3 style={{ marginTop: "14px" }}>{analysisPath}</h3>
@@ -3197,6 +2732,40 @@ function ImageDetails(props: { status: SeasonStatus; selected: string }) {
         </>
       ) : null}
     </Card>
+  );
+}
+
+/** The SFW/NSFW verdict from image/analysis/safety.json: a colored rating
+ * badge with the 0-100 score plus the one-line reason. */
+function SafetyDetails(props: { safety: Record<string, unknown> }) {
+  const data = props.safety.safety;
+  if (!data || typeof data !== "object") return null;
+  const record = data as Record<string, unknown>;
+  const rating = typeof record.rating === "string" ? record.rating : "";
+  const score = typeof record.score === "number" ? record.score : null;
+  const reason = typeof record.reason === "string" ? record.reason : "";
+  if (!rating && score === null) return null;
+  return (
+    <>
+      <h3 style={{ marginTop: "14px" }}>safety</h3>
+      <table class="kv">
+        <tbody>
+          <tr>
+            <td>rating</td>
+            <td>
+              <Badge state={rating} ok={rating === "safe"} />
+              {score !== null ? <span class="mono" style={{ marginLeft: "8px" }}>{score}/100</span> : null}
+            </td>
+          </tr>
+          {reason ? (
+            <tr>
+              <td>reason</td>
+              <td>{reason}</td>
+            </tr>
+          ) : null}
+        </tbody>
+      </table>
+    </>
   );
 }
 
@@ -3606,8 +3175,12 @@ function EpisodeTable(props: {
                 <td class="mono">{stamp(ep.start)}</td>
                 <td class="mono">{stamp(ep.end)}</td>
                 <td class="mono">{(ep.end - ep.start).toFixed(1)}s</td>
-                {props.markers?.includes("prompt") ? <td>{ep.prompt_exists ? "✓" : "—"}</td> : null}
-                {props.markers?.includes("caption") ? <td>{ep.caption_exists ? "✓" : "—"}</td> : null}
+                {props.markers?.includes("prompt") ? (
+                  <td class={ep.prompt_exists ? "cell-ok" : "cell-dim"}>{ep.prompt_exists ? "✓" : "—"}</td>
+                ) : null}
+                {props.markers?.includes("caption") ? (
+                  <td class={ep.caption_exists ? "cell-ok" : "cell-dim"}>{ep.caption_exists ? "✓" : "—"}</td>
+                ) : null}
                 {props.renderActions ? (
                   <td class="row-actions">{props.renderActions(ep)}</td>
                 ) : null}
@@ -3973,7 +3546,7 @@ function GuidesTab(props: {
         ) : null}
         <div class="row" style={{ marginTop: "10px" }}>
           <button
-            class="accent ico-btn"
+            class="ico-btn"
             type="button"
             disabled={Boolean(busy) || !cfg}
             onClick={saveTextInputs}
@@ -3999,7 +3572,7 @@ function GuidesTab(props: {
           {editing === "bible" ? (
             <>
               {draft !== summaryRaw ? <span class="muted">• unsaved changes</span> : null}
-              <button class="accent ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
+              <button class="ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
                 <Icon glyph={Ico.check} />
                 {busy === "save" ? "saving…" : "save"}
               </button>
@@ -4066,7 +3639,7 @@ function GuidesTab(props: {
                 {draft !== episodeSummaryRaw ? (
                   <span class="muted">• unsaved changes</span>
                 ) : null}
-                <button class="accent ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
+                <button class="ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
                   <Icon glyph={Ico.check} />
                   {busy === "save" ? "saving…" : "save"}
                 </button>
@@ -4371,7 +3944,7 @@ function PromptsTab(props: {
             {editing === "prompt" ? (
               <>
                 {draft !== promptText ? <span class="muted">• unsaved changes</span> : null}
-                <button class="accent ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
+                <button class="ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
                   <Icon glyph={Ico.check} />
                   {busy === "save" ? "saving…" : "save"}
                 </button>
@@ -4419,7 +3992,7 @@ function PromptsTab(props: {
             {editing === "caption" ? (
               <>
                 {draft !== captionText ? <span class="muted">• unsaved changes</span> : null}
-                <button class="accent ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
+                <button class="ico-btn" disabled={Boolean(busy)} onClick={saveEdit}>
                   <Icon glyph={Ico.check} />
                   {busy === "save" ? "saving…" : "save"}
                 </button>
@@ -5180,10 +4753,15 @@ function DlssTab(props: {
   const s = props.status;
   const [cfg, setCfg] = useState<SeasonConfig | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [defaults, setDefaults] = useState<SeasonDefaults | null>(null);
+  const [defaultsBusy, setDefaultsBusy] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [saveNote, setSaveNote] = useState("");
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const runBusy = Boolean(props.liveRun && !isTerminal(props.liveRun));
+  // an edit marks the snapshot dirty so the debounced autosave effect below
+  // knows it must persist (the initial load must not trigger a save)
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
     api
@@ -5194,9 +4772,29 @@ function DlssTab(props: {
       .getSettings()
       .then(setSettings)
       .catch(() => setSettings(null));
+    api
+      .getDefaults()
+      .then(setDefaults)
+      .catch(() => setDefaults(null));
   }, [s.account, s.season]);
 
+  // autosave: every edit persists the dlss keys half a second after the last
+  // change, so there is no save step to forget (and no stale-snapshot PUT)
+  useEffect(() => {
+    if (!cfg || !dirtyRef.current) return;
+    const timer = window.setTimeout(() => {
+      setSaveState("saving");
+      api
+        .putSeasonConfig(s.account, s.season, dlssKeys(cfg))
+        .then(() => setSaveState("saved"))
+        .catch((err: Error) => setError(err.message));
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [cfg, s.account, s.season]);
+
   function set<K extends keyof SeasonConfig>(key: K, value: SeasonConfig[K]) {
+    dirtyRef.current = true;
+    setSaveState("idle");
     setCfg((prev) => (prev ? { ...prev, [key]: value } : prev));
   }
 
@@ -5238,21 +4836,6 @@ function DlssTab(props: {
     };
   }
 
-  async function save() {
-    if (!cfg) return;
-    setBusy("save");
-    setError("");
-    setSaveNote("");
-    try {
-      const res = await api.putSeasonConfig(s.account, s.season, dlssKeys(cfg));
-      setSaveNote(res.message);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy("");
-    }
-  }
-
   /** Save the edited options, then run the dlss step for the season; the
    *  workflow skips episodes whose sidecar already matches. */
   async function runDlss() {
@@ -5272,6 +4855,30 @@ function DlssTab(props: {
     } finally {
       setBusy("");
     }
+  }
+
+  /** Persist the tab's current options as the project defaults. */
+  async function setAsDefault() {
+    if (!cfg) return;
+    setDefaultsBusy(true);
+    setError("");
+    try {
+      const values = pickDefaults(cfg, DLSS_DEFAULT_KEYS);
+      await api.putDefaults(values);
+      setDefaults((prev) => (prev ? { ...prev, ...values } : prev));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDefaultsBusy(false);
+    }
+  }
+
+  /** Restore the tab's options to the stored defaults; autosave persists. */
+  function resetToDefaults() {
+    if (!cfg || !defaults) return;
+    dirtyRef.current = true;
+    setSaveState("idle");
+    setCfg({ ...cfg, ...pickDefaults(defaults, DLSS_DEFAULT_KEYS) });
   }
 
   if (!cfg) {
@@ -5346,16 +4953,31 @@ function DlssTab(props: {
       </p>
       <div class="row" style={{ marginTop: "12px" }}>
         <button
-          class="accent ico-btn"
+          class="ico-btn"
           type="button"
-          disabled={busy !== "" || runBusy}
-          onClick={save}
+          disabled={busy !== "" || runBusy || defaultsBusy || !defaults}
+          onClick={setAsDefault}
+          title="use these options for new seasons and resets"
         >
-          <Icon glyph={Ico.check} />
-          {busy === "save" ? "saving…" : "save options"}
+          <Icon glyph={Ico.star} />
+          set default
         </button>
         <button
           class="ico-btn"
+          type="button"
+          disabled={busy !== "" || runBusy || !defaults}
+          onClick={resetToDefaults}
+          title="restore these options to the defaults"
+        >
+          <Icon glyph={Ico.undo} />
+          reset
+        </button>
+        <span class="spacer" />
+        <span class="muted" aria-live="polite">
+          {saveState === "saving" ? "saving…" : saveState === "saved" ? "saved" : ""}
+        </span>
+        <button
+          class="accent ico-btn"
           type="button"
           disabled={busy !== "" || runBusy}
           onClick={runDlss}
@@ -5365,7 +4987,6 @@ function DlssTab(props: {
         </button>
       </div>
       <ErrorText error={error} />
-      {saveNote ? <p class="muted">{saveNote}</p> : null}
     </Card>
   );
 }
@@ -5379,20 +5000,49 @@ function WatermarkTab(props: {
 }) {
   const s = props.status;
   const [cfg, setCfg] = useState<SeasonConfig | null>(null);
+  const [defaults, setDefaults] = useState<SeasonDefaults | null>(null);
+  const [defaultsBusy, setDefaultsBusy] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [saveNote, setSaveNote] = useState("");
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [imgInfo, setImgInfo] = useState<{ ok: boolean; text: string } | null>(null);
   const runBusy = Boolean(props.liveRun && !isTerminal(props.liveRun));
+  // an edit marks the snapshot dirty so the debounced autosave effect below
+  // knows it must persist (the initial load must not trigger a save)
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
     api
       .getSeasonConfig(s.account, s.season)
       .then(setCfg)
       .catch((err: Error) => setError(err.message));
+    api
+      .getDefaults()
+      .then(setDefaults)
+      .catch(() => setDefaults(null));
   }, [s.account, s.season]);
 
+  // autosave: every edit persists the watermark keys half a second after the
+  // last change (the image file itself uploads immediately on pick; its path
+  // rides along here so the upload also lands without a save step)
+  useEffect(() => {
+    if (!cfg || !dirtyRef.current) return;
+    const timer = window.setTimeout(() => {
+      setSaveState("saving");
+      api
+        .putSeasonConfig(s.account, s.season, {
+          ...pickDefaults(cfg, WATERMARK_DEFAULT_KEYS),
+          watermark_image: cfg.watermark_image,
+        })
+        .then(() => setSaveState("saved"))
+        .catch((err: Error) => setError(err.message));
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [cfg, s.account, s.season]);
+
   function set<K extends keyof SeasonConfig>(key: K, value: SeasonConfig[K]) {
+    dirtyRef.current = true;
+    setSaveState("idle");
     setCfg((prev) => (prev ? { ...prev, [key]: value } : prev));
   }
 
@@ -5457,7 +5107,9 @@ function WatermarkTab(props: {
       const rel = await api.uploadFile(s.account, s.season, "watermark", file);
       // "<account>/<season>/image/watermark.<ext>" -> "image/watermark.<ext>"
       const idx = rel.indexOf("/image/");
-      set("watermark_image", idx >= 0 ? rel.slice(idx + 1) : rel);
+      dirtyRef.current = true;
+      setSaveState("idle");
+      setCfg((prev) => (prev ? { ...prev, watermark_image: idx >= 0 ? rel.slice(idx + 1) : rel } : prev));
       void inspectImage(file);
     } catch (err) {
       setError((err as Error).message);
@@ -5466,28 +5118,29 @@ function WatermarkTab(props: {
     }
   }
 
-  /** Only the watermark keys this tab owns: a full-object PUT would clobber
-   *  newer server-side values with this stale snapshot. */
-  async function save() {
+  /** Persist the placement options as the project defaults; the image stays
+   *  per-season (its file lives in the season's image/ dir). */
+  async function setAsDefault() {
     if (!cfg) return;
-    setBusy("save");
+    setDefaultsBusy(true);
     setError("");
-    setSaveNote("");
     try {
-      const res = await api.putSeasonConfig(s.account, s.season, {
-        watermark_enabled: cfg.watermark_enabled,
-        watermark_image: cfg.watermark_image,
-        watermark_position: cfg.watermark_position,
-        watermark_scale: cfg.watermark_scale,
-        watermark_opacity: cfg.watermark_opacity,
-        watermark_padding: cfg.watermark_padding,
-      });
-      setSaveNote(res.message);
+      const values = pickDefaults(cfg, WATERMARK_DEFAULT_KEYS);
+      await api.putDefaults(values);
+      setDefaults((prev) => (prev ? { ...prev, ...values } : prev));
     } catch (err) {
       setError((err as Error).message);
     } finally {
-      setBusy("");
+      setDefaultsBusy(false);
     }
+  }
+
+  /** Restore the placement options to the stored defaults; autosave persists. */
+  function resetToDefaults() {
+    if (!cfg || !defaults) return;
+    dirtyRef.current = true;
+    setSaveState("idle");
+    setCfg({ ...cfg, ...pickDefaults(defaults, WATERMARK_DEFAULT_KEYS) });
   }
 
   if (!cfg) {
@@ -5573,17 +5226,31 @@ function WatermarkTab(props: {
       </p>
       <div class="row" style={{ marginTop: "12px" }}>
         <button
-          class="accent ico-btn"
+          class="ico-btn"
           type="button"
-          disabled={busy !== "" || runBusy}
-          onClick={save}
+          disabled={busy !== "" || runBusy || defaultsBusy || !defaults}
+          onClick={setAsDefault}
+          title="use these options for new seasons and resets"
         >
-          <Icon glyph={Ico.check} />
-          {busy === "save" ? "saving…" : "save options"}
+          <Icon glyph={Ico.star} />
+          set default
         </button>
+        <button
+          class="ico-btn"
+          type="button"
+          disabled={busy !== "" || runBusy || !defaults}
+          onClick={resetToDefaults}
+          title="restore these options to the defaults"
+        >
+          <Icon glyph={Ico.undo} />
+          reset
+        </button>
+        <span class="spacer" />
+        <span class="muted" aria-live="polite">
+          {saveState === "saving" ? "saving…" : saveState === "saved" ? "saved" : ""}
+        </span>
       </div>
       <ErrorText error={error} />
-      {saveNote ? <p class="muted">{saveNote}</p> : null}
     </Card>
   );
 }
@@ -5759,6 +5426,14 @@ const IMAGE_EXT = /\.(png|jpe?g|webp)$/i;
 const AUDIO_EXT = /\.(mp3|wav|ogg|m4a|flac)$/i;
 const TEXT_EXT = /\.(json|txt|log)$/i;
 
+/** Human-readable file size for the artifacts summary. */
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
 function ArtifactsTab(props: { status: SeasonStatus }) {
   const s = props.status;
   const [files, setFiles] = useState<ArtifactFile[] | null>(null);
@@ -5777,17 +5452,52 @@ function ArtifactsTab(props: { status: SeasonStatus }) {
   if (error) return <ErrorText error={error} />;
   if (!files) return <p class="muted">loading artifacts…</p>;
 
-  // group by top-level season directory: matches the pipeline steps
+  // group by top-level season directory: matches the pipeline steps;
+  // files sitting directly in the season dir group as "root"
   const sections = new Map<string, ArtifactFile[]>();
   for (const file of files) {
-    const section = file.path.split("/")[0] || "root";
+    const section = file.path.includes("/") ? file.path.split("/")[0] : "root";
     const list = sections.get(section) ?? [];
     list.push(file);
     sections.set(section, list);
   }
 
+  // summary rows: total on top, then one per subfolder (sorted by name)
+  const summaryRows = [...sections.entries()]
+    .map(([name, list]) => ({
+      name,
+      files: list.length,
+      size: list.reduce((sum, f) => sum + f.size, 0),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const summaryTotal = {
+    name: "total",
+    files: summaryRows.reduce((sum, row) => sum + row.files, 0),
+    size: summaryRows.reduce((sum, row) => sum + row.size, 0),
+  };
+
   return (
     <>
+      <Card title="summary">
+        <table class="video-table">
+          <thead>
+            <tr>
+              <th>folder</th>
+              <th>files</th>
+              <th>size</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[summaryTotal, ...summaryRows].map((row) => (
+              <tr key={row.name}>
+                <td>{row.name}</td>
+                <td class="mono">{row.files}</td>
+                <td class="mono">{formatBytes(row.size)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
       {[...sections.entries()].map(([section, list]) => (
         <Card key={section} title={`artifacts: ${section}`}>
           <div class="grid">

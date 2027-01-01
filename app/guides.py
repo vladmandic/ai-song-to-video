@@ -53,8 +53,14 @@ def guides(
     # guideline per episode; skips/reuse/failures still advance the bar
     steps = 1 + len(ctx.episodes)
     done = 0
+    did_work = False  # any guideline generated; an all-reused pass exits EXIT_REUSED
     progress.begin(steps, "guides")
+    # generate_season_summary reuses the cached bible when it parses; mirror
+    # that check here so a pure-reuse run can report EXIT_REUSED
+    season_reused = not force and bool(_load_json(prompt_dir / f"{cfg.season}-summary.json"))
     season_summary = generate_season_summary(cfg, ctx.project.llm, ctx.insights, ctx.character, ctx.style, prompt_dir, force)
+    if not season_reused:
+        did_work = True
     done += 1
     progress.report(done, steps, "season bible")
     failures = 0
@@ -74,7 +80,7 @@ def guides(
                     # a corrupt cache must NOT count as reused: the prompts
                     # stage reads None for the same file and dead-locks the
                     # season until a --force run. Fall through to generation.
-                    log.info('reuse file="%s" (--force to redo)', out.name)
+                    log.info('reuse file="%s"', out.name)
                     prior.append(
                         {
                             "id": episode_id,
@@ -128,6 +134,9 @@ def guides(
                 prior_lines=prior_lines,
                 tweaks=tweaks,
             )
+            # generate_episode_summary only reaches its LLM call when there
+            # was no valid cached guideline (the reuse branch continued above)
+            did_work = True
             done += 1
             progress.report(done, steps, f"{episode_id} guideline")
         except (llm_tools.LlmError, ConfigError, KeyError, ValueError, OSError) as exc:
@@ -156,7 +165,7 @@ def guides(
         log.error(msg)
         return 1
     log.info("guides complete for %s/%s (%d episodes)", account, season, len(ctx.episodes))
-    return 0
+    return config.EXIT_REUSED if not did_work else 0
 
 
 def _load_json(path: Path) -> dict[str, Any] | None:

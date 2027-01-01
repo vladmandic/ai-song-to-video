@@ -134,6 +134,8 @@ class QueueItem(BaseModel):
     # pending | running | succeeded | failed
     status: str
     error: str = ""
+    # informational outcome note (e.g. "reused": every step was already done)
+    note: str = ""
     run_id: str = ""
 
 
@@ -157,6 +159,8 @@ class RunStatus(BaseModel):
     started_at: str = ""
     finished_at: str = ""
     error: str = ""
+    # informational outcome note (e.g. "reused": every step was already done)
+    note: str = ""
     log_exists: bool = False  # per-run log file written under <root>/runs/
     progress: RunProgress | None = None  # latest reported step (absent when none)
 
@@ -185,6 +189,7 @@ class SeasonStatus(BaseModel):
     mode: str = "audio"
     story_total_duration: float = 0.0
     episode_duration: float = 0.0  # the UI derives the init step from these
+    episode_count: int = 0  # the stored plan count (the init tab edits it)
     episodes: list[EpisodeStatus] = Field(default_factory=list)
     image_analysis: dict[str, bool] = Field(default_factory=dict)
     images: list[dict[str, Any]] = Field(default_factory=list)
@@ -230,10 +235,13 @@ class SeasonConfigRequest(BaseModel):
     tela_spark: bool | None = None
     tela_upscaler: bool | None = None
     tela_extra_args: str | None = Field(default=None, max_length=8000)
-    # episode plan is set once in the new-project workflow; the config edits
-    # may omit them (absent keys stay untouched on disk)
+    # episode plan: set in the new-project workflow, editable on the init tab
+    # (absent keys stay untouched on disk; the merged-view validation keeps
+    # the story ceil(total/episode_duration) agreement honest)
     episode_count: Annotated[int, Field(ge=1, le=99)] | None = None
     episode_duration: Annotated[float, Field(gt=0, le=600)] | None = None
+    # story seasons: total season length in seconds (the init tab edits it)
+    story_total_duration: Annotated[float, Field(ge=0, le=99 * 600)] | None = None
     # story-mode steering (docs/PLAN-9.md); omitted keys stay untouched
     story_tone: str | None = Field(default=None, max_length=500)
     sound_direction: str | None = Field(default=None, max_length=500)
@@ -260,6 +268,51 @@ class SeasonConfigRequest(BaseModel):
     # watermark (burned into the raw renders by the finalize step)
     watermark_enabled: bool | None = None
     watermark_image: str | None = Field(default=None, max_length=200)
+    watermark_position: str | None = Field(
+        default=None,
+        pattern=r"^(top/left|top/center|top/right|center"
+        r"|bottom/left|bottom/center|bottom/right|random)$",
+    )
+    watermark_scale: Annotated[float, Field(ge=0.02, le=1.0)] | None = None
+    watermark_opacity: Annotated[float, Field(ge=0.0, le=1.0)] | None = None
+    watermark_padding: Annotated[float, Field(ge=0.0, le=0.2)] | None = None
+
+
+class DefaultsRequest(BaseModel):
+    """Project-level defaults edit (project/defaults.json): the subset of
+    season-config keys the "set default" actions manage - the new-project
+    form's provider/tweaks sections and the dlss/watermark tabs. Every field
+    is optional: an omitted key keeps its stored value."""
+
+    provider: str | None = Field(default=None, min_length=1, max_length=100)
+    provider_model: str | None = Field(default=None, min_length=1, max_length=100)
+    resolution: str | None = Field(default=None, min_length=1, max_length=50)
+    aspect_ratio: str | None = Field(default=None, min_length=1, max_length=20)
+    video_backend: Literal["online", "local"] | None = None
+    tela_mode: Literal["serve", "render"] | None = None
+    tela_models_dir: str | None = Field(default=None, max_length=500)
+    tela_checkpoint: str | None = Field(default=None, max_length=500)
+    tela_lora: str | None = Field(default=None, max_length=500)
+    tela_width: Annotated[int, Field(ge=64, le=8192)] | None = None
+    tela_height: Annotated[int, Field(ge=64, le=8192)] | None = None
+    tela_steps: Annotated[int, Field(ge=1, le=64)] | None = None
+    tela_spark: bool | None = None
+    tela_upscaler: bool | None = None
+    tela_extra_args: str | None = Field(default=None, max_length=8000)
+    text_share_min: Annotated[int, Field(ge=0, le=100)] | None = None
+    text_share_max: Annotated[int, Field(ge=0, le=100)] | None = None
+    cuts_min: Annotated[int, Field(ge=0, le=10)] | None = None
+    cuts_max: Annotated[int, Field(ge=0, le=10)] | None = None
+    character_min: Annotated[int, Field(ge=0, le=100)] | None = None
+    character_max: Annotated[int, Field(ge=0, le=100)] | None = None
+    dlss_ops: str | None = Field(default=None, pattern=r"^[nfs]{0,3}$")
+    dlss_vsr_scale: Annotated[float, Field(ge=1.0, le=4.0)] | None = None
+    dlss_fg_factor: Annotated[int, Field(ge=1, le=8)] | None = None
+    dlss_nr_intensity: Annotated[float, Field(ge=0.0, le=2.0)] | None = None
+    dlss_nr_colour: Annotated[float, Field(ge=0.0, le=2.0)] | None = None
+    dlss_nr_local_tone: Annotated[float, Field(ge=0.0, le=2.0)] | None = None
+    dlss_nr_skin_structure: Annotated[float, Field(ge=0.0, le=2.0)] | None = None
+    watermark_enabled: bool | None = None
     watermark_position: str | None = Field(
         default=None,
         pattern=r"^(top/left|top/center|top/right|center"
@@ -313,6 +366,8 @@ class SeasonSummary(BaseModel):
 
     id: str
     mode: str = "audio"
+    # the season delivered at least one final video (any mp4 in video/)
+    has_final_video: bool = False
 
 
 class AccountSummary(BaseModel):

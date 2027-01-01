@@ -83,9 +83,14 @@ A CLI, REST API and Web client manage the whole pipeline.
 
 - Analyzes character and style images to create a "series bible" for the
   season
-- Every analysis writes a `<name>.sha` sidecar (`character.sha`, `style.sha`)
-  recording the sha256 of the images it was built from, so replacing, editing
-  or removing an image invalidates it; `--force` re-analyzes
+- Runs a safety check over every season image (`image/analysis/safety.json`):
+  a 0-100 score plus a `safe`/`suggestive`/`nsfw` rating and a short reason,
+  scored for an SFW public social delivery; shown in the image tab's details
+  card
+- Every analysis writes a `<name>.sha` sidecar (`character.sha`, `style.sha`,
+  `safety.sha`) recording the sha256 of the images it was built from, so
+  replacing, editing or removing an image invalidates it; `--force`
+  re-analyzes
 
 ### Guides
 
@@ -319,17 +324,39 @@ uv run socials serve          # open http://127.0.0.1:8000
 Accounts (project directories) whose name starts with `_` are hidden from the
 UI; start the server with `uv run socials serve --all` to show them too.
 
-The "queue" card below "run" is a global work queue across all projects:
-"queue" adds the selected workflows (with the run section's current options)
-for the open season, "run" executes everything queued serially in order (a
-failed item stops the queue), "clear" empties it; queued rows also have
-per-row run/remove buttons. The queue lives in server memory only - it does
-not survive a server restart.
+All workspace runs go through a global work queue shared across every
+project, so run staging lives with the season while run execution lives in a
+global console:
 
-The workspace "run log" card names the current step and carries two progress
-bars: an overall one across the chained workflows of the run, and an
-individual one for the running task (e.g. `video 2/9`; tela serve renders
-additionally advance it smoothly with the job's live intra-job percentage).
+- The "execute" card on the workspace tab is where you select what should run:
+  pick the workflows (in pipeline order, with the current options) for the open
+  season, then "queue" stages them into the global queue. It does not start
+  anything.
+- The run console is pinned to the bottom of the viewport on every route
+  (projects, season tabs, settings). Collapsed it is a status bar: an activity
+  light, what is running (`workflow · account / season` with its live
+  percentage), and the expand toggle. Expanded it carries "run" (executes the
+  queued items serially - one at a time, in order; a failed item stops the
+  queue, fix it and press run again to resume), "clear" (empties the queue),
+  "stop" (halts the active run), the queue table (each item's project, status,
+  note, plus per-item run/remove actions) and, behind the "log" checkbox, the
+  server log tail ("follow" keeps it pinned to the newest line). Its expanded /
+  collapsed state is remembered across reloads.
+- The topbar carries the run status pill beside the LLM health pill
+  (`idle`, `N queued`, `workflow · account / season` while busy, `… failed`);
+  clicking it opens the console.
+
+Items added while the queue is draining join that run. The queue keeps
+draining after you close the page - but it lives in server memory only and
+does not survive a server restart. A workflow that generated nothing (every
+artifact was already in place) still succeeds and the queue item carries a
+"reused" note in its dedicated column - the status stays binary, the note
+tells the story.
+
+The console carries two progress bars: an overall one across the chained
+workflows of the run, and an individual one for the running task (e.g.
+`video 2/9`; tela serve renders additionally advance it smoothly with the
+job's live intra-job percentage).
 
 For development, run `pnpm run dev` in `web/` alongside `socials serve`
 (the dev server proxies `/api` to port 8000).
@@ -340,6 +367,14 @@ the per-episode guidelines (and the tweak ranges they bake in) on the
 "guides" tab, inspects prompts/captions per episode — including the exact
 JSON request sent to the video provider — and plays finished videos.
 
+The new-project form and the dlss/watermark tabs share one set of project
+defaults: the form's provider and tweaks sections and both tabs carry
+"set default" (persist the section's values into `project/defaults.json`)
+and "reset" (restore the stored values). The new-project form prefills from
+these defaults, and a season config that does not set a defaults-managed key
+inherits it. The dlss and watermark tabs autosave every edit half a second
+after the last change - there is no save step.
+
 ## Configuration
 
 - Project settings live in `project/config.json` (llm endpoint/model +
@@ -349,6 +384,11 @@ JSON request sent to the video provider — and plays finished videos.
   `project/<account>/<season>/config.json` (provider, model, episodes,
   `ref_audio`...). The `--ref-audio` / `--no-ref-audio` flags on `prompts`
   and `video` override the per-season `ref_audio` setting for one run.
+- `project/defaults.json` stores the defaults-managed season-config keys
+  (provider/tela, tweak ranges, dlss, watermark placement - the watermark
+  image stays per-season). It is written by the UI's "set default" actions
+  and fills any defaults-managed key a season config does not set; the
+  hardcoded values in `app/config.py` remain the last-resort fallback.
 - LLM endpoint resolution: project config first, then env overrides:
   `SOCIALS_LLM_BASE_URL`, `SOCIALS_LLM_API_KEY` (wins over the stored
   fallback), `SOCIALS_LLM_MODEL`.

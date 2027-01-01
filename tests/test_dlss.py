@@ -436,7 +436,8 @@ class TestWorkflowGlue:
     def test_disabled_ops_is_a_noop(self, tmp_path: Path):
         (tmp_path / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
         root = self._season(tmp_path, dlss_ops="")
-        assert dlss_module.dlss_workflow(root, "acc", "s01", False, "") == 0
+        # nothing to do = nothing generated: EXIT_REUSED
+        assert dlss_module.dlss_workflow(root, "acc", "s01", False, "") == dlss_module.config.EXIT_REUSED
 
     def test_unknown_episode_raises(self, tmp_path: Path):
         root = self._season(tmp_path)
@@ -457,9 +458,9 @@ class TestWorkflowGlue:
             json.dumps({"version": 1, "episodes": [{"id": "e01", "start": 0, "end": 15}]}),
             encoding="utf-8",
         )
-        # empty manifest: nothing generated yet
+        # empty manifest: nothing generated yet -> nothing enhanced: EXIT_REUSED
         video_tools.save_manifest(dirs, video_tools.Manifest())
-        assert dlss_module.dlss_workflow(root, "acc", "s01", False, "") == 0
+        assert dlss_module.dlss_workflow(root, "acc", "s01", False, "") == dlss_module.config.EXIT_REUSED
         assert not fake_pipeline.calls
 
     def _season(self, tmp_path: Path, **extra: Any) -> Path:

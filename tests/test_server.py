@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
-from app import config
+from app import config, server
 from app.api_models import RunRequest
 from app.server import RunRegistry, create_app
 from fastapi.testclient import TestClient
@@ -406,6 +406,46 @@ class TestEndpoints:
         assert response.status_code == 200
         assert json.loads(path.read_text(encoding="utf-8"))["text_share_max"] == 90
 
+    def test_defaults_round_trip(self, project: Path, client: TestClient):
+        body = client.get("/api/v1/defaults").json()
+        assert body["provider"] == config.DEFAULT_PROVIDER  # hardcoded baseline
+        assert not (project / "defaults.json").exists()  # GET must not create it
+        response = client.put("/api/v1/defaults", json={"provider": "vidlab", "cuts_min": 3})
+        assert response.status_code == 200
+        saved = json.loads((project / "defaults.json").read_text(encoding="utf-8"))
+        assert saved == {"provider": "vidlab", "cuts_min": 3}
+        body = client.get("/api/v1/defaults").json()
+        assert body["provider"] == "vidlab"
+        assert body["cuts_min"] == 3
+        assert body["cuts_max"] == config.DEFAULT_CUTS_RANGE[1]  # untouched key
+        # a later partial PUT keeps the earlier stored defaults
+        client.put("/api/v1/defaults", json={"provider_model": "k2"})
+        body = client.get("/api/v1/defaults").json()
+        assert body["provider"] == "vidlab"
+        assert body["provider_model"] == "k2"
+
+    def test_defaults_reject_invalid_values(self, client: TestClient):
+        # a cross-field break (min > max) against the effective defaults 400s
+        response = client.put("/api/v1/defaults", json={"cuts_min": 9, "cuts_max": 1})
+        assert response.status_code == 400
+        # an out-of-range value fails pydantic validation before the handler
+        response = client.put("/api/v1/defaults", json={"dlss_vsr_scale": 9.0})
+        assert response.status_code == 422
+
+    def test_defaults_fill_season_keys_the_config_omits(self, project: Path, client: TestClient):
+        path = project / "acc" / "s01" / "config.json"
+        path.write_text(json.dumps({"version": 1}), encoding="utf-8")
+        client.put("/api/v1/defaults", json={"provider_model": "custom", "watermark_opacity": 0.9})
+        cfg = config.load_season_config(project, "acc", "s01")
+        assert cfg.provider_model == "custom"
+        assert cfg.watermark_opacity == 0.9
+        # the season's own value always wins over defaults.json
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["watermark_opacity"] = 0.2
+        path.write_text(json.dumps(data), encoding="utf-8")
+        cfg = config.load_season_config(project, "acc", "s01")
+        assert cfg.watermark_opacity == 0.2
+
     def test_season_status(self, client: TestClient):
         response = client.get("/api/v1/projects/acc/seasons/s01/status")
         assert response.status_code == 200
@@ -451,10 +491,28 @@ class TestEndpoints:
         shown = TestClient(create_app(project, show_hidden=True)).get("/api/v1/projects").json()
         assert [p["account"] for p in shown] == ["_perfect", "acc"]
 
+    def test_reveal_project_opens_the_dir(self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch):
+        # the desktop opener is a detached subprocess: record the command
+        # instead of spawning a file manager inside the test run
+        commands: list[list[str]] = []
+        monkeypatch.setattr(
+            server,
+            "_open_in_file_manager",
+            lambda path: commands.append([str(path)]),
+        )
+        response = client.post("/api/v1/projects/acc/reveal")
+        assert response.status_code == 200
+        assert commands == [[str(project / "acc")]]
+        missing = client.post("/api/v1/projects/nope/reveal")
+        assert missing.status_code == 404
+
     def test_list_seasons(self, project: Path, client: TestClient):
+        # s01 delivered a final video: the home grid marks its season chip
+        video_dir = config.season_dirs(project, "acc", "s01")["video"]
+        (video_dir / "acc-s01-full.mp4").write_bytes(b"")
         response = client.get("/api/v1/projects/acc/seasons")
         assert response.status_code == 200
-        assert response.json() == [{"id": "s01", "mode": "audio"}]
+        assert response.json() == [{"id": "s01", "mode": "audio", "has_final_video": True}]
         missing = client.get("/api/v1/projects/nope/seasons")
         assert missing.status_code == 404
 
@@ -466,7 +524,10 @@ class TestEndpoints:
             encoding="utf-8",
         )
         rows = client.get("/api/v1/projects/acc/seasons").json()
-        assert rows == [{"id": "s01", "mode": "audio"}, {"id": "s02", "mode": "story"}]
+        assert rows == [
+            {"id": "s01", "mode": "audio", "has_final_video": False},
+            {"id": "s02", "mode": "story", "has_final_video": False},
+        ]
 
     def test_character_image_pooled_across_seasons(self, project: Path, client: TestClient):
         import os
@@ -951,7 +1012,17 @@ class TestQueue:
         assert response.status_code == 200
         return response.json()[-1]
 
-    def test_add_run_drains_serially(self, qclient: TestClient, monkeypatch: pytest.MonkeyPatch):
+    def _wait_running(self, client: TestClient, item_id: str) -> None:
+        """Wait until the queue item *item_id* is being executed."""
+        deadline = time.monotonic() + 5.0
+        while True:
+            items = {i["id"]: i["status"] for i in client.get("/api/v1/queue").json()}
+            if items.get(item_id) == "running":
+                return
+            assert time.monotonic() < deadline, "queue item never started"
+            time.sleep(0.05)
+
+    def test_drains_serially(self, qclient: TestClient, monkeypatch: pytest.MonkeyPatch):
         from app import caption
 
         order: list[str] = []
@@ -968,6 +1039,30 @@ class TestQueue:
         items = _wait_queue_idle(qclient)
         assert [i["status"] for i in items] == ["succeeded"] * 3
         assert order == ["acc/s01", "acc/s02", "acc2/s01"]  # queue order, serial
+
+    def test_added_mid_drain_is_picked_up(self, qclient: TestClient, monkeypatch: pytest.MonkeyPatch):
+        # the queue is the append-while-running surface: an item enqueued
+        # after the drain started still executes, in order, on the same drain
+        from app import caption
+
+        release = threading.Event()
+        order: list[str] = []
+
+        def gate(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
+            if not order:
+                release.wait(5.0)  # hold the first item until the second is added
+            order.append(f"{account}/{season}")
+            return 0
+
+        monkeypatch.setattr(caption, "captions", gate)
+        first = self._add(qclient, "acc", "s01")
+        assert qclient.post("/api/v1/queue/run").status_code == 200
+        self._wait_running(qclient, first["id"])
+        self._add(qclient, "acc", "s02")  # joins the already-running drain
+        release.set()
+        items = _wait_queue_idle(qclient)
+        assert [i["status"] for i in items] == ["succeeded", "succeeded"]
+        assert order == ["acc/s01", "acc/s02"]
 
     def test_failure_stops_the_queue(self, qclient: TestClient, monkeypatch: pytest.MonkeyPatch):
         from app import caption
@@ -990,12 +1085,37 @@ class TestQueue:
         assert items[0]["error"] == "deliberate failure"
         assert seen == ["acc/s01"]  # the item queued behind it never ran
 
+    def test_reused_run_succeeds_with_a_note(self, qclient: TestClient, monkeypatch: pytest.MonkeyPatch):
+        # a workflow that generated nothing (everything already done) exits
+        # EXIT_REUSED: the run + queue item stay succeeded, tagged with a
+        # "reused" note, and the queue keeps draining behind it
+        from app import caption
+
+        order: list[str] = []
+
+        def reused(root: Path, account: str, season: str, force: bool, tags: str = "", episodes: str = "") -> int:
+            order.append(f"{account}/{season}")
+            return config.EXIT_REUSED
+
+        monkeypatch.setattr(caption, "captions", reused)
+        self._add(qclient, "acc", "s01")
+        self._add(qclient, "acc", "s02")
+        assert qclient.post("/api/v1/queue/run").status_code == 200
+        items = _wait_queue_idle(qclient)
+        assert [i["status"] for i in items] == ["succeeded"] * 2
+        assert [i["note"] for i in items] == ["reused"] * 2
+        assert order == ["acc/s01", "acc/s02"]  # a reused item does not stop the queue
+        # the run record carries the same note
+        run = qclient.get(f"/api/v1/runs/{items[0]['run_id']}").json()
+        assert run["status"] == "succeeded"
+        assert run["note"] == "reused"
+
     def test_remove_and_clear(self, qclient: TestClient):
         first = self._add(qclient, "acc", "s01")
         self._add(qclient, "acc", "s02")
-        response = qclient.delete(f"/api/v1/queue/{first['id']}")
-        assert response.status_code == 200
-        assert [i["account"] + "/" + i["season"] for i in response.json()] == ["acc/s02"]
+        removed = qclient.delete(f"/api/v1/queue/{first['id']}")
+        assert removed.status_code == 200
+        assert [i["account"] + "/" + i["season"] for i in removed.json()] == ["acc/s02"]
         assert qclient.delete("/api/v1/queue/nope").status_code == 404
         cleared = qclient.delete("/api/v1/queue")
         assert cleared.json() == []
@@ -1031,7 +1151,7 @@ class TestQueue:
         items = _wait_queue_idle(qclient)
         statuses = {i["account"] + "/" + i["season"]: i["status"] for i in items}
         assert statuses == {"acc/s01": "pending", "acc/s02": "succeeded"}
-        assert seen == ["acc/s02"]
+        assert seen == ["acc/s02"]  # the other item stays pending
 
     def test_run_while_busy_rejected(self, qclient: TestClient, monkeypatch: pytest.MonkeyPatch):
         from app import caption

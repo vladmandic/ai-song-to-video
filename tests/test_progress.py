@@ -2,7 +2,7 @@
 run registry surfaces as RunStatus.progress for the UI.
 """
 
-# pylint: disable=redefined-outer-name
+# pylint: disable=redefined-outer-name, protected-access
 
 from __future__ import annotations
 
@@ -71,6 +71,26 @@ class TestProgress:
         state = progress.get("clamp")
         assert state is not None
         assert state.detail == 1.0
+
+    def test_bar_prefix_is_fixed_and_note_appends(self, monkeypatch):
+        # the live bar's prefix stays the begin() step name for the whole run;
+        # per-step labels are appended at the END of the line (a task field)
+        import io
+
+        from rich.console import Console
+
+        monkeypatch.setattr(progress, "console", Console(force_terminal=True, file=io.StringIO()))
+        name = threading.current_thread().name
+        try:
+            progress.begin(2, "image analysis")
+            progress.report(1, 2, "character reused")
+            entry = progress._bars[name]
+            task = entry.progress.tasks[entry.task]
+            assert task.description == "image analysis"  # the prefix never changes
+            assert task.fields["note"] == "character reused"
+            assert task.completed == 1
+        finally:
+            progress._bars.pop(name, None)
 
     def test_set_detail_without_a_reported_step_is_noop(self):
         # no begin()/report() yet: nothing to attach the fraction to

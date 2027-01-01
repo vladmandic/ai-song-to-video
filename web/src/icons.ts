@@ -19,6 +19,7 @@ export const Ico = {
   checkCircle: "\u{f05e0}", // nf-md-check_circle
   chevronDown: "\u{f0140}", // nf-md-chevron_down
   chevronRight: "\u{f0142}", // nf-md-chevron_right
+  chevronUp: "\u{f0143}", // nf-md-chevron_up
   clipboard: "\u{f0147}", // nf-md-clipboard
   copy: "\u{f018f}", // nf-md-content_copy
   expandHorizontal: "\u{f084e}", // nf-md-arrow_expand_horizontal
@@ -55,6 +56,7 @@ export const Ico = {
   robot: "\u{f06a9}", // nf-md-robot
   sparkles: "\u{f0461}", // nf-md-sparkles
   star: "\u{f04ce}", // nf-md-star
+  stop: "\u{f04db}", // nf-md-stop (filled square; codepoint verified against the MDI webfont CSS + the bundled font)
   sync: "\u{f04e6}", // nf-md-sync
   text: "\u{f09a8}", // nf-md-text
   theme: "\u{f050e}", // nf-md-theme_light_dark

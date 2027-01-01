@@ -340,6 +340,7 @@ def run_asr(args: argparse.Namespace) -> int:
     # alignment step only exists when --align was asked for
     steps = 2 + (1 if args.align else 0)
     done = 0
+    did_work = False  # any generated artifact; an all-reused pass exits EXIT_REUSED
     progress.begin(steps, "asr")
 
     # a swapped-in song (re-init under the same song_file name) invalidates the
@@ -348,6 +349,7 @@ def run_asr(args: argparse.Namespace) -> int:
     if not lyrics.is_file() or args.force or not fresh:
         if lyrics.is_file() and not fresh:
             log.info("song changed since the cached asr run; re-running")
+        did_work = True
         # a swapped song must re-separate even when every stem name still
         # exists: otherwise the OLD song's stems would be transcribed and
         # then certified against the new song's sha - a stale transcript
@@ -379,10 +381,11 @@ def run_asr(args: argparse.Namespace) -> int:
         started = time.monotonic()
         align(vocals, lyrics, aligned, device)
         timing.mark("align", time.monotonic() - started)
+        did_work = True
         progress.report(steps, steps, "alignment")
     elif args.align:
         progress.report(steps, steps, "alignment cached")
-    return 0
+    return config.EXIT_REUSED if not did_work else 0
 
 
 def main(argv: list[str] | None = None) -> int:

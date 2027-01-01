@@ -102,6 +102,72 @@ export interface SeasonConfig {
   arc_style: string;
 }
 
+/** The defaults-managed season-config keys, grouped by the UI sections that
+ *  manage them ("set default" / "reset" targets; the server persists exactly
+ *  these into project/defaults.json). */
+export const PROVIDER_DEFAULT_KEYS = [
+  "provider",
+  "provider_model",
+  "resolution",
+  "aspect_ratio",
+  "video_backend",
+  "tela_mode",
+  "tela_models_dir",
+  "tela_checkpoint",
+  "tela_lora",
+  "tela_width",
+  "tela_height",
+  "tela_steps",
+  "tela_spark",
+  "tela_upscaler",
+  "tela_extra_args",
+] as const satisfies ReadonlyArray<keyof SeasonConfig>;
+
+export const TWEAKS_DEFAULT_KEYS = [
+  "text_share_min",
+  "text_share_max",
+  "cuts_min",
+  "cuts_max",
+  "character_min",
+  "character_max",
+] as const satisfies ReadonlyArray<keyof SeasonConfig>;
+
+export const DLSS_DEFAULT_KEYS = [
+  "dlss_ops",
+  "dlss_vsr_scale",
+  "dlss_fg_factor",
+  "dlss_nr_intensity",
+  "dlss_nr_colour",
+  "dlss_nr_local_tone",
+  "dlss_nr_skin_structure",
+] as const satisfies ReadonlyArray<keyof SeasonConfig>;
+
+/** the watermark IMAGE is per-season (its file lives in the season dir);
+ *  only the burn placement options are defaults-managed */
+export const WATERMARK_DEFAULT_KEYS = [
+  "watermark_enabled",
+  "watermark_position",
+  "watermark_scale",
+  "watermark_opacity",
+  "watermark_padding",
+] as const satisfies ReadonlyArray<keyof SeasonConfig>;
+
+export type SeasonDefaults = Pick<
+  SeasonConfig,
+  (typeof PROVIDER_DEFAULT_KEYS)[number] | (typeof TWEAKS_DEFAULT_KEYS)[number] | (typeof DLSS_DEFAULT_KEYS)[number] | (typeof WATERMARK_DEFAULT_KEYS)[number]
+>;
+
+/** Pick the defaults-managed keys of one group out of a config (the
+ *  "set default" payload of that section). */
+export function pickDefaults<K extends keyof SeasonDefaults>(
+  source: SeasonDefaults,
+  keys: readonly K[]
+): Pick<SeasonDefaults, K> {
+  const out = {} as Pick<SeasonDefaults, K>;
+  for (const key of keys) out[key] = source[key];
+  return out;
+}
+
 /** ffprobe facts about the season song; keys omitted when absent. */
 export interface SongInfo {
   format_name?: string;
@@ -146,10 +212,14 @@ export interface Project {
   character: string;
   /** dominant color of the character image as "#rrggbb" ("" when none/undecodable); tints the card */
   tint?: string;
+  /** delivered final videos across all of the account's seasons */
+  final_videos: number;
 }
 
 /** One season row of the home grid: the card renders a mode icon + tint. */
 export interface SeasonSummary {
+  /** the season delivered at least one final video */
+  has_final_video: boolean;
   id: string;
   mode: string;
 }
@@ -251,6 +321,8 @@ export interface QueueItem {
   workflow: Workflow;
   status: "pending" | "running" | "succeeded" | "failed";
   error: string;
+  /** informational outcome note (e.g. "reused": every step was already done) */
+  note?: string;
   run_id: string;
 }
 
@@ -279,6 +351,8 @@ export interface RunStatus {
   started_at: string;
   finished_at: string;
   error: string;
+  /** informational outcome note (e.g. "reused": every step was already done) */
+  note?: string;
   log_exists?: boolean;
   progress?: RunProgress | null;
 }
@@ -321,6 +395,8 @@ export interface SeasonStatus {
   story_total_duration: number;
   /** the configured episode duration (init step derivation) */
   episode_duration: number;
+  /** the stored episode plan count (the init tab edits it) */
+  episode_count: number;
   asr_exists: boolean;
   episodes: EpisodeStatus[];
   image_analysis: Record<string, boolean>;
@@ -406,6 +482,10 @@ export const api = {
   projects: (): Promise<Project[]> => request("/projects"),
 
   seasons: (account: string): Promise<SeasonSummary[]> => request(`/projects/${account}/seasons`),
+
+  /** open the account's project dir in the desktop file manager */
+  revealProject: (account: string): Promise<MessageResponse> =>
+    request(`/projects/${encodeURIComponent(account)}/reveal`, { method: "post" }),
 
   /** every character across all accounts (newest first). Tolerates an older
    * server shape (plain root-relative paths) by deriving name/account from
@@ -602,6 +682,15 @@ export const api = {
     `${API_PREFIX}/projects/${account}/seasons/${season}/export`,
 
   getSettings: (): Promise<Settings> => request("/settings"),
+
+  /** Effective project defaults (hardcoded values + defaults.json overrides):
+   *  the "reset" targets and the new-project form prefill. */
+  getDefaults: (): Promise<SeasonDefaults> => request("/defaults"),
+
+  /** Store the defaults-managed keys as the project defaults; omitted keys
+   *  keep their stored value. */
+  putDefaults: (body: Partial<SeasonDefaults>): Promise<MessageResponse> =>
+    request("/defaults", { method: "PUT", body: JSON.stringify(body) }),
 
   putSettings: (body: {
     model?: string;

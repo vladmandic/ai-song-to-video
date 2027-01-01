@@ -238,7 +238,9 @@ class TestWatermarkPass:
             return False
 
         self._arm(tmp_path, monkeypatch, watermarked, burn)
-        assert self._finalize(tmp_path) == 0
+        # nothing was generated (one burn failed, one was already marked,
+        # every entry up to date): EXIT_REUSED
+        assert self._finalize(tmp_path) == finalize_module.config.EXIT_REUSED
         dirs = finalize_module.config.season_dirs(tmp_path, "acct", "s01")
         entries = video_module.load_manifest(dirs).entries
         assert entries["e01"].compress == "done"  # untouched by the failure

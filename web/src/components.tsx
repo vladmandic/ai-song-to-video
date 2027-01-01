@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 
-import { api } from "./api";
+import { api, isTerminal, type RunProgress, type RunStatus } from "./api";
 import { Ico } from "./icons";
 import type { ComponentChildren, HTMLInputTypeAttribute, JSX } from "preact";
 
@@ -378,6 +378,95 @@ export function TypedConfirm(props: {
         <Icon glyph={Ico.close} />
         cancel
       </button>
+    </div>
+  );
+}
+/* ------------------------------------------------------- run progress bars */
+
+/** Progress bar for the workflow currently running: the server reports the
+ *  planned step count and the completed steps (app/progress.py); this renders
+ *  it as a deterministic bar with the current step label. */
+export function RunProgressBar(props: { progress: RunProgress }) {
+  const { done, total, label, detail } = props.progress;
+  // `detail` is the intra-step fraction of the current step (tela serve jobs
+  // report a live percentage); it smooths the bar between step completions
+  const eff = Math.min(total, done + (detail ?? 0));
+  const pct = total > 0 ? Math.min(100, Math.round((eff / total) * 100)) : 0;
+  return (
+    <div class="run-progress">
+      <div
+        class="run-progress-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuenow={eff}
+        aria-valuemax={total}
+      >
+        <div class="run-progress-fill" style={{ width: `${pct}%` }} />
+      </div>
+      <span class="run-progress-label">
+        {done}/{total}
+        {label ? ` — ${label}` : ""}
+      </span>
+    </div>
+  );
+}
+
+/** Run console progress block: an "overall" bar across the whole run chain
+ *  (all queued workflows combined) plus an individual bar for the running
+ *  task, which advances with the run's own step reports - and, for tela
+ *  renders, smoothly with the job's live intra-job percentage (`detail`).
+ *  With no chain the single task's progress mirrors onto both bars; a task
+ *  that ended successfully counts as complete. */
+export function RunLogProgress(props: { tasks: string[]; completed: number; run: RunStatus | null; busy: boolean }) {
+  const prog = props.run?.progress ?? null;
+  const succeededEnd = Boolean(props.run && isTerminal(props.run) && props.run.status === "succeeded");
+  const taskFrac =
+    prog && prog.total > 0
+      ? Math.min(1, (prog.done + (prog.detail ?? 0)) / prog.total)
+      : succeededEnd
+        ? 1
+        : 0;
+  const overallFrac = props.tasks.length ? Math.min(1, (props.completed + taskFrac) / props.tasks.length) : 0;
+  const overallPct = Math.round(overallFrac * 100);
+  const taskPct = Math.round(taskFrac * 100);
+  const currentName = props.run?.workflow || props.tasks[Math.min(props.completed, props.tasks.length - 1)] || "task";
+  // the task row only makes sense while something is running or reporting:
+  // a finished run with no progress record keeps the overall bar only
+  const showTask = Boolean(prog) || props.busy;
+  return (
+    <div class="run-progress-block">
+      <div class="run-progress">
+        <span class="run-progress-name">overall</span>
+        <div
+          class="run-progress-track"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={overallPct}
+          aria-label="overall run progress"
+        >
+          <div class="run-progress-fill" style={{ width: `${overallPct}%` }} />
+        </div>
+        <span class="run-progress-label">{overallPct}%</span>
+      </div>
+      {showTask ? (
+        <div class="run-progress">
+          <span class="run-progress-name">{currentName}</span>
+          <div
+            class="run-progress-track"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={taskPct}
+            aria-label={`${currentName} progress`}
+          >
+            <div class="run-progress-fill" style={{ width: `${taskPct}%` }} />
+          </div>
+          <span class="run-progress-label">
+            {prog ? `${prog.done}/${prog.total}${prog.label ? ` — ${prog.label}` : ""}` : "waiting…"}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 }

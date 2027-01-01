@@ -1,7 +1,7 @@
 import type { CSSProperties } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 
-import { apiKeySignal, api, type Character, type InitRequest, type Project, type SeasonSummary } from "../api";
+import { apiKeySignal, api, type Character, type InitRequest, type Project, type SeasonDefaults, type SeasonSummary } from "../api";
 import {
   Card,
   CheckField,
@@ -176,9 +176,16 @@ export function ProjectsView() {
                         </button>
                       )}
                     </div>
-                    <div class="muted account-path" title={p.path}>
+                    <button
+                      type="button"
+                      class="muted account-path account-path-btn"
+                      title={`open ${p.path} in the file manager`}
+                      onClick={() => {
+                        void api.revealProject(p.account).catch((err: Error) => setError(err.message));
+                      }}
+                    >
                       <Icon glyph={Ico.folder} /> {p.path}
-                    </div>
+                    </button>
                     {deleting === p.account ? (
                       <TypedConfirm
                         expected={p.account}
@@ -207,6 +214,11 @@ export function ProjectsView() {
                             >
                               <Icon glyph={season.mode === "story" ? Ico.book : Ico.film} />
                               {season.id}
+                              {season.has_final_video ? (
+                                <span class="chip-final" title="final video ready">
+                                  <Icon glyph={Ico.film} />
+                                </span>
+                              ) : null}
                             </button>
                           ))
                         ) : (
@@ -368,6 +380,70 @@ export function CreateProjectCard(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  // the server-side project defaults (project/defaults.json): they prefill the
+  // provider + tweaks sections on load; "set default" persists the current
+  // values of a section, "reset" restores the stored ones into the form
+  const [defaults, setDefaults] = useState<SeasonDefaults | null>(null);
+  const [defaultsBusy, setDefaultsBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getDefaults()
+      .then((d) => {
+        if (cancelled) return;
+        setDefaults(d);
+        setForm((f) => applyDefaultsToForm(f, d));
+      })
+      .catch(() => setDefaults(null));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /** PUT one section's values as the project defaults. */
+  async function saveDefaults(body: Partial<SeasonDefaults>) {
+    setDefaultsBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await api.putDefaults(body);
+      setDefaults((prev) => ({ ...(prev ?? ({} as SeasonDefaults)), ...body }));
+      setMessage(res.message);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDefaultsBusy(false);
+    }
+  }
+
+  // the form stores the tela numbers as strings; convert for the PUT body
+  const providerDefaultsFromForm = (): Partial<SeasonDefaults> => ({
+    provider: form.provider,
+    provider_model: form.provider_model,
+    resolution: form.resolution,
+    aspect_ratio: form.aspect_ratio,
+    video_backend: form.video_backend,
+    tela_mode: form.tela_mode,
+    tela_models_dir: form.tela_models_dir,
+    tela_checkpoint: form.tela_checkpoint,
+    tela_lora: form.tela_lora,
+    tela_width: Number(form.tela_width) || 0,
+    tela_height: Number(form.tela_height) || 0,
+    tela_steps: Number(form.tela_steps) || 0,
+    tela_spark: form.tela_spark,
+    tela_upscaler: form.tela_upscaler,
+    tela_extra_args: form.tela_extra_args,
+  });
+
+  const tweaksDefaultsFromForm = (): Partial<SeasonDefaults> => ({
+    text_share_min: form.text_share_min,
+    text_share_max: form.text_share_max,
+    cuts_min: form.cuts_min,
+    cuts_max: form.cuts_max,
+    character_min: form.character_min,
+    character_max: form.character_max,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -982,6 +1058,12 @@ export function CreateProjectCard(props: {
               onInput={(v) => set("character_max", clampTweak(v, 100))}
             />
           </div>
+          <DefaultsRow
+            busy={defaultsBusy}
+            hasDefaults={!!defaults}
+            onSet={() => void saveDefaults(tweaksDefaultsFromForm())}
+            onReset={() => defaults && setForm((f) => ({ ...applyDefaultsToForm(f, defaults), season: f.season }))}
+          />
         </FormSection>
         <FormSection
           title="provider"
@@ -1195,6 +1277,12 @@ export function CreateProjectCard(props: {
               )}
             </>
           )}
+          <DefaultsRow
+            busy={defaultsBusy}
+            hasDefaults={!!defaults}
+            onSet={() => void saveDefaults(providerDefaultsFromForm())}
+            onReset={() => defaults && setForm((f) => ({ ...applyDefaultsToForm(f, defaults), season: f.season }))}
+          />
         </FormSection>
           <div class="row">
             <button class="accent big ico-btn" type="submit" disabled={busy}>
@@ -1465,4 +1553,68 @@ function defaultForm(): InitForm {
 function clampTweak(v: string, bound: number): number {
   const n = Math.round(Number(v) || 0);
   return Math.max(0, Math.min(bound, n));
+}
+
+/** Overlay the stored project defaults onto the create form: the provider
+ *  section (backend + tela knobs) and the tweaks ranges. */
+function applyDefaultsToForm(f: InitForm, d: SeasonDefaults): InitForm {
+  return {
+    ...f,
+    provider: d.provider,
+    provider_model: d.provider_model,
+    resolution: d.resolution,
+    aspect_ratio: d.aspect_ratio,
+    video_backend: d.video_backend === "local" ? "local" : "online",
+    tela_mode: d.tela_mode,
+    tela_models_dir: d.tela_models_dir,
+    tela_checkpoint: d.tela_checkpoint,
+    tela_lora: d.tela_lora,
+    tela_width: String(d.tela_width),
+    tela_height: String(d.tela_height),
+    tela_steps: String(d.tela_steps),
+    tela_spark: d.tela_spark,
+    tela_upscaler: d.tela_upscaler,
+    tela_extra_args: d.tela_extra_args,
+    text_share_min: d.text_share_min,
+    text_share_max: d.text_share_max,
+    cuts_min: d.cuts_min,
+    cuts_max: d.cuts_max,
+    character_min: d.character_min,
+    character_max: d.character_max,
+  };
+}
+
+/** "set default" / "reset" actions of one create-form section: set default
+ *  persists the section's current values to the server, reset restores the
+ *  stored ones back into the form fields. */
+function DefaultsRow(props: {
+  busy: boolean;
+  hasDefaults: boolean;
+  onSet: () => void;
+  onReset: () => void;
+}) {
+  return (
+    <div class="row" style={{ marginTop: "14px" }}>
+      <button
+        class="ico-btn"
+        type="button"
+        disabled={props.busy}
+        onClick={props.onSet}
+        title="use these values for new projects"
+      >
+        <Icon glyph={Ico.star} />
+        set default
+      </button>
+      <button
+        class="ico-btn"
+        type="button"
+        disabled={props.busy || !props.hasDefaults}
+        onClick={props.onReset}
+        title="restore these fields to the stored defaults"
+      >
+        <Icon glyph={Ico.undo} />
+        reset
+      </button>
+    </div>
+  );
 }

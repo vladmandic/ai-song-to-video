@@ -681,16 +681,18 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     # three progress steps: measurements, insights, episode split/extraction
     steps = 3
     done = 0
+    did_work = False  # any generated artifact; an all-reused pass exits EXIT_REUSED
     progress.begin(steps, "song analysis")
 
     if fresh:
-        log.info('reusing insights="%s" (song sha matches; --force to redo)', insights_path.name)
+        log.info('reusing insights="%s" (song sha matches)', insights_path.name)
         insights = _load_json_object(insights_path)
         done += 1
         progress.report(done, steps, "measurements cached")
         if "measured" not in insights:
             insights["measured"] = _measured_section(dirs["analysis"], song, total, tags)
             config.save_json(insights_path, insights)
+            did_work = True
             log.info('backfilled measured section into "%s"', insights_path.name)
         measured = insights.get("measured")
         if isinstance(measured, dict) and "music" not in measured:
@@ -702,9 +704,11 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
             if music_data:
                 measured["music"] = music_data
                 config.save_json(insights_path, insights)
+                did_work = True
                 log.info('backfilled measured.music into "%s"', insights_path.name)
         _log_insights(insights)
     else:
+        did_work = True
         if not _analysis_is_fresh(dirs["analysis"], song, force=False) and (dirs["analysis"] / "insights.json").is_file():
             log.info("song changed since last analysis; regenerating")
         analysis = dirs["analysis"]
@@ -770,10 +774,11 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     # every path through _load_or_request_episodes yields a plan (the stored one
     # re-snapped, a fresh tiling, or a fresh LLM selection): there is no "cached,
     # nothing to do" outcome to short-circuit on
-    episode_plan = _load_or_request_episodes(cfg, dirs, song, insights, total, llm, fresh, force, video_only)
-    _extract_episodes(cfg, dirs, song, episode_plan)
+    episode_plan, plan_worked = _load_or_request_episodes(cfg, dirs, song, insights, total, llm, fresh, force, video_only)
+    extracted = _extract_episodes(cfg, dirs, song, episode_plan)
+    did_work = did_work or plan_worked or extracted > 0
     progress.report(steps, steps, "episodes")
-    return 0
+    return config.EXIT_REUSED if not did_work else 0
 
 
 def _load_json_object(path: Path) -> dict[str, Any]:
@@ -845,7 +850,9 @@ def _load_or_request_episodes(
     fresh: bool,
     force: bool,
     video_only: bool = False,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], bool]:
+    """The episode plan, plus whether the plan itself counted as work
+    (re-tiled, re-snapped, or LLM-selected - a pure reuse returns False)."""
     episodes_path = dirs["analysis"] / "episodes.json"
     if fresh and episodes_path.is_file() and not force:
         log.info('reusing episodes="%s"', episodes_path.name)
@@ -864,7 +871,7 @@ def _load_or_request_episodes(
                 # patch can resize it, so re-tile deterministically from scratch
                 # (writes the new plan and prunes the stale segment files)
                 tiles = tile_episodes(cut_points, cfg.episode_count, cfg.episode_duration, total)
-                return _entries_from_spans(dirs, tiles, episodes_path)
+                return _entries_from_spans(dirs, tiles, episodes_path), True
             if getattr(cfg, "auto_episodes", False):
                 snapped = tile_episodes(cut_points, cfg.episode_count, cfg.episode_duration, total)
             else:
@@ -889,18 +896,18 @@ def _load_or_request_episodes(
                     log.info(
                         'segment id=%s start=%s end=%s file="%s"',
                         entry.get("id", "?"),
-                        _fmt_mmss(entry.get("start")),
-                        _fmt_mmss(entry.get("end")),
+                        _fmt_mmss(entry.get("start", 0.0)),
+                        _fmt_mmss(entry.get("end", 0.0)),
                         entry.get("file", "?"),
                     )
-            return existing
+            return existing, changed
         log.warning("%s: unusable entries; re-requesting", episodes_path.name)
     if getattr(cfg, "auto_episodes", False):
         # auto seasons tile the whole track deterministically: no LLM episode
         # selection, boundaries snapped to cut points, full start-to-end coverage
         cut_points = _cut_points(cfg, dirs, song, video_only)
         tiles = tile_episodes(cut_points, cfg.episode_count, cfg.episode_duration, total)
-        return _entries_from_spans(dirs, tiles, episodes_path)
+        return _entries_from_spans(dirs, tiles, episodes_path), True
     prompt = (
         f"Track duration: {total:.2f}s. Insights: {json.dumps(insights)}.\n"
         f"Pick {cfg.episode_count} episode segments of about {cfg.episode_duration:.0f}s each "
@@ -927,7 +934,7 @@ def _load_or_request_episodes(
     if grid:
         spans = _beat_snap(cfg, spans, grid)
     _open_first_episode(cut_points, spans, cfg.episode_duration)
-    return _entries_from_spans(dirs, spans, episodes_path)
+    return _entries_from_spans(dirs, spans, episodes_path), True
 
 
 def _entries_from_spans(dirs: dict[str, Path], spans: list[tuple[float, float]], episodes_path: Path) -> list[dict[str, Any]]:
@@ -996,13 +1003,15 @@ def _resnap_cleanup(cfg: Any, dirs: dict[str, Path], song: Path, entries: list[d
     return entries
 
 
-def _extract_episodes(cfg: Any, dirs: dict[str, Path], song: Path, entries: list[dict[str, Any]]) -> None:
+def _extract_episodes(cfg: Any, dirs: dict[str, Path], song: Path, entries: list[dict[str, Any]]) -> int:
+    """Cut the missing episode segments; returns how many were extracted."""
     # when the season started from a video, episode segments are cut from it
     # alongside the audio segments (same spans, same eNN-... name, .mp4)
     video_src = dirs["audio"] / cfg.video_file if getattr(cfg, "video_file", "") else None
     if video_src is not None and not video_src.is_file():
         log.warning('episode video missing: video="%s"; skipping video segments', video_src)
         video_src = None
+    extracted = 0
     for entry in entries:
         start, end = float(entry["start"]), float(entry["end"])
         out = dirs["audio"] / entry["file"]
@@ -1019,6 +1028,7 @@ def _extract_episodes(cfg: Any, dirs: dict[str, Path], song: Path, entries: list
                     end - start,
                 )
             log.info('extracted file="%s" duration=%.1fs', out.name, actual)
+            extracted += 1
         if video_src is None:
             continue
         video_out = out.with_suffix(".mp4")
@@ -1027,6 +1037,8 @@ def _extract_episodes(cfg: Any, dirs: dict[str, Path], song: Path, entries: list
             continue
         ffmpeg_tools.extract_video_segment(video_src, video_out, start, end)
         log.info('extracted video file="%s"', video_out.name)
+        extracted += 1
+    return extracted
 
 
 def build_parser() -> argparse.ArgumentParser:

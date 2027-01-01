@@ -892,7 +892,7 @@ def plan_jobs(
         # empty) must also regenerate, not skip
         missing_render = entry.status == "completed" and not entry_is_current(entry, sha, dirs)
         if not force and not preview_stale and not missing_render and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha)):
-            log.info("%s: up to date (skip; --force to redo)", episode)
+            log.info("%s: up to date (skip)", episode)
             continue
         jobs.append(EpisodeJob(episode, sha_source, force=force or preview_stale or missing_render))
     return jobs, failures
@@ -1379,6 +1379,9 @@ def video(
     if failures:
         log.error("%d of %d episode(s) failed", failures, len(targets))
         return 1
+    if not jobs:
+        # every episode was already up to date: nothing was rendered
+        return config.EXIT_REUSED
     log.info("generation done; run the finalize step to mux/compress/concat")
     return 0
 
@@ -1390,7 +1393,7 @@ def maybe_concat_full(
     episodes: list[dict[str, Any]],
     preview: bool,
     force: bool,
-) -> None:
+) -> bool:
     """Build <season>-full.mp4 from the finished episode videos (7d).
 
     The concat carries each episode's own (segment-trimmed) audio; afterwards the
@@ -1400,10 +1403,11 @@ def maybe_concat_full(
 
     Skipped in preview mode. Idempotent: regenerated when any episode video or
     the song is newer than the full file (or --force). Failures are logged but
-    do not fail the season - a later run retries.
+    do not fail the season - a later run retries. Returns whether the build
+    was attempted (False = preview / missing parts / up-to-date skip).
     """
     if preview:
-        return
+        return False
     full = dirs["video"] / full_name(cfg)
     # story seasons carry no song track: the full video keeps its episode audio
     song = dirs["audio"] / cfg.song_file if cfg.song_file else None
@@ -1418,11 +1422,11 @@ def maybe_concat_full(
         else:
             log.warning('skip concat: episode=%s missing video="%s"', ep, name)
     if len(parts) < len(episodes):
-        return
+        return False
     fresh_sources = [*parts, song] if song is not None and song.is_file() else parts
     if full.is_file() and not force and full.stat().st_mtime >= _latest_mtime(fresh_sources):
-        log.info('full video up to date: video="%s" (skip; --force to redo)', full.name)
-        return
+        log.info('full video up to date: video="%s" (skip)', full.name)
+        return False
     try:
         ffmpeg_tools.concat_videos(parts, full)
         if song is not None:
@@ -1432,6 +1436,7 @@ def maybe_concat_full(
         # check, so the failed song overlay would never be retried
         full.unlink(missing_ok=True)
         log.warning('full video build failed: video="%s" error=%s', full.name, exc)
+    return True
 
 
 def overlay_song_audio(full: Path, song: Path) -> None:

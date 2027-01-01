@@ -36,14 +36,28 @@
   --on-accent: #ffffff;
   --ok: #379a6a;
   --ok-soft: rgba(55, 154, 106, 0.28);
-  --bad: #c25555;
-  --bad-soft: rgba(194, 85, 85, 0.28);
-  --warn: #c07f22;
-  --warn-soft: rgba(192, 127, 34, 0.3);
-  /* stop control: dark magenta while a run is in flight */
-  --stop: #a02c86;
-  --stop-strong: #7e1f69;
-  --stop-soft: rgba(160, 44, 134, 0.18);
+  /* owner button palette v3: default blue primary, clear=darksalmon,
+     run=lightseagreen, stop=darkred */
+  --btn-default: #2b80ff;
+  --btn-default-strong: #1e63cf;
+  --btn-default-glow: rgba(43, 128, 255, 0.3);
+  --btn-accent: #20b2aa;
+  --btn-accent-strong: #178a83;
+  --btn-accent-glow: rgba(32, 178, 170, 0.28);
+  /* lightseagreen is mid-bright: dark labels keep it readable */
+  --on-good: #083834;
+  --bad: #ff2bea;
+  --bad-soft: rgba(255, 43, 234, 0.24);
+  --bad-strong: #d81cc6;
+  --warn: #e9967a;
+  --warn-soft: rgba(233, 150, 122, 0.28);
+  --warn-strong: #c97257;
+  /* darksalmon needs a dark label for contrast */
+  --on-warn: #43241a;
+  /* stop control: darkred per the owner palette */
+  --stop: #8b0000;
+  --stop-strong: #6b0000;
+  --stop-soft: rgba(139, 0, 0, 0.25);
   --on-stop: #ffffff;
   --shadow-dark: rgba(158, 172, 196, 0.4);
   --shadow-light: rgba(255, 255, 255, 0.8);
@@ -68,13 +82,23 @@ html.dark {
   --on-accent: #ffffff;
   --ok: #4fd18f;
   --ok-soft: rgba(79, 209, 143, 0.24);
-  --bad: #ef7d7d;
-  --bad-soft: rgba(239, 125, 125, 0.24);
-  --warn: #e5b05c;
-  --warn-soft: rgba(229, 176, 92, 0.24);
-  --stop: #c04aa6;
-  --stop-strong: #a02c86;
-  --stop-soft: rgba(192, 74, 166, 0.22);
+  --btn-default: #2b80ff;
+  --btn-default-strong: #1e63cf;
+  --btn-default-glow: rgba(43, 128, 255, 0.35);
+  --btn-accent: #20b2aa;
+  --btn-accent-strong: #178a83;
+  --btn-accent-glow: rgba(32, 178, 170, 0.32);
+  --on-good: #083834;
+  --bad: #ff2bea;
+  --bad-soft: rgba(255, 43, 234, 0.28);
+  --bad-strong: #d81cc6;
+  --warn: #e9967a;
+  --warn-soft: rgba(233, 150, 122, 0.24);
+  --warn-strong: #c97257;
+  --on-warn: #43241a;
+  --stop: #8b0000;
+  --stop-strong: #6b0000;
+  --stop-soft: rgba(139, 0, 0, 0.3);
   --on-stop: #ffffff;
   --shadow-dark: rgba(8, 10, 14, 0.7);
   --shadow-light: rgba(255, 255, 255, 0.04);
@@ -133,8 +157,11 @@ html.dark body::before {
   color: var(--text);
 }
 
+/* content column width: a browser preference from settings > ui (see
+   ui-width.ts) — default 60%, applied to the column AND the full-bleed bars
+   so the whole UI narrows or widens together */
 .app {
-  max-width: 1080px;
+  max-width: var(--app-max-width, 60%);
   margin: 0 auto;
   padding: 0 18px 96px;
 }
@@ -155,7 +182,7 @@ html.dark body::before {
 }
 
 .topbar-inner {
-  max-width: 1080px;
+  max-width: var(--app-max-width, 60%);
   margin: 0 auto;
   padding: 12px 18px;
   display: flex;
@@ -178,8 +205,10 @@ html.dark body::before {
   border-radius: var(--radius-sm);
   color: var(--text);
   font-size: 19px;
-  font-weight: 800;
-  letter-spacing: 0.3px;
+  /* owner: avoid bold - the gradient wordmark carries the identity via
+     spacing + saturation instead of a heavy weight */
+  font-weight: 600;
+  letter-spacing: 0.6px;
   /* gradient wordmark: the identity piece gets the richer accent pair */
   background: linear-gradient(120deg, var(--text) 30%, var(--accent) 85%);
   -webkit-background-clip: text;
@@ -222,7 +251,8 @@ html.dark body::before {
   color: var(--accent);
 }
 
-/* Icon-only control in the topbar. */
+/* Icon-only control in the topbar: stays the old gray neumorphic chip -
+   the palette colors are for content buttons, not app chrome. */
 .iconbtn {
   display: inline-flex;
   align-items: center;
@@ -231,12 +261,23 @@ html.dark body::before {
   height: 38px;
   padding: 0;
   border-radius: var(--radius-sm);
+  background: var(--bg-raised);
   color: var(--text-dim);
   font-size: 19px;
+  box-shadow:
+    3px 3px 8px var(--shadow-dark),
+    -3px -3px 7px var(--shadow-light);
 }
 
 .iconbtn:hover {
   color: var(--accent);
+  filter: none;
+}
+
+/* status pills in the topbar keep their old hover treatment too */
+.topbar .statuspill:hover {
+  color: var(--accent);
+  filter: none;
 }
 
 /* Compact LLM status pill: dot + label; goes to settings on click. */
@@ -377,7 +418,7 @@ html.dark body::before {
 .hero-sub {
   margin: 0 0 8px;
   color: var(--text);
-  font-weight: 600;
+  font-weight: 500;
   font-size: 15px;
 }
 
@@ -446,6 +487,7 @@ html.dark body::before {
 .hero h2 {
   margin: 0 0 8px;
   font-size: 22px;
+  font-weight: 600;
   line-height: 1.25;
   letter-spacing: -0.2px;
   background: linear-gradient(100deg, var(--text) 40%, var(--accent) 100%);
@@ -486,15 +528,25 @@ html.dark body::before {
   }
 }
 
+/* owner: no bold as text styling - strong/b stay plain weight everywhere;
+   emphasis, when needed, comes from size/spacing/color, not font-weight */
+strong,
+b {
+  font-weight: 500;
+}
+
 .card h2 {
   margin: 0 0 14px;
   font-size: 17px;
+  font-weight: 500;
+  letter-spacing: 0.2px;
 }
 
 .card h3 {
   margin: 0 0 14px;
   font-size: 12px;
-  color: var(--text-dim);
+  /* subtle color pass: section titles carry a faint accent tint */
+  color: color-mix(in srgb, var(--accent) 45%, var(--text-dim));
   text-transform: uppercase;
   letter-spacing: 1.2px;
 }
@@ -715,7 +767,9 @@ html.dark body::before {
 }
 
 .add-card-body strong {
-  font-size: 16px;
+  /* owner: plain text styling - size carries the title, not a bold weight */
+  font-size: 15px;
+  font-weight: 500;
 }
 
 .add-card-body .muted {
@@ -762,14 +816,52 @@ html.dark body::before {
 }
 
 .account-head strong {
-  font-size: 16px;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+/* per-season final-video marker: a gray film icon at the chip's trailing
+   edge, rendered only when that season delivered a final video */
+.chip-final {
+  display: inline-flex;
+  margin-left: 2px;
+  color: var(--text-dim);
 }
 
 .account-path {
-  font-size: 12px;
+  font-size: inherit;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* the path row doubles as the "open in file manager" control: it stays full
+   size and just sits slightly darker than the account title, which is what
+   should catch the eye */
+button.account-path-btn {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  font-weight: inherit;
+  color: color-mix(in srgb, var(--text-dim) 70%, var(--text));
+  text-align: left;
+  cursor: pointer;
+}
+
+button.account-path-btn:hover {
+  background: none;
+  box-shadow: none;
+  color: var(--accent);
+}
+
+button.account-path-btn:active {
+  box-shadow: none;
 }
 
 .statline {
@@ -796,7 +888,9 @@ html.dark body::before {
   background: var(--bg-raised);
   color: var(--accent);
   font-size: 13px;
-  font-weight: 700;
+  /* owner: no bold - accent color + tracking carry these labels */
+  font-weight: 500;
+  letter-spacing: 0.3px;
   box-shadow:
     inset 0 1px 0 var(--shadow-light),
     2px 2px 5px var(--shadow-dark),
@@ -839,7 +933,7 @@ html.dark body::before {
   background: var(--bg-raised);
   color: var(--text-dim);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   box-shadow:
     inset 0 1px 0 var(--shadow-light),
     2px 2px 5px var(--shadow-dark),
@@ -883,19 +977,24 @@ button {
   border: none;
   border-radius: var(--radius-sm);
   padding: 10px 20px;
-  background: var(--bg-raised);
-  color: var(--text);
+  /* owner palette v2: default buttons carry the blue tint */
+  background: linear-gradient(145deg, var(--btn-default), var(--btn-default-strong));
+  color: var(--on-accent);
   font: inherit;
-  font-weight: 600;
+  /* owner: no bold - buttons stay medium-weight; the tint carries them */
+  font-weight: 500;
   cursor: pointer;
   box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
     3px 3px 8px var(--shadow-dark),
-    -3px -3px 7px var(--shadow-light);
-  transition: box-shadow 120ms ease, color 120ms ease;
+    -3px -3px 7px var(--shadow-light),
+    0 6px 16px var(--btn-default-glow);
+  transition: box-shadow 120ms ease, color 120ms ease, filter 120ms ease;
 }
 
 button:hover {
-  color: var(--accent);
+  color: var(--on-accent);
+  filter: brightness(1.08);
 }
 
 button:active,
@@ -919,6 +1018,41 @@ button.danger {
   color: var(--bad);
 }
 
+/* Main destructive buttons (clear/confirm/delete) get the same tinted
+   gradient treatment as the primary accent ones; `.subtle` combos keep the
+   flat quieter look with just the red text. */
+button.danger:not(.subtle) {
+  background: linear-gradient(145deg, var(--bad), var(--bad-strong));
+  color: var(--on-accent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    3px 3px 8px var(--shadow-dark),
+    -3px -3px 7px var(--shadow-light),
+    0 6px 20px var(--bad-soft);
+}
+
+button.danger:not(.subtle):hover {
+  color: var(--on-accent);
+  filter: brightness(1.08);
+}
+
+/* Warning-level action (queue clear): amber, same tinted gradient
+   treatment - sits between the primary accent and the destructive danger. */
+button.warn:not(.subtle) {
+  background: linear-gradient(145deg, var(--warn), var(--warn-strong));
+  color: var(--on-warn);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    3px 3px 8px var(--shadow-dark),
+    -3px -3px 7px var(--shadow-light),
+    0 6px 20px var(--warn-soft);
+}
+
+button.warn:not(.subtle):hover {
+  color: var(--on-warn);
+  filter: brightness(1.08);
+}
+
 button.big {
   padding: 12px 26px;
   font-size: 15px;
@@ -929,19 +1063,20 @@ button.small {
   font-size: 12px;
 }
 
-/* Primary action. */
+/* Primary action (run/good): neon green per the owner palette; the dark
+   --on-good label keeps it readable on the bright fill. */
 button.accent {
-  background: linear-gradient(145deg, var(--accent), var(--accent-strong));
-  color: var(--on-accent);
+  background: linear-gradient(145deg, var(--btn-accent), var(--btn-accent-strong));
+  color: var(--on-good);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.28),
     3px 3px 8px var(--shadow-dark),
     -3px -3px 7px var(--shadow-light),
-    0 6px 20px var(--accent-soft);
+    0 6px 20px var(--btn-accent-glow);
 }
 
 button.accent:hover {
-  color: var(--on-accent);
+  color: var(--on-good);
   filter: brightness(1.08);
 }
 
@@ -952,9 +1087,9 @@ button.accent.pressed {
     inset -3px -3px 8px rgba(255, 255, 255, 0.18);
 }
 
-/* Stop control next to run: dark magenta while a run is in flight; when
-   nothing runs it is disabled and keeps the plain gray button look. */
-button.stop:not(:disabled) {
+/* Stop control next to run: dark magenta; the tint stays on while disabled
+   too (the generic :disabled opacity dims it), so it never looks gray. */
+button.stop {
   background: linear-gradient(145deg, var(--stop), var(--stop-strong));
   color: var(--on-stop);
   box-shadow:
@@ -964,12 +1099,12 @@ button.stop:not(:disabled) {
     0 6px 20px var(--stop-soft);
 }
 
-button.stop:not(:disabled):hover {
+button.stop:hover {
   color: var(--on-stop);
   filter: brightness(1.08);
 }
 
-button.stop:not(:disabled):active {
+button.stop:active {
   box-shadow:
     inset 4px 4px 9px rgba(0, 0, 0, 0.35),
     inset -3px -3px 8px rgba(255, 255, 255, 0.18);
@@ -983,6 +1118,13 @@ button.subtle {
     2px 2px 5px var(--shadow-dark),
     -2px -2px 4px var(--shadow-light);
   font-weight: 500;
+}
+
+/* subtle stays a flat gray chip: its hover keeps the accent-tint text
+   instead of the lifted-button brightness */
+button.subtle:hover {
+  color: var(--accent);
+  filter: none;
 }
 
 /* form controls and summary elements use the UA font (not font: inherit in
@@ -1064,6 +1206,7 @@ input[type="range"] {
 .tweak-row > b {
   flex: 0 0 130px;
   font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -1125,9 +1268,11 @@ input[type="file"]::file-selector-button:active {
 label {
   display: block;
   font-size: 12px;
-  color: var(--text-dim);
+  /* subtle color pass: labels carry a faint accent tint so forms stay
+     readable but not a wall of neutral gray; no bold - color carries them */
+  color: color-mix(in srgb, var(--accent) 30%, var(--text-dim));
   margin-bottom: 8px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 /* Nerd Font icon glyph. Both bundled fonts carry the Material Design Icons
@@ -1154,7 +1299,6 @@ label {
 }
 
 .topbar .ico {
-  background: var(--bg-sunken);
   padding: 4px;
   border-radius: 8px;
 }
@@ -1168,6 +1312,11 @@ label {
   gap: 12px;
   align-items: center;
   flex-wrap: wrap;
+}
+
+/* a generic spacer child pushes the rest of a button row to the right edge */
+.row > .spacer {
+  flex: 1;
 }
 
 /* run button carrying a play icon */
@@ -1233,7 +1382,7 @@ label {
   cursor: pointer;
   user-select: none;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-dim);
   box-shadow:
     2px 2px 5px var(--shadow-dark),
@@ -1261,7 +1410,8 @@ label {
 .hint {
   margin: 8px 0 0;
   font-size: 12px;
-  color: var(--text-dim);
+  /* subtle color pass: hints pick up a faint violet tint */
+  color: color-mix(in srgb, var(--accent-2) 32%, var(--text-dim));
 }
 
 /* Collapsible advanced settings on the create form. */
@@ -1307,7 +1457,9 @@ details.advanced[open] > summary {
   padding: 3px 12px;
   border-radius: var(--radius-sm);
   font-size: 12px;
-  font-weight: 700;
+  /* owner: no bold - the state color carries these tags */
+  font-weight: 500;
+  letter-spacing: 0.3px;
   background: var(--bg);
   box-shadow:
     inset 1px 1px 3px var(--shadow-dark),
@@ -1322,13 +1474,15 @@ details.advanced[open] > summary {
   color: var(--bad);
 }
 
+/* --warn is a pale yellow: plain text roles mix it dark enough to read on
+   light-theme surfaces (the button uses --on-warn for contrast instead) */
 .badge.warn {
-  color: var(--warn);
+  color: color-mix(in srgb, var(--warn) 45%, var(--text));
 }
 
 /* inline warning paragraph (image alpha check etc.) */
 p.warn-text {
-  color: var(--warn);
+  color: color-mix(in srgb, var(--warn) 45%, var(--text));
   margin: 6px 0 0;
 }
 
@@ -1387,6 +1541,8 @@ p.warn-text {
 .season-head h2 {
   margin: 0;
   font-size: 20px;
+  font-weight: 500;
+  letter-spacing: 0.2px;
 }
 
 /* history / artifacts live beside the season title, pinned right */
@@ -1397,8 +1553,20 @@ p.warn-text {
   align-items: baseline;
 }
 
+/* history / artifacts are navigation, like the topbar: gray neumorphic
+   chips, not colored content buttons */
 .season-head .head-btn {
   font-size: 13.5px;
+  background: var(--bg-raised);
+  color: var(--text-dim);
+  box-shadow:
+    3px 3px 8px var(--shadow-dark),
+    -3px -3px 7px var(--shadow-light);
+}
+
+.season-head .head-btn:hover {
+  color: var(--accent);
+  filter: none;
 }
 
 .season-head .head-btn.active {
@@ -1511,7 +1679,7 @@ p.warn-text {
 
 .step-name {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.4px;
   color: var(--text-dim);
 }
@@ -1597,7 +1765,7 @@ button.run-pill {
   box-shadow: none;
   color: var(--text-dim);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.3px;
 }
 
@@ -1622,6 +1790,19 @@ button.run-pill.on:hover {
   gap: 6px;
 }
 
+/* the queue block inside the run card: run = enqueue + server-side drain, so
+   the queue list is part of the same dispatch surface. A hairline + generous
+   spacing separates it from the run controls: one card, two zones. */
+.queue-block {
+  margin-top: 30px;
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+
+.queue-block h5 {
+  margin: 0 0 14px;
+}
+
 /* advanced run options tuck behind a disclosure; they are rarely touched.
    the extra top spacing separates the disclosure from the pills above it */
 .adv-opts {
@@ -1631,7 +1812,7 @@ button.run-pill.on:hover {
 .adv-opts > summary {
   cursor: pointer;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-dim);
   user-select: none;
 }
@@ -1642,13 +1823,15 @@ button.run-pill.on:hover {
 }
 
 /* the sub-stages the step runs, stacked under the step name; one line per
-   stage, in run order; left-aligned so the category tags form a clean edge */
+   stage, in run order; the stack shrink-wraps to its widest line and the
+   parent centers it under the node, while the lines stay left-aligned so
+   the category tags still form a clean edge */
 .step-stages {
   display: flex;
   flex-direction: column;
   gap: 1px;
   align-items: flex-start;
-  width: 100%;
+  max-width: 100%;
   margin-top: 1em; /* breathing room below the step name */
   margin-bottom: 2em; /* breathing room before the run controls */
 }
@@ -1660,10 +1843,17 @@ button.run-pill.on:hover {
   max-width: 100%;
   font-size: 10.5px;
   font-weight: 500;
-  line-height: 1.3;
+  line-height: 1.5;
   color: var(--text);
   text-align: left;
   white-space: nowrap; /* one stage per line: never wrap mid-label */
+}
+
+/* rendered content lists (analysis details, prompt bullets, ...) get a
+   little air between items; decorative/graphic lists keep their own
+   layout and are excluded */
+ul:not(.hero-eq):not(.stepper):not(.navlist) li + li {
+  margin-top: 4px;
 }
 
 /* where each stage runs, as a colored tag: local machine vs LLM vs provider */
@@ -1672,7 +1862,7 @@ button.run-pill.on:hover {
   padding: 0 5px;
   border-radius: 6px;
   font-size: 8.5px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.5px;
   text-transform: uppercase;
 }
@@ -1684,7 +1874,7 @@ button.run-pill.on:hover {
 
 .stage-llm .stage-kind {
   background: var(--warn-soft);
-  color: var(--warn);
+  color: color-mix(in srgb, var(--warn) 45%, var(--text));
 }
 
 .stage-provider .stage-kind {
@@ -1692,14 +1882,16 @@ button.run-pill.on:hover {
   color: var(--ok);
 }
 
+/* gpu stages get their own tag: the violet secondary accent, so the --bad
+   family stays reserved for destructive/error roles */
 .stage-gpu .stage-kind {
-  background: var(--bad-soft);
-  color: var(--bad);
+  background: var(--accent-2-soft);
+  color: var(--accent-2);
 }
 
 .stage-vlm .stage-kind {
   background: var(--warn-soft);
-  color: var(--warn);
+  color: color-mix(in srgb, var(--warn) 45%, var(--text));
 }
 
 table {
@@ -1720,7 +1912,13 @@ table.kv {
 
 table.kv td:first-child {
   width: 40%;
-  color: var(--text-dim);
+  /* subtle color pass: kv label column gets a faint violet tint */
+  color: color-mix(in srgb, var(--accent-2) 35%, var(--text-dim));
+}
+
+/* numeric values read in violet; keys stay as the quieter label tint */
+table.kv td.mono {
+  color: color-mix(in srgb, var(--accent-2) 38%, var(--text));
 }
 
 /* tables keep a single typeface: never render monospace inside cells */
@@ -1736,7 +1934,7 @@ td {
 }
 
 th {
-  color: var(--text-dim);
+  color: color-mix(in srgb, var(--accent) 42%, var(--text-dim));
   font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -1765,7 +1963,7 @@ tbody tr:nth-child(odd) {
 }
 
 .prompt-meta td:first-child {
-  color: var(--text-dim);
+  color: color-mix(in srgb, var(--accent-2) 35%, var(--text-dim));
   white-space: nowrap;
 }
 
@@ -1807,8 +2005,53 @@ tbody tr:nth-child(odd) {
   white-space: nowrap;
 }
 
+/* row action buttons are table chrome, not primaries: gray chips like the
+   topbar, not the colored default button */
+.video-table .row-actions .ico-btn {
+  background: var(--bg-raised);
+  color: var(--text-dim);
+  box-shadow:
+    2px 2px 5px var(--shadow-dark),
+    -2px -2px 4px var(--shadow-light);
+}
+
+.video-table .row-actions .ico-btn:hover {
+  color: var(--accent);
+  filter: none;
+}
+
+/* the delete confirm flips to the stop treatment - beats the gray rule */
+.video-table .row-actions .ico-btn.stop {
+  background: linear-gradient(145deg, var(--stop), var(--stop-strong));
+  color: var(--on-stop);
+}
+
 .video-table .row-actions .ico-btn + .ico-btn {
   margin-left: 6px;
+}
+
+/* subtle color pass: the identity column (episode/file/project) reads in
+   accent, numeric/time columns in violet - tints only, via existing tokens,
+   so both themes stay coherent; active rows keep their accent override */
+.video-table td.mono {
+  color: color-mix(in srgb, var(--accent-2) 45%, var(--text));
+}
+
+/* after the mono rule on purpose: a first-column cell that is also mono
+   (the full-video table's filename) reads as identity, in accent */
+.video-table td:first-child {
+  color: color-mix(in srgb, var(--accent) 55%, var(--text));
+}
+
+/* present/absent marker cells (prompt/caption columns) */
+.video-table .cell-ok {
+  color: var(--ok);
+  /* no bold: the state color carries the marker */
+  font-weight: 500;
+}
+
+.video-table .cell-dim {
+  color: var(--text-dim);
 }
 
 .mono {
@@ -1829,8 +2072,10 @@ tbody tr:nth-child(odd) {
     inset -2px -2px 5px var(--shadow-light);
 }
 
-/* live run log: header strip with the run status + follow checkbox, and a
-   taller monospace pane (the run stream is the thing to read while busy) */
+/* live run log: header strip with the run status on the left and the
+   follow/log checkbox cluster right-aligned as ONE group (space-between on
+   the head alone would scatter them), and a taller monospace pane (the run
+   stream is the thing to read while busy) */
 .run-log-head {
   display: flex;
   align-items: center;
@@ -1841,6 +2086,12 @@ tbody tr:nth-child(odd) {
   margin-bottom: 6px;
 }
 
+.run-log-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
 .run-log-stick {
   display: inline-flex;
   align-items: center;
@@ -1848,6 +2099,10 @@ tbody tr:nth-child(odd) {
   font-size: 12px;
   color: var(--text-dim);
   cursor: pointer;
+}
+
+.run-log-stick input[type="checkbox"] {
+  margin: 0;
 }
 
 /* in-progress status strip shown on the videos tab while a season run is
@@ -1877,7 +2132,7 @@ tbody tr:nth-child(odd) {
 
 .run-progress-track {
   flex: 1;
-  height: 10px;
+  height: 16px;
   border-radius: var(--radius-sm);
   overflow: hidden;
   box-shadow:
@@ -1894,8 +2149,8 @@ tbody tr:nth-child(odd) {
 
 .run-progress-label {
   flex: none;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--text-dim);
   white-space: nowrap;
 }
@@ -1914,8 +2169,8 @@ tbody tr:nth-child(odd) {
 .run-progress-name {
   flex: none;
   min-width: 76px;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--text-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -1925,14 +2180,19 @@ tbody tr:nth-child(odd) {
 .textpanel.runlog,
 .textpanel.runlog pre {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: 11px;
+  line-height: 1.4;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
+/* the log is the compact companion of this card: smaller type, tighter
+   padding, and a shorter pane - the progress bars and the queue table are
+   what the eye should land on first */
 .textpanel.runlog {
-  max-height: 560px;
+  max-height: 300px;
+  padding: 10px 12px;
+  margin-top: 16px;
 }
 
 /* captured provider JSON: colored/collapsible viewer inside an inset panel */
@@ -2092,7 +2352,7 @@ tbody tr:nth-child(odd) {
   height: 20px;
   border-radius: 50%;
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 600;
   color: #fff;
   background: linear-gradient(120deg, var(--accent), var(--accent-2));
 }
@@ -2254,10 +2514,22 @@ video {
   align-items: center;
 }
 
+/* video-size fit toggles are chrome, like the topbar: gray neumorphic
+   chips, not colored action buttons */
 .fit-button {
   padding: 3px 8px;
   font-size: 13px;
   line-height: 1.4;
+  background: var(--bg-raised);
+  color: var(--text-dim);
+  box-shadow:
+    3px 3px 8px var(--shadow-dark),
+    -3px -3px 7px var(--shadow-light);
+}
+
+.fit-button:hover {
+  color: var(--accent);
+  filter: none;
 }
 
 .fit-button.active {
@@ -2335,7 +2607,7 @@ video {
 }
 
 .transport-play {
-  font-weight: 700;
+  font-weight: 600;
   padding: 7px 16px;
 }
 
@@ -2407,7 +2679,7 @@ video {
   left: 3px;
   padding: 1px 7px;
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.04em;
   color: var(--text);
   background: color-mix(in srgb, var(--bg-raise, var(--shadow-light)) 88%, transparent);
@@ -2440,7 +2712,7 @@ video {
   bottom: 0;
   left: 0;
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   padding: 2px 3px;
   color: var(--accent);
@@ -2470,7 +2742,7 @@ video {
   transform: rotate(180deg);
   text-align: center;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-dim);
@@ -2617,11 +2889,18 @@ video {
   object-fit: contain;
 }
 
-/* gallery tiles (images tab + artifacts galleries): flat buttons - the
-   neumorphic raised/sunken press around a thumbnail is noise; the selected
-   tile reads as an accent ring instead */
+/* gallery tiles (images tab + artifacts galleries): flat surface tiles,
+   NOT action buttons - no button gradient/glow, no neumorphic press; the
+   selected tile reads as an accent ring instead */
 .grid > button {
+  background: var(--bg-raised);
+  color: var(--text);
   box-shadow: none;
+}
+
+.grid > button:hover {
+  color: var(--accent);
+  filter: none;
 }
 
 .grid > button:active,
@@ -2697,7 +2976,7 @@ video {
      cases so the title sits centered in the rail */
   align-content: center;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 1.2px;
   color: var(--text-dim);
@@ -2931,7 +3210,7 @@ html.dark .card-watermark {
   align-items: center;
   gap: 10px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-dim);
 }
 
@@ -3130,5 +3409,180 @@ form.form-stack::before {
   * {
     transition: none !important;
     animation: none !important;
+  }
+}
+/* --------------------------------------------------------- run console dock */
+/* The run is global (the server drains one serial queue for every project), so
+   the console is too: a fixed bar pinned to the viewport bottom, visible on
+   every route, expanding into the monitoring panel. It mirrors the topbar's
+   full-bleed glass treatment so the two read as one system frame. */
+
+.dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30; /* above the sticky topbar: it is the always-on surface */
+  /* fully opaque: the panel carries tables and a log, and content from the
+     page must not bleed through and clutter it */
+  background: var(--bg-raised);
+  box-shadow:
+    inset 0 1px 0 var(--line),
+    0 -22px 56px -16px rgba(15, 22, 45, 0.55);
+}
+
+/* the console floats above the page: content dissolves into it through this
+   fading band instead of colliding with a hard top edge */
+.dock::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 64px;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--bg-raised), transparent);
+}
+
+.dock-bar {
+  max-width: var(--app-max-width, 60%);
+  margin: 0 auto;
+  padding: 8px 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dock-bar .spacer {
+  flex: 1;
+}
+
+.dock-status {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* activity light: dim gray when idle, accent while busy, magenta on failure */
+.dock-led {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+
+.dock-led.warn {
+  background: var(--warn);
+  box-shadow: 0 0 7px var(--warn);
+  animation: led-pulse 1.4s ease-in-out infinite;
+}
+
+.dock-led.bad {
+  background: var(--bad);
+  box-shadow: 0 0 7px var(--bad);
+}
+
+@keyframes led-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* in-bar progress: a slim fraction of the running job, so the collapsed dock
+   still says how far along it is without opening the panel */
+.dock-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  max-width: 220px;
+}
+
+.dock-mini-track {
+  width: 120px;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-sunken);
+  box-shadow: inset 1px 1px 3px var(--shadow-dark);
+}
+
+.dock-mini-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.dock-mini-pct {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+
+/* the dock open/close chevron is chrome, not an action: flat and
+   invisible until hovered, like the old neutral dock bar */
+.dock-toggle {
+  flex: none;
+  background: none;
+  box-shadow: none;
+  color: var(--text-dim);
+}
+
+.dock-toggle:hover {
+  color: var(--accent);
+  filter: none;
+}
+
+.dock-panel {
+  max-width: var(--app-max-width, 60%);
+  margin: 0 auto;
+  padding: 4px 18px 20px;
+  max-height: 52vh;
+  overflow: auto;
+}
+
+.dock-panel .queue-block {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.dock-panel .textpanel.runlog {
+  max-height: 240px;
+}
+
+/* an open panel overlays the page bottom: reserve room for it so the last card
+   on the route is never hidden behind the console */
+body[data-dock="open"] .app {
+  padding-bottom: 56vh;
+}
+
+/* the busy dot state for the status pills: the run console's topbar pill uses
+   the SAME pill as the LLM health one (`.statuspill` + a state class, no
+   bespoke styling) - only the light color differs */
+.statuspill.warn .dot {
+  background: var(--warn);
+  box-shadow: 0 0 6px var(--warn);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dock-led.warn {
+    animation: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .dock-mini {
+    display: none;
+  }
+
+  body[data-dock="open"] .app {
+    padding-bottom: 62vh;
   }
 }

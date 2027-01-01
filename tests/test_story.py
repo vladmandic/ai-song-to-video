@@ -151,14 +151,22 @@ def test_story_init_rejects_audio(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
 def test_re_init_retiles_story_season(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_media(monkeypatch)
-    init.initialize(init.build_parser().parse_args(_story_args(tmp_path, episode_duration="20")))
+    # a fresh season always counts as work
+    assert init.initialize(init.build_parser().parse_args(_story_args(tmp_path, episode_duration="20"))) == 0
     plan = config.season_dirs(tmp_path, "acc", "s01")["analysis"] / "episodes.json"
     before = json.loads(plan.read_text())
     assert len(before["episodes"]) == 5  # ceil(100 / 20)
-    # re-init without force re-tiles deterministically (no "already exists" error)
-    assert init.re_init(tmp_path, "acc", "s01", force=False) == 0
+    # re-init without force re-tiles deterministically (no "already exists"
+    # error); with an unchanged plan every file is byte-identical, so the run
+    # reports EXIT_REUSED (nothing generated)
+    assert init.re_init(tmp_path, "acc", "s01", force=False) == config.EXIT_REUSED
     after = json.loads(plan.read_text())
     assert after == before
+    # a re-init that DOES change the plan (new episode duration) is work again
+    argv = [*_story_args(tmp_path, episode_duration="25"), "--force"]
+    assert init.initialize(init.build_parser().parse_args(argv)) == 0
+    assert len(json.loads(plan.read_text())["episodes"]) == 4  # ceil(100 / 25)
+    assert init.re_init(tmp_path, "acc", "s01", force=False) == config.EXIT_REUSED
 
 
 def test_config_validation_rejects_bad_story_fields() -> None:
