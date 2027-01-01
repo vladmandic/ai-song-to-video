@@ -148,6 +148,9 @@ class RunProgress(BaseModel):
     # intra-step fraction (0..1) of the current step when the tool reports it
     # (tela serve jobs expose a live 0..100 percentage); absent/0 = no detail
     detail: float = 0.0
+    # the step the detail fraction belongs to (e.g. the episode being rendered);
+    # empty when the run reports no intra-step progress
+    step: str = ""
 
 
 class RunStatus(BaseModel):

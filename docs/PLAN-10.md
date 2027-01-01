@@ -61,3 +61,14 @@ unload is transient by design - the next prompt reloads the weights from
 the OS file cache, so the guard fires right before each render batch.
 Best-effort: a failed unload only logs and the render proceeds (covers
 both `tela_mode` serve and render, server runs and CLI alike).
+## follow-up (2027-01-01): the llm unload covers asr and dlss too
+
+- The GPU-contention unload was only wired into the local video backend. It
+  now lives in one helper, `llm_tools.unload_if_local(llm, step)`: it posts
+  `/unload` for a local endpoint and no-ops for a remote one. `app/video.py`
+  keeps its local-backend guard and calls the helper; the asr and dlss steps
+  call it as well - they run demucs/qwen and the dlss pipeline on the same
+  machine, so they contend with the LLM server exactly like a local render.
+- Guarded against pointless unloads: asr only unloads when the run really
+  will do GPU work (a fully cached pass must not force the next step to
+  reload the weights), dlss only when it has episodes to enhance.

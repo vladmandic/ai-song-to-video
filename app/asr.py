@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from app import config, progress, timing
+from app import cuda as cuda_tools
 from app import ffmpeg as ffmpeg_tools
+from app import llm as llm_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
 from app.madmom import SONG_SHA_NAME, song_sha
@@ -97,18 +99,18 @@ def separate_stems(
     out_dir: Path,
     stem_name: str,
     device: str,
-    compile_model: bool,
     redo: bool = False,
 ) -> dict[str, Path]:
     """demucs -> one 16 kHz mono stem per type; cached per stem.
 
     A single demucs forward pass already produces every stem (vocals/drums/
     bass/other); they are all saved next to the vocals stem as
-    `<song stem}-<type>.mp3`. Stems that already exist are skipped, so a later
+    `<song stem>-<type>.mp3`. Stems that already exist are skipped, so a later
     run only separates when something is missing - unless *redo* is set
     (swapped song: the stale stems must not be certified against the new one).
-    Returns {stem: path} with a guaranteed 'vocals' entry (transcription
-    depends on it).
+    Never torch.compiled: this runs once per season, and the compile costs a
+    cold start the workflow never gets back. Returns {stem: path} with a
+    guaranteed 'vocals' entry (transcription depends on it).
     """
     import torch  # pyrefly: ignore[missing-import]
     from src.split import Demucs
@@ -127,7 +129,7 @@ def separate_stems(
         _device=torch.device(device),
         _sr=VOCALS_SR,
         _mono=True,
-        _compile=compile_model,
+        _compile=False,
     )
     result = splitter(str(song))  # library expects a path string, not Path
     saved: dict[str, Path] = {stem: stem_path(out_dir, stem_name, stem) for stem in STEM_TYPES if stem not in todo}
@@ -297,6 +299,22 @@ def align(vocals: Path, lyrics: Path, output: Path, device: str) -> Path:
     return output
 
 
+def release_local_llm(root: Path, step: str) -> None:
+    """Hand the local LLM's GPU memory back before a GPU-heavy workflow step.
+
+    demucs/qwen and the LLM server share one GPU (docs/PLAN-10.md), so a local
+    endpoint's weights are released right before the step. Best effort: an
+    unreadable project config or a remote endpoint just means the step runs
+    with whatever memory happens to be free.
+    """
+    try:
+        project_cfg = config.load_project_config(root)
+    except (ConfigError, OSError, ValueError) as exc:
+        log.warning("project config unreadable (%s); skipping the llm unload", exc)
+        return
+    llm_tools.unload_if_local(project_cfg.llm, step)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="socials asr", description="Extract vocals and lyrics")
     parser.add_argument("--project-root", default=config.DEFAULT_PROJECT_ROOT)
@@ -305,7 +323,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--genre", default="", help="override genre hint for ASR")
     parser.add_argument("--align", action="store_true", help="also force-align word timestamps")
     parser.add_argument("--device", default="", help="torch device override (cuda/cpu)")
-    parser.add_argument("--compile", action="store_true", help="torch.compile demucs (slow start)")
     parser.add_argument("--force", action="store_true")
     return parser
 
@@ -320,6 +337,9 @@ def run_asr(args: argparse.Namespace) -> int:
         raise ConfigError(msg)
     ffmpeg_tools.ensure_available()
 
+    # the toolkit has to be resolvable BEFORE torch/cuDNN JIT anything: an
+    # unresolvable ptxas surfaces as a bare "Cannot find ptxas" mid-inference
+    cuda_tools.prepare("asr")
     device = detect_device(args.device)
     log.info("asr device: %s", device)
 
@@ -329,6 +349,9 @@ def run_asr(args: argparse.Namespace) -> int:
     except ImportError as exc:
         msg = f"asr deps missing ({exc}); install with: uv sync --extra asr"
         raise ConfigError(msg) from exc
+
+    # one transcription per season: nothing here is worth compiling
+    cuda_tools.force_eager()
 
     stem = Path(cfg.song_file).stem
     lyrics = dirs["asr"] / f"{stem}-lyrics.json"
@@ -346,6 +369,11 @@ def run_asr(args: argparse.Namespace) -> int:
     # a swapped-in song (re-init under the same song_file name) invalidates the
     # cached stems + transcripts even when the lyrics file still exists
     fresh = stems_fresh(dirs["asr"], song)
+    # only spend an LLM unload when this run really puts the GPU to work: a
+    # fully cached pass must not force the next step to reload the weights
+    will_work = args.force or not fresh or not lyrics.is_file() or (args.align and not aligned.is_file())
+    if will_work:
+        release_local_llm(root, "the asr step")
     if not lyrics.is_file() or args.force or not fresh:
         if lyrics.is_file() and not fresh:
             log.info("song changed since the cached asr run; re-running")
@@ -355,7 +383,7 @@ def run_asr(args: argparse.Namespace) -> int:
         # then certified against the new song's sha - a stale transcript
         redo = args.force or not fresh
         started = time.monotonic()
-        stems = separate_stems(song, dirs["asr"], stem, device, args.compile, redo=redo)
+        stems = separate_stems(song, dirs["asr"], stem, device, redo=redo)
         timing.mark("demucs", time.monotonic() - started)
         done += 1
         progress.report(done, steps, "stems")

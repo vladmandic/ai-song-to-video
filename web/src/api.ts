@@ -340,6 +340,9 @@ export interface RunProgress {
   /** Intra-step fraction (0..1) of the current step when the tool reports it
    *  (tela serve jobs expose a live percentage); absent/0 = no detail. */
   detail?: number;
+  /** The step the detail belongs to (the episode a local render is working
+   *  on); empty when the run reports no intra-step progress. */
+  step?: string;
 }
 
 export interface RunStatus {

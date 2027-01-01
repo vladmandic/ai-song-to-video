@@ -59,6 +59,32 @@ class TestProgress:
         assert (state.done, state.total) == (0, 4)
         assert state.detail == 0.42
 
+    def test_set_detail_records_the_step_it_belongs_to(self):
+        def body():
+            progress.begin(4, "video")
+            progress.set_detail(0.1, "e03")
+
+        thread = threading.Thread(target=body, name="run-step")
+        thread.start()
+        thread.join()
+        state = progress.get("step")
+        assert state is not None
+        assert state.step == "e03"
+
+    def test_set_detail_keeps_the_previous_step_when_unnamed(self):
+        def body():
+            progress.begin(4, "video")
+            progress.set_detail(0.1, "e03")
+            progress.set_detail(0.2)
+
+        thread = threading.Thread(target=body, name="run-stepprev")
+        thread.start()
+        thread.join()
+        state = progress.get("stepprev")
+        assert state is not None
+        assert state.step == "e03"
+        assert state.detail == 0.2
+
     def test_set_detail_clamps_to_unit_interval(self):
         def body():
             progress.begin(2, "video")

@@ -506,7 +506,7 @@ class ServeServer:
             # renders (the integer step counter only moves on completion)
             pct = data.get("progress")
             if isinstance(pct, (int, float)) and not isinstance(pct, bool):
-                progress.set_detail(float(pct) / 100.0)
+                progress.set_detail(float(pct) / 100.0, episode)
             status = str(data.get("status") or "")
             if status == "completed":
                 return

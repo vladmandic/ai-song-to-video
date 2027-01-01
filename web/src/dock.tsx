@@ -141,7 +141,9 @@ export function RunDock() {
           </span>
         ) : null}
         <span class="spacer" />
-        {liveRunBusy && open ? (
+        {/* one stop control at a time: this is the COLLAPSED bar's escape
+            hatch - the open panel's clear/run/stop row owns it otherwise */}
+        {liveRunBusy && !open ? (
           <button
             class="stop ico-btn"
             type="button"

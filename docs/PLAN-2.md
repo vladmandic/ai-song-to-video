@@ -137,3 +137,17 @@ additional decisions:
   series bible, episodes.json, previous-episode context
 - workflow 6: generate video (PLAN-4)
 - workflow 7: generate caption (PLAN-4 or PLAN-5)
+## follow-up (2027-01-01): asr runs eager + resolves its own cuda toolkit
+
+- `Cannot find ptxas` (raised by cuDNN's JIT engine path, not by anything in
+  this repo) killed a server asr run 20s into transcription. Two changes in
+  `app/asr.py` + the new `app/cuda.py`:
+  - `cuda_tools.prepare("asr")` resolves `ptxas` (PATH, then CUDA_HOME /
+    CUDA_PATH, then `/usr/local/cuda*`) and exports the toolkit's `bin`
+    ahead of PATH + `CUDA_HOME`/`CUDA_PATH` BEFORE torch is touched, so every
+    JIT lookup sees a working toolchain; when none exists it says so in the
+    run log instead of failing with the tool's own message.
+  - `cuda_tools.force_eager()` switches dynamo off for the process
+    (`TORCHDYNAMO_DISABLE=1` + `torch._dynamo.config.disable`): asr runs once
+    per season, and the demucs `--compile` flag is gone - `separate_stems`
+    never compiles now.

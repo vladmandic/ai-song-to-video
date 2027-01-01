@@ -820,3 +820,28 @@ tokens so both themes stay coherent:
     follows the existing collapsible-card pattern.
 - Verified live: 60% -> 85% widened column + topbar, reload persisted
   the width on another route, reset to 60%. Frontend checks green.
+
+## follow-up (2027-01-01): run-console progress rows (total / videos / video)
+
+- The run card's progress block is now three rows instead of two, and its
+  first row is named `total` (was `overall`):
+  - `total` - the whole run chain (unchanged math: completed tasks plus the
+    running task's fraction);
+  - `videos` - the running workflow's own step counter (`0/18 — e03 done`),
+    labelled per workflow by a small plural map (`video`->`videos`,
+    `image`->`images`, `caption`->`captions`; unknown names pass through);
+  - `video` - NEW, only when the run reports progress INSIDE a step: the
+    single item's live percentage (`e03 · 41%`), same inset-track styling.
+    Remote providers hand back no mid-job percentage, so the row stays hidden
+    for them; the local tela backend does report one.
+- Backend: `Progress` / `RunProgress` gain a `step` field and
+  `progress.set_detail(fraction, step)` tags the intra-step fraction with the
+  step it belongs to. `app/tela.py` passes the episode id when forwarding the
+  serve job's percentage, and `app/video.py` resets the fraction and names the
+  episode at the start of every local render, so the row identifies the item
+  being rendered from its first poll.
+- The dock's collapsed bar and the open panel both rendered a stop button for
+  an active run, so the expanded console showed two. The bar's stop now only
+  renders while the panel is closed (`liveRunBusy && !open`): the panel's
+  clear/run/stop row owns the control when open, the collapsed bar keeps it as
+  the only escape hatch when closed.

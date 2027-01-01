@@ -78,6 +78,14 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Separates the vocal stem (Demucs)
 - Transcribes the lyrics (Qwen3-ASR), with an optional forced-alignment
   pass (`--align`) producing word-level timestamps (Qwen3-ForcedAligner)
+- Runs eager: nothing in this workflow is `torch.compile`d (it happens once
+  per season, so the cold compile buys nothing). The CUDA toolkit's `ptxas`
+  is resolved and exported into the process environment before any GPU work,
+  because cuDNN/triton JIT needs it and a missing one surfaces as a bare
+  "Cannot find ptxas" mid-inference
+- When the LLM endpoint is local, its weights are released
+  (`POST /unload`) before the GPU work starts, so demucs/qwen and the LLM
+  server do not contend for VRAM; a fully cached pass skips the unload
 
 ### Image
 
@@ -188,6 +196,9 @@ A CLI, REST API and Web client manage the whole pipeline.
 - Optional local enhancement of the raw provider renders via the
   `dlss/` submodule (NeuralRender denoise/sharpen, FrameGen frame
   interpolation, SuperRes neural upscaling; GPU or CPU, no provider credits)
+- When the LLM endpoint is local, its weights are released (`POST /unload`)
+  before the enhancement loop, so the pipeline and the LLM server do not
+  contend for VRAM; a run with nothing to enhance skips the unload
 - The operation chain (stage ordering), the NeuralRender knobs and the
   SuperRes / FrameGen knobs are per-season settings edited in the web UI
   dlss tab; the output encoder and rate follow the project codec settings,

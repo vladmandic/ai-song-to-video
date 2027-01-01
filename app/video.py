@@ -1267,8 +1267,8 @@ def video(
         # contention check (docs/PLAN-10.md): local LLM endpoint + local
         # render backend means one box shares its memory between both -> ask
         # the LLM server to unload its weights right before the render step
-        if local and llm_tools.is_local_endpoint(project_cfg.llm.base_url):
-            llm_tools.unload(project_cfg.llm)
+        if local:
+            llm_tools.unload_if_local(project_cfg.llm, "the video render step")
         # local backend renders on a single GPU: one episode at a time
         workers = 1 if local else min(MAX_WORKERS, len(jobs))
         if local:
@@ -1314,6 +1314,11 @@ def video(
             ok = False
             try:
                 if local:
+                    # the local backend is the only one whose tool reports
+                    # progress INSIDE an episode: name this episode as the
+                    # detail step and clear the previous one's fraction, so the
+                    # UI's per-episode row tracks the render that is running
+                    progress.set_detail(0.0, job.episode)
                     ok = run_local_episode(
                         cfg,
                         dirs,

@@ -123,6 +123,21 @@ def unload(llm: LlmConfig) -> bool:
         return False
 
 
+def unload_if_local(llm: LlmConfig, step: str = "") -> bool:
+    """Release a LOCAL LLM's weights before a GPU-heavy workflow step.
+
+    Every step that lives on this machine's GPU (a local tela render, asr's
+    demucs/qwen, dlss' pipeline) contends with the LLM server for the same
+    memory, so the weights go back before it starts. A remote endpoint has
+    nothing to release here and is left alone. Returns True when an unload was
+    attempted, False for a remote endpoint; a failed unload never raises.
+    """
+    if not is_local_endpoint(llm.base_url):
+        return False
+    log.info("gpu contention: releasing the local llm before %s", step or "the next gpu step")
+    return unload(llm)
+
+
 def build_client(llm: LlmConfig) -> OpenAI:
     """Build the OpenAI client; append /v1 when the base URL lacks a version path.
 

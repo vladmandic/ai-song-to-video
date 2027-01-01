@@ -25,6 +25,7 @@ from typing import Any
 
 from app import config, progress
 from app import ffmpeg as ffmpeg_tools
+from app import llm as llm_tools
 from app import video as video_tools
 from app.config import ConfigError, load_season_config, season_dirs
 from app.logger import log
@@ -285,6 +286,11 @@ def dlss_workflow(
     run_id = progress.current()
     failures = 0
     did_work = False  # any episode enhanced now; an all-fresh pass exits EXIT_REUSED
+    if todo:
+        # the dlss pipeline lives on this machine's GPU: a local LLM endpoint
+        # shares that memory, so its weights are released before we start
+        # (docs/PLAN-10.md). A fully-skip pass costs one HTTP call at most.
+        llm_tools.unload_if_local(project_cfg.llm, "the dlss step")
     for done, episode in enumerate(todo, start=1):
         if run_id is not None and progress.cancelled(run_id):
             log.info("dlss run cancelled; stopping")

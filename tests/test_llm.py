@@ -120,6 +120,27 @@ def test_unload_never_raises(monkeypatch):
     assert llm_tools.unload(LlmConfig(base_url="http://localhost:8080")) is False
 
 
+def test_unload_if_local_releases_a_local_endpoint(monkeypatch):
+    seen: list[LlmConfig] = []
+    monkeypatch.setattr(
+        llm_tools,
+        "unload",
+        lambda llm: seen.append(llm) or True,  # pylint: disable=expression-not-assigned
+    )
+    llm = LlmConfig(base_url="http://127.0.0.1:8080/v1")
+    assert llm_tools.unload_if_local(llm, "the asr step") is True
+    assert seen == [llm]
+
+
+def test_unload_if_local_skips_a_remote_endpoint(monkeypatch):
+    def boom(_llm):
+        raise AssertionError("a remote endpoint must not be unloaded")
+
+    monkeypatch.setattr(llm_tools, "unload", boom)
+    remote = LlmConfig(base_url="https://api.example.com/v1")
+    assert llm_tools.unload_if_local(remote) is False
+
+
 def test_build_client_appends_v1_only_when_unversioned():
     plain = build_client(LlmConfig(base_url="http://host:8080"))
     assert plain.base_url.path == "/v1/"

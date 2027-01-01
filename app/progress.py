@@ -49,6 +49,9 @@ class Progress:
     total: int
     label: str = ""
     detail: float = 0.0
+    # name of the step the `detail` fraction belongs to (the episode id a
+    # tela job is rendering); empty when nothing reports an intra-step amount
+    step: str = ""
 
 
 class Aborted(Exception):
@@ -205,14 +208,16 @@ def begin(total: int, label: str = "") -> None:
     report(0, total, label)
 
 
-def set_detail(fraction: float) -> None:
+def set_detail(fraction: float, step: str = "") -> None:
     """Record intra-step progress (0..1) for the calling thread's run.
 
     Called from tools that expose a live percentage inside the current step
     (tela serve job polling): it moves no counters and logs nothing - the
     stored latest record simply gains a fractional advance the UI renders
-    between ``done`` and ``done + 1``. A no-op outside a server run or when
-    the run has not reported a step yet.
+    between ``done`` and ``done + 1``, plus *step*: the name of the step the
+    fraction belongs to (an episode id), so the UI can show which item is
+    rendering. A no-op outside a server run or when the run has not reported
+    a step yet.
     """
     frac = min(1.0, max(0.0, float(fraction)))
     run_id = _current_run_id()
@@ -221,6 +226,8 @@ def set_detail(fraction: float) -> None:
             state = _latest.get(run_id)
             if state is not None:
                 state.detail = frac
+                if step:
+                    state.step = step
     # the bar exists on CLI threads too (no run id there): move it as well
     display = _bars.get(threading.current_thread().name)
     if display is not None:

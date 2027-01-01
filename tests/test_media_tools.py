@@ -55,7 +55,7 @@ def test_separate_stems_caches_when_all_exist(tmp_path, fake_demucs) -> None:
     song.write_bytes(b"audio")
     for stem in ("vocals", "drums", "bass", "other"):
         (tmp_path / f"song-{stem}.mp3").write_bytes(b"old")
-    result = asr.separate_stems(song, tmp_path, "song", "cpu", compile_model=False)
+    result = asr.separate_stems(song, tmp_path, "song", "cpu")
     assert result["vocals"].is_file()
     assert FakeDemucs.instances == 0  # nothing missing: no demucs pass
 
@@ -68,7 +68,7 @@ def test_separate_stems_redo_reruns_present_stems(tmp_path, fake_demucs) -> None
     song.write_bytes(b"audio")
     for stem in ("vocals", "drums", "bass", "other"):
         (tmp_path / f"song-{stem}.mp3").write_bytes(b"old")
-    result = asr.separate_stems(song, tmp_path, "song", "cpu", compile_model=False, redo=True)
+    result = asr.separate_stems(song, tmp_path, "song", "cpu", redo=True)
     assert FakeDemucs.instances == 1  # all stems re-separated despite existing
     assert result["vocals"].is_file()
     assert result["vocals"].read_bytes() == b"stem"  # replaced, not cached
@@ -81,7 +81,7 @@ def test_separate_stems_missing_only_separates_missing(tmp_path, fake_demucs) ->
     song.write_bytes(b"audio")
     for stem in ("vocals", "drums", "bass"):
         (tmp_path / f"song-{stem}.mp3").write_bytes(b"old")
-    asr.separate_stems(song, tmp_path, "song", "cpu", compile_model=False)
+    asr.separate_stems(song, tmp_path, "song", "cpu")
     assert FakeDemucs.instances == 1
     assert (tmp_path / "song-other.mp3").is_file()
 

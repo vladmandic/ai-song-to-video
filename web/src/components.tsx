@@ -411,12 +411,26 @@ export function RunProgressBar(props: { progress: RunProgress }) {
   );
 }
 
-/** Run console progress block: an "overall" bar across the whole run chain
- *  (all queued workflows combined) plus an individual bar for the running
- *  task, which advances with the run's own step reports - and, for tela
- *  renders, smoothly with the job's live intra-job percentage (`detail`).
- *  With no chain the single task's progress mirrors onto both bars; a task
- *  that ended successfully counts as complete. */
+/** Row label of a workflow's step progress ("videos", "images", ...): that
+ *  row counts finished steps of the whole workflow, while the singular name
+ *  below it names the single item being worked on right now. */
+const STEP_ROW_LABELS: Record<string, string> = {
+  video: "videos",
+  image: "images",
+  caption: "captions",
+};
+
+function stepRowLabel(workflow: string): string {
+  return STEP_ROW_LABELS[workflow] ?? workflow;
+}
+
+/** Run console progress block: three bars over the same run record -
+ *  a "total" bar across the whole run chain (all queued workflows combined),
+ *  the running task's step progress ("videos 2/9"), and - when the tool
+ *  reports progress INSIDE a step (a local tela render exposes a live
+ *  percentage) - the single item's own bar ("video e03 · 41%").
+ *  With no chain the single task's progress mirrors onto the total bar; a
+ *  task that ended successfully counts as complete. */
 export function RunLogProgress(props: { tasks: string[]; completed: number; run: RunStatus | null; busy: boolean }) {
   const prog = props.run?.progress ?? null;
   const succeededEnd = Boolean(props.run && isTerminal(props.run) && props.run.status === "succeeded");
@@ -429,21 +443,27 @@ export function RunLogProgress(props: { tasks: string[]; completed: number; run:
   const overallFrac = props.tasks.length ? Math.min(1, (props.completed + taskFrac) / props.tasks.length) : 0;
   const overallPct = Math.round(overallFrac * 100);
   const taskPct = Math.round(taskFrac * 100);
-  const currentName = props.run?.workflow || props.tasks[Math.min(props.completed, props.tasks.length - 1)] || "task";
+  const taskName = stepRowLabel(props.run?.workflow || props.tasks[Math.min(props.completed, props.tasks.length - 1)] || "task");
   // the task row only makes sense while something is running or reporting:
-  // a finished run with no progress record keeps the overall bar only
+  // a finished run with no progress record keeps the total bar only
   const showTask = Boolean(prog) || props.busy;
+  // the per-item row exists only when the run reports intra-step progress at
+  // all: remote providers hand back a result and no percentage mid-job
+  const detailName = props.run?.workflow || "item";
+  const detail = prog ? Math.min(1, Math.max(0, prog.detail ?? 0)) : 0;
+  const detailPct = Math.round(detail * 100);
+  const showDetail = Boolean(prog && prog.step) || detail > 0;
   return (
     <div class="run-progress-block">
       <div class="run-progress">
-        <span class="run-progress-name">overall</span>
+        <span class="run-progress-name">total</span>
         <div
           class="run-progress-track"
           role="progressbar"
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={overallPct}
-          aria-label="overall run progress"
+          aria-label="total run progress"
         >
           <div class="run-progress-fill" style={{ width: `${overallPct}%` }} />
         </div>
@@ -451,19 +471,38 @@ export function RunLogProgress(props: { tasks: string[]; completed: number; run:
       </div>
       {showTask ? (
         <div class="run-progress">
-          <span class="run-progress-name">{currentName}</span>
+          <span class="run-progress-name">{taskName}</span>
           <div
             class="run-progress-track"
             role="progressbar"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={taskPct}
-            aria-label={`${currentName} progress`}
+            aria-label={`${taskName} progress`}
           >
             <div class="run-progress-fill" style={{ width: `${taskPct}%` }} />
           </div>
           <span class="run-progress-label">
             {prog ? `${prog.done}/${prog.total}${prog.label ? ` — ${prog.label}` : ""}` : "waiting…"}
+          </span>
+        </div>
+      ) : null}
+      {showDetail ? (
+        <div class="run-progress">
+          <span class="run-progress-name">{detailName}</span>
+          <div
+            class="run-progress-track"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={detailPct}
+            aria-label={`${detailName} progress`}
+          >
+            <div class="run-progress-fill" style={{ width: `${detailPct}%` }} />
+          </div>
+          <span class="run-progress-label">
+            {prog?.step ? `${prog.step} · ` : ""}
+            {detailPct}%
           </span>
         </div>
       ) : null}

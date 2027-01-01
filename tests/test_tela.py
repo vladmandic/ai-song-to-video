@@ -266,8 +266,9 @@ class TestServeServer:
 
     def test_wait_for_reports_intra_job_detail(self, monkeypatch: pytest.MonkeyPatch):
         """The serve API's live job percentage must reach the run's progress
-        record as an intra-step fraction (tela is the only provider that
-        reports progress inside a job, not just per job)."""
+        record as an intra-step fraction, tagged with the episode it belongs to
+        (tela is the only provider that reports progress inside a job, not just
+        per job)."""
         server = tela.ServeServer(_cfg())
 
         class _Resp:
@@ -294,7 +295,7 @@ class TestServeServer:
 
         server._client = _Client()
         monkeypatch.setattr(tela.time, "sleep", lambda _s: None)
-        seen: list[float] = []
-        monkeypatch.setattr(tela.progress, "set_detail", seen.append)
+        seen: list[tuple[float, str]] = []
+        monkeypatch.setattr(tela.progress, "set_detail", lambda fraction, step="": seen.append((fraction, step)))
         server._wait_for("e01", "job1")
-        assert seen == [0.0, 0.4, 0.775]
+        assert seen == [(0.0, "e01"), (0.4, "e01"), (0.775, "e01")]
