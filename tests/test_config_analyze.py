@@ -91,6 +91,15 @@ def test_load_season_config_rejects_wrong_types(tmp_path):
         _season(base, {"provider": 7})
 
 
+def test_load_season_config_rejects_inverted_tweak_ranges(tmp_path):
+    with pytest.raises(ConfigError, match="narrative_share_min"):
+        _season(_fresh(tmp_path), {"narrative_share_min": 60, "narrative_share_max": 20})
+    with pytest.raises(ConfigError, match="narrative_share_max"):
+        _season(_fresh(tmp_path), {"narrative_share_max": 101})
+    with pytest.raises(ConfigError, match=r"outside 0\.\.100"):
+        _season(_fresh(tmp_path), {"text_share_min": -5})
+
+
 def test_load_season_config_validates_identifiers(tmp_path):
     # account/season reach path construction from CLI args / URL params
     with pytest.raises(ConfigError, match="account"):

@@ -3710,8 +3710,9 @@ function GuidesTab(props: {
               </ul>
               {episodeDoc.tweaks ? (
                 <p class="muted">
-                  planned:{s.mode === "story" ? " ~" : ` text budget ${episodeDoc.tweaks.text_share ?? "?"}% · ~`}
-                  {episodeDoc.tweaks.cuts ?? "?"} camera cuts ·{" "}
+                  planned:{s.mode === "story" ? null : ` lyrics budget ${episodeDoc.tweaks.text_share ?? "?"}% ·`}{" "}
+                  {episodeDoc.tweaks.narrative_share != null ? ` narrative budget ${episodeDoc.tweaks.narrative_share}% ·` : null}{" "}
+                  ~{episodeDoc.tweaks.cuts ?? "?"} camera cuts ·{" "}
                   {episodeDoc.tweaks.character_pct ?? "?"}% character presence
                 </p>
               ) : null}

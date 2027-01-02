@@ -657,6 +657,7 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
             raise ConfigError(msg)
     for lo_name, hi_name in (
         ("text_share_min", "text_share_max"),
+        ("narrative_share_min", "narrative_share_max"),
         ("cuts_min", "cuts_max"),
         ("character_min", "character_max"),
     ):

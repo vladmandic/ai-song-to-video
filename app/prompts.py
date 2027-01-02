@@ -688,16 +688,14 @@ def generate_episode_summary(
         # the narrative-caption budget exists in both modes; the lyrics
         # text-share budget only where lyric cues do (story seasons have
         # none, and stating one floods the guideline with typed text)
-        narrative = f"a narrative-caption budget of {tweaks['narrative_share']}% of the beats" if "narrative_share" in tweaks else None
-        if is_story(cfg):
-            planned = f"{narrative}, about {tweaks['cuts']} camera cuts, and the character in about {tweaks['character_pct']}% of the sequences"
-        else:
-            planned = (
-                f"a lyrics on-screen-text budget of {tweaks['text_share']}%"
-                + (f", {narrative}" if narrative else "")
-                + f", about {tweaks['cuts']} camera cuts, and the character in about {tweaks['character_pct']}% of the sequences"
-            )
-        parts.append(f"Planned parameters baked into this episode's plan: {planned} - write the beats so these settings make sense.")
+        planned = []
+        if not is_story(cfg):
+            planned.append(f"an lyrics on-screen-text budget of {tweaks['text_share']}%")
+        if "narrative_share" in tweaks:
+            planned.append(f"a narrative-caption budget of {tweaks['narrative_share']}% of the beats")
+        planned.append(f"about {tweaks['cuts']} camera cuts")
+        planned.append(f"the character in about {tweaks['character_pct']}% of the sequences")
+        parts.append(f"Planned parameters baked into this episode's plan: {', '.join(planned)} - write the beats so these settings make sense.")
         narrative_share = tweaks.get("narrative_share")
     order = "episode order" if is_story(cfg) else "song order"
     parts.append(f"Summarize what this episode shows within the season arc, with the key visual beats in {order}. JSON only.")
