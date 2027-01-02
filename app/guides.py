@@ -2,9 +2,10 @@
 
 First stage of the prompt pipeline: one LLM call for the season series bible
 (prompt/<season>-summary.json) and one per episode for its guideline
-(prompt/<season>-<episode>-summary.json). Per-episode tweak values (on-screen
-text share, camera cuts, character presence - sampled within the season's
-ranges) are rolled here and baked into each guideline's "tweaks" field, which
+(prompt/<season>-<episode>-summary.json). Per-episode tweak values (lyrics
+text share, narrative-caption share, camera cuts, character presence -
+sampled within the season's ranges) are rolled here and baked into each
+guideline's "tweaks" field, which
 the prompts workflow reads verbatim; editing the ranges and rerunning with
 --force re-rolls and regenerates. Guides are human-editable (web UI, direct
 JSON edits) before prompts run. Run: `python -m app.guides` or
@@ -41,13 +42,14 @@ def guides(
     season: str,
     force: bool,
     text_range: tuple[int, int] | None = None,
+    narrative_range: tuple[int, int] | None = None,
     cuts_range: tuple[int, int] | None = None,
     character_range: tuple[int, int] | None = None,
 ) -> int:
     """Generate (or reuse) the season bible and every episode guideline."""
     ctx = load_season_context(root, account, season)
     cfg = ctx.cfg
-    tweak_text, tweak_cuts, tweak_character = resolve_tweak_ranges(text_range, cuts_range, character_range, cfg)
+    tweak_text, tweak_narrative, tweak_cuts, tweak_character = resolve_tweak_ranges(text_range, narrative_range, cuts_range, character_range, cfg)
     prompt_dir = ctx.dirs["prompt"]
     # every LLM action is one progress step: the season bible plus one
     # guideline per episode; skips/reuse/failures still advance the bar
@@ -98,24 +100,28 @@ def guides(
             # roll this episode's tweak values within the season's ranges and
             # bake them into the guideline; the prompts workflow consumes them
             # verbatim and the log keeps the variance traceable. Story seasons
-            # have no lyric cues, so the text-share tweak does not exist there.
+            # have no lyric cues, so the lyrics text-share tweak does not exist
+            # there; the narrative-caption budget exists in both modes.
             tweaks: dict[str, int] = {
                 "cuts": random.randint(*tweak_cuts),
                 "character_pct": random.randint(*tweak_character),
+                "narrative_share": random.randint(*tweak_narrative),
             }
             if is_story(cfg):
                 log.info(
-                    "Guides: episode='%s' cuts=%d character_pct=%d",
+                    "Guides: episode='%s' narrative_share=%d cuts=%d character_pct=%d",
                     episode_id,
+                    tweaks["narrative_share"],
                     tweaks["cuts"],
                     tweaks["character_pct"],
                 )
             else:
                 tweaks["text_share"] = random.randint(*tweak_text)
                 log.info(
-                    "Guides: episode='%s' text_share=%d cuts=%d character_pct=%d",
+                    "Guides: episode='%s' text_share=%d narrative_share=%d cuts=%d character_pct=%d",
                     episode_id,
                     tweaks["text_share"],
+                    tweaks["narrative_share"],
                     tweaks["cuts"],
                     tweaks["character_pct"],
                 )
@@ -209,7 +215,21 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="0-100",
-        help="override: upper bound of the per-episode on-screen-text share range (season config)",
+        help="override: upper bound of the per-episode lyrics on-screen-text share range (season config)",
+    )
+    parser.add_argument(
+        "--narrative-share-min",
+        type=int,
+        default=None,
+        metavar="0-100",
+        help="override: lower bound of the per-episode narrative-caption share range (season config)",
+    )
+    parser.add_argument(
+        "--narrative-share-max",
+        type=int,
+        default=None,
+        metavar="0-100",
+        help="override: upper bound of the per-episode narrative-caption share range (season config)",
     )
     parser.add_argument(
         "--cuts-min",
@@ -245,6 +265,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     text_range = (args.text_share_min, args.text_share_max) if args.text_share_min is not None and args.text_share_max is not None else None
+    narrative_range = (args.narrative_share_min, args.narrative_share_max) if args.narrative_share_min is not None and args.narrative_share_max is not None else None
     cuts_range = (args.cuts_min, args.cuts_max) if args.cuts_min is not None and args.cuts_max is not None else None
     character_range = (args.character_min, args.character_max) if args.character_min is not None and args.character_max is not None else None
     try:
@@ -254,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
             args.season,
             bool(args.force),
             text_range=text_range,
+            narrative_range=narrative_range,
             cuts_range=cuts_range,
             character_range=character_range,
         )

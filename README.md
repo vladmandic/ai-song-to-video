@@ -15,8 +15,9 @@ A CLI, REST API and Web client manage the whole pipeline.
   character/style images to the season directories
 - Episode count is explicit (`--episodes N`) or derived from the song length
   and target episode duration (`--episodes auto`)
-- Sets the per-episode tweak ranges (text frequency, camera cuts, character
-  presence) that the `guides` workflow samples and bakes into each episode
+- Sets the per-episode tweak ranges (lyrics frequency, narrative frequency,
+  camera cuts, character presence) that the `guides` workflow samples and
+  bakes into each episode
 - Story seasons (`--mode story`, see below) skip the song/video inputs and
   write a deterministic episode timeline from `--total-duration` instead
 
@@ -104,9 +105,10 @@ A CLI, REST API and Web client manage the whole pipeline.
 
 - Generates the season series bible and per-episode guidelines (story arc,
   synopsis/visual-direction/motifs, per-episode summary + beats)
-- Samples each episode's tweak values once (on-screen-text share, camera
-  cuts, character presence within the season's config ranges) and bakes
-  them into the episode guideline; `--force` re-rolls and regenerates
+- Samples each episode's tweak values once (lyrics on-screen-text share,
+  narrative-caption share, camera cuts, character presence within the
+  season's config ranges) and bakes them into the episode guideline;
+  `--force` re-rolls and regenerates
 - The guidelines are reviewable and editable before prompts run (web UI or
   direct JSON edits)
 
@@ -116,7 +118,11 @@ A CLI, REST API and Web client manage the whole pipeline.
   audio, lyrics, and image analysis to generate the final prompts
 - Generates per-episode video prompts with clip-relative timecodes; lyric
   cues serve as imagery clues, lip-sync moments (`@character`), and diegetic
-  on-screen text, within the baked per-episode text/cuts/character values
+  on-screen text, within the baked per-episode values. On-screen text runs
+  on two independent channels with separate budgets: lyrics text (decided
+  lyric-cue assignments, capped by the lyrics-frequency knob) and narrative
+  captions (story narration quoted in sequence prompts, capped by the
+  narrative-frequency knob); both are validated against their budgets
 - Lyric cues are de-fragmented before any LLM sees them: dangling trailing
   ASR words ("… that's") are trimmed and repeated same-time hypotheses are
   deduplicated

@@ -327,6 +327,8 @@ class TestTweakRanges:
     class _TweakCfg:
         text_share_min: int = 40
         text_share_max: int = 80
+        narrative_share_min: int = 20
+        narrative_share_max: int = 50
         cuts_min: int = 2
         cuts_max: int = 6
         character_min: int = 50
@@ -335,8 +337,9 @@ class TestTweakRanges:
     def test_config_defaults_used(self):
         from app.prompts import resolve_tweak_ranges
 
-        assert resolve_tweak_ranges(None, None, None, self._TweakCfg()) == (
+        assert resolve_tweak_ranges(None, None, None, None, self._TweakCfg()) == (
             (40, 80),
+            (20, 50),
             (2, 6),
             (50, 80),
         )
@@ -345,8 +348,9 @@ class TestTweakRanges:
         from app.prompts import resolve_tweak_ranges
 
         cfg = self._TweakCfg()
-        assert resolve_tweak_ranges((10, 20), (0, 1), (30, 40), cfg) == (
+        assert resolve_tweak_ranges((10, 20), (5, 15), (0, 1), (30, 40), cfg) == (
             (10, 20),
+            (5, 15),
             (0, 1),
             (30, 40),
         )
@@ -357,35 +361,66 @@ class TestTweakRanges:
 
         cfg = self._TweakCfg()
         with pytest.raises(ConfigError, match="min <= max"):
-            resolve_tweak_ranges((80, 40), None, None, cfg)
+            resolve_tweak_ranges((80, 40), None, None, None, cfg)
         with pytest.raises(ConfigError, match="min <= max"):
-            resolve_tweak_ranges(None, (6, 2), None, cfg)
+            resolve_tweak_ranges(None, (40, 10), None, None, cfg)
+        with pytest.raises(ConfigError, match="min <= max"):
+            resolve_tweak_ranges(None, None, (6, 2), None, cfg)
         with pytest.raises(ConfigError, match="0-10"):
-            resolve_tweak_ranges(None, (0, 11), None, cfg)
+            resolve_tweak_ranges(None, None, (0, 11), None, cfg)
         with pytest.raises(ConfigError, match="min <= max"):
-            resolve_tweak_ranges(None, None, (90, 40), cfg)
+            resolve_tweak_ranges(None, None, None, (90, 40), cfg)
         with pytest.raises(ConfigError, match="0-100"):
-            resolve_tweak_ranges(None, None, (0, 101), cfg)
+            resolve_tweak_ranges(None, None, None, (0, 101), cfg)
 
     def test_baked_tweaks_read_from_guideline(self):
         from app.prompts import baked_tweaks
 
-        ranges = ((40, 80), (2, 6), (50, 80))
+        ranges = ((40, 80), (20, 50), (2, 6), (50, 80))
         guide = {
             "summary": "s",
             "beats": ["b"],
-            "tweaks": {"text_share": 61, "cuts": 3, "character_pct": 72},
+            "tweaks": {"text_share": 61, "narrative_share": 33, "cuts": 3, "character_pct": 72},
         }
-        assert baked_tweaks(guide, "e01", ranges) == (61, 3, 72)
+        assert baked_tweaks(guide, "e01", ranges) == {
+            "text_share": 61,
+            "narrative_share": 33,
+            "cuts": 3,
+            "character_pct": 72,
+        }
+
+    def test_baked_tweaks_pre_narrative_guideline_samples_only_missing(self):
+        from app.prompts import baked_tweaks
+
+        ranges = ((40, 40), (30, 30), (2, 2), (65, 65))
+        # guides written before the narrative knob: baked values survive, the
+        # missing one is sampled from the season range
+        guide = {"summary": "s", "tweaks": {"text_share": 61, "cuts": 3, "character_pct": 72}}
+        assert baked_tweaks(guide, "e01", ranges) == {
+            "text_share": 61,
+            "narrative_share": 30,
+            "cuts": 3,
+            "character_pct": 72,
+        }
 
     def test_baked_tweaks_fallback_samples_ranges(self):
         from app.prompts import baked_tweaks
 
-        ranges = ((10, 10), (2, 2), (65, 65))
+        ranges = ((10, 10), (25, 25), (2, 2), (65, 65))
         # guides written before the split carry no tweaks: sample in-range
-        assert baked_tweaks({"summary": "s"}, "e01", ranges) == (10, 2, 65)
+        assert baked_tweaks({"summary": "s"}, "e01", ranges) == {
+            "text_share": 10,
+            "narrative_share": 25,
+            "cuts": 2,
+            "character_pct": 65,
+        }
         malformed = {"summary": "s", "tweaks": {"text_share": "x"}}
-        assert baked_tweaks(malformed, "e01", ranges) == (10, 2, 65)
+        assert baked_tweaks(malformed, "e01", ranges) == {
+            "text_share": 10,
+            "narrative_share": 25,
+            "cuts": 2,
+            "character_pct": 65,
+        }
 
     def test_character_presence_in_user_prompt(self):
         from app.prompts import _build_user_prompt
@@ -538,6 +573,82 @@ class TestDirectorDirectives:
                 text_share=share,
             )
             assert needle in prompt
+
+
+class TestNarrativeChannel:
+    """The narrative-caption channel: its own knob, budget line and caps."""
+
+    def test_count_captions(self):
+        from app.prompts import count_captions
+
+        assert count_captions("text 'THE LIGHT ANSWERED TO HER HAND' etched") == 1
+        assert count_captions("a song called 'Light' and a shout of 'help'") == 0
+        assert count_captions('two "caption phrases here" and "another caption there"') == 2
+        assert count_captions("no quotes at all") == 0
+
+    def test_narrative_budget_line(self):
+        from app.prompts import narrative_budget_line
+
+        assert "forbidden on this episode" in narrative_budget_line(5, 0)
+        line = narrative_budget_line(5, 40)
+        assert "at most 2 of the 5 sequence prompts" in line
+
+    def test_narrative_budget_in_user_prompt(self):
+        from app.prompts import _build_user_prompt
+
+        @dataclass
+        class Cfg:
+            account: str = "testacc"
+            season: str = "s01"
+            provider: str = "pixverse"
+            provider_model: str = "v7"
+            prompt_hints: str = ""
+            song: str = "test-song"
+
+        prompt = _build_user_prompt(
+            Cfg(),
+            {"genre": "pop"},
+            {"id": "e01", "start": 0.0, "end": 19.5, "file": "e01-a.mp3"},
+            {"name": "dancer"},
+            None,
+            [],
+            {"synopsis": "s", "visual_direction": "v", "motifs": ["m"]},
+            {"summary": "x", "beats": ["b"]},
+            narrative_share=40,
+            cuts=4,
+        )
+        assert "at most 2 of the 5 sequence prompts" in prompt
+
+    def test_episode_summary_caption_cap(self):
+        from app.prompts import validate_episode_summary
+
+        beats = [
+            "beat one 'THE LIGHT ANSWERED TO HER HAND'",
+            "beat two 'WHAT SHE HAD KEPT, SHE COULD LET GO'",
+            "beat three 'THE COLOR WENT BACK OUT OF THE WORLD'",
+            "beat four wordless",
+        ]
+        data = {"summary": "s", "beats": beats}
+        validate_episode_summary(data)  # no budget: anything goes
+        validate_episode_summary(data, narrative_share=100)
+        with pytest.raises(ValueError, match="at most 2 allowed"):
+            validate_episode_summary(data, narrative_share=50)
+        with pytest.raises(ValueError, match="at most 0 allowed"):
+            validate_episode_summary(data, narrative_share=10)
+
+    def test_prompt_plan_caption_cap(self):
+        from app.prompts import validate_prompt_plan
+
+        plan = {
+            "sequences": [
+                {"start": 0.0, "end": 5.0, "prompt": "wide shot 'THE LIGHT ANSWERED TO HER HAND'"},
+                {"start": 5.0, "end": 10.0, "prompt": "close detail 'WHAT SHE HAD KEPT, SHE COULD LET GO'"},
+                {"start": 10.0, "end": 15.0, "prompt": "empty hall, wordless"},
+            ]
+        }
+        validate_prompt_plan(plan, 0.0, 15.0, 0, narrative_cap=2)
+        with pytest.raises(ValueError, match="at most 1 allowed"):
+            validate_prompt_plan(plan, 0.0, 15.0, 0, narrative_cap=1)
 
 
 class TestRefAudioPrompt:

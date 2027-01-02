@@ -81,6 +81,8 @@ class InitRequest(BaseModel):
     # prompts-workflow tweaks: sampled per episode at run time
     text_share_min: Annotated[int, Field(ge=0, le=100)] = 40
     text_share_max: Annotated[int, Field(ge=0, le=100)] = 80
+    narrative_share_min: Annotated[int, Field(ge=0, le=100)] = 20
+    narrative_share_max: Annotated[int, Field(ge=0, le=100)] = 50
     cuts_min: Annotated[int, Field(ge=0, le=10)] = 2
     cuts_max: Annotated[int, Field(ge=0, le=10)] = 6
     character_min: Annotated[int, Field(ge=0, le=100)] = 50
@@ -259,6 +261,8 @@ class SeasonConfigRequest(BaseModel):
     # guides-workflow tweaks: sampled per episode at guide-generation time
     text_share_min: Annotated[int, Field(ge=0, le=100)] = 40
     text_share_max: Annotated[int, Field(ge=0, le=100)] = 80
+    narrative_share_min: Annotated[int, Field(ge=0, le=100)] = 20
+    narrative_share_max: Annotated[int, Field(ge=0, le=100)] = 50
     cuts_min: Annotated[int, Field(ge=0, le=10)] = 2
     cuts_max: Annotated[int, Field(ge=0, le=10)] = 6
     character_min: Annotated[int, Field(ge=0, le=100)] = 50
@@ -308,6 +312,8 @@ class DefaultsRequest(BaseModel):
     tela_extra_args: str | None = Field(default=None, max_length=8000)
     text_share_min: Annotated[int, Field(ge=0, le=100)] | None = None
     text_share_max: Annotated[int, Field(ge=0, le=100)] | None = None
+    narrative_share_min: Annotated[int, Field(ge=0, le=100)] | None = None
+    narrative_share_max: Annotated[int, Field(ge=0, le=100)] | None = None
     cuts_min: Annotated[int, Field(ge=0, le=10)] | None = None
     cuts_max: Annotated[int, Field(ge=0, le=10)] | None = None
     character_min: Annotated[int, Field(ge=0, le=100)] | None = None

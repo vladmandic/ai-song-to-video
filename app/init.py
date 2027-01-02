@@ -118,7 +118,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--text-share-max",
         type=int,
         default=config.DEFAULT_TEXT_SHARE_RANGE[1],
-        help="tweak: upper bound (0-100) of the per-episode on-screen-text share range",
+        help="tweak: upper bound (0-100) of the per-episode lyrics on-screen-text share range",
+    )
+    parser.add_argument(
+        "--narrative-share-min",
+        type=int,
+        default=config.DEFAULT_NARRATIVE_SHARE_RANGE[0],
+        help="tweak: lower bound (0-100) of the per-episode narrative-caption share range",
+    )
+    parser.add_argument(
+        "--narrative-share-max",
+        type=int,
+        default=config.DEFAULT_NARRATIVE_SHARE_RANGE[1],
+        help="tweak: upper bound (0-100) of the per-episode narrative-caption share range",
     )
     parser.add_argument(
         "--cuts-min",
@@ -457,6 +469,8 @@ def initialize(args: argparse.Namespace) -> int:
         character_name=args.character_name,
         text_share_min=args.text_share_min,
         text_share_max=args.text_share_max,
+        narrative_share_min=args.narrative_share_min,
+        narrative_share_max=args.narrative_share_max,
         cuts_min=args.cuts_min,
         cuts_max=args.cuts_max,
         character_min=args.character_min,
@@ -573,6 +587,8 @@ def re_init(root: Path, account: str, season: str, force: bool) -> int:
         character_name=cfg.character_name,
         text_share_min=cfg.text_share_min,
         text_share_max=cfg.text_share_max,
+        narrative_share_min=cfg.narrative_share_min,
+        narrative_share_max=cfg.narrative_share_max,
         cuts_min=cfg.cuts_min,
         cuts_max=cfg.cuts_max,
         character_min=cfg.character_min,

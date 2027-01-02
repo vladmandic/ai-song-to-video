@@ -3045,10 +3045,12 @@ function PromptSegments(props: { body: string }) {
   );
 }
 
-/** The six per-episode tweak range keys (guides workflow). */
+/** The eight per-episode tweak range keys (guides workflow). */
 type RangeKey =
   | "text_share_min"
   | "text_share_max"
+  | "narrative_share_min"
+  | "narrative_share_max"
   | "cuts_min"
   | "cuts_max"
   | "character_min"
@@ -3058,7 +3060,7 @@ type SeasonDoc = { synopsis?: string; visual_direction?: string; motifs?: string
 type EpisodeDoc = {
   summary?: string;
   beats?: string[];
-  tweaks?: { text_share?: number; cuts?: number; character_pct?: number };
+  tweaks?: { text_share?: number; narrative_share?: number; cuts?: number; character_pct?: number };
 };
 
 function parseJsonSafe<T>(raw: string): T | null {
@@ -3290,11 +3292,12 @@ function GuidesTab(props: {
     load(ep.id === selected ? "" : ep.id);
   }
 
-  /** The three min/max tweak pairs; dragging one end past the other pushes
+  /** The min/max tweak pairs; dragging one end past the other pushes
    *  the pair along instead of leaving an invalid (min > max) state that
    *  would 400 the whole config save with an unnamed field. */
   const RANGE_PAIRS: [RangeKey, RangeKey][] = [
     ["text_share_min", "text_share_max"],
+    ["narrative_share_min", "narrative_share_max"],
     ["cuts_min", "cuts_max"],
     ["character_min", "character_max"],
   ];
@@ -3330,6 +3333,8 @@ function GuidesTab(props: {
       arc_style: source.arc_style,
       text_share_min: source.text_share_min,
       text_share_max: source.text_share_max,
+      narrative_share_min: source.narrative_share_min,
+      narrative_share_max: source.narrative_share_max,
       cuts_min: source.cuts_min,
       cuts_max: source.cuts_max,
       character_min: source.character_min,
@@ -3481,13 +3486,13 @@ function GuidesTab(props: {
           ? [
               s.mode === "story" ? null : (
                 <div class="tweak-row" key="ts">
-                  <b>text frequency</b>
+                  <b>lyrics frequency</b>
                   <RangeField
                     label="min"
                     min={0}
                     max={100}
                     value={String(cfg.text_share_min)}
-                    title="lower bound of the per-episode on-screen-text budget"
+                    title="lower bound of the percent of lyric cues that may become on-screen lyrics text"
                     onInput={(v) => setRange("text_share_min", Number(v))}
                   />
                   <RangeField
@@ -3495,11 +3500,30 @@ function GuidesTab(props: {
                     min={0}
                     max={100}
                     value={String(cfg.text_share_max)}
-                    title="upper bound of the per-episode on-screen-text budget"
+                    title="upper bound of the percent of lyric cues that may become on-screen lyrics text"
                     onInput={(v) => setRange("text_share_max", Number(v))}
                   />
                 </div>
               ),
+              <div class="tweak-row" key="ns">
+                <b>narrative frequency</b>
+                <RangeField
+                  label="min"
+                  min={0}
+                  max={100}
+                  value={String(cfg.narrative_share_min)}
+                  title="lower bound of the percent of beats that may carry narrative caption text"
+                  onInput={(v) => setRange("narrative_share_min", Number(v))}
+                />
+                <RangeField
+                  label="max"
+                  min={0}
+                  max={100}
+                  value={String(cfg.narrative_share_max)}
+                  title="upper bound of the percent of beats that may carry narrative caption text"
+                  onInput={(v) => setRange("narrative_share_max", Number(v))}
+                />
+              </div>,
               <div class="tweak-row" key="cuts">
                 <b>camera cuts</b>
                 <RangeField
@@ -5426,6 +5450,7 @@ function RunLogModal(props: { runId: string; onClose: () => void }) {
 }
 const IMAGE_EXT = /\.(png|jpe?g|webp)$/i;
 const AUDIO_EXT = /\.(mp3|wav|ogg|m4a|flac)$/i;
+const VIDEO_EXT = /\.(mp4|webm|mov|mkv)$/i;
 const TEXT_EXT = /\.(json|txt|log)$/i;
 
 /** Human-readable file size for the artifacts summary. */
@@ -5533,7 +5558,7 @@ function ArtifactsTab(props: { status: SeasonStatus }) {
                   <span class="name">
                     <Icon glyph={iconForPath(f.path)} /> {f.path.split("/").pop()}
                   </span>
-                  <span class="meta">{Math.round(f.size / 1024)} KB</span>
+                  <span class="meta">{formatBytes(f.size)}</span>
                 </button>
               </li>
             ))}
@@ -5611,6 +5636,13 @@ function ArtifactViewer(props: { account: string; season: string; path: string }
   if (AUDIO_EXT.test(props.path)) {
     return src ? (
       <audio key={src} controls src={src} style={{ width: "100%" }} />
+    ) : (
+      <p class="muted">loading…</p>
+    );
+  }
+  if (VIDEO_EXT.test(props.path)) {
+    return src ? (
+      <video key={src} controls src={src} style={{ width: "100%", borderRadius: "10px" }} />
     ) : (
       <p class="muted">loading…</p>
     );

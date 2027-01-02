@@ -71,8 +71,12 @@ export interface SeasonConfig {
   /** prompts workflow: appended to every user prompt */
   prompt_instructions: string;
   /** guides workflow: per-episode ranges sampled at guide-generation time */
+  /** lyrics channel: percent of lyric cues that may become on-screen text */
   text_share_min: number;
   text_share_max: number;
+  /** narrative channel: percent of beats that may carry caption text */
+  narrative_share_min: number;
+  narrative_share_max: number;
   cuts_min: number;
   cuts_max: number;
   character_min: number;
@@ -135,6 +139,8 @@ export const PROVIDER_DEFAULT_KEYS = [
 export const TWEAKS_DEFAULT_KEYS = [
   "text_share_min",
   "text_share_max",
+  "narrative_share_min",
+  "narrative_share_max",
   "cuts_min",
   "cuts_max",
   "character_min",
@@ -278,9 +284,12 @@ export interface InitRequest {
   system_instructions?: string;
   prompt_instructions?: string;
   character_name?: string;
-  /** per-episode on-screen-text share range sampled at run time */
+  /** per-episode lyrics on-screen-text share range sampled at run time */
   text_share_min?: number;
   text_share_max?: number;
+  /** per-episode narrative-caption share range sampled at run time */
+  narrative_share_min?: number;
+  narrative_share_max?: number;
   /** per-episode camera-cuts range sampled at run time */
   cuts_min?: number;
   cuts_max?: number;

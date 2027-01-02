@@ -96,7 +96,8 @@ DEFAULT_TELA_HEIGHT = 768
 DEFAULT_TELA_STEPS = 8
 # prompts-workflow tweaks: per-episode ranges the prompts workflow samples one
 # random value from for every episode (min <= max; both ends inclusive)
-DEFAULT_TEXT_SHARE_RANGE = (40, 80)  # percent of lyric cues -> on-screen text
+DEFAULT_TEXT_SHARE_RANGE = (40, 80)  # percent of lyric cues -> lyrics on-screen text
+DEFAULT_NARRATIVE_SHARE_RANGE = (20, 50)  # percent of beats -> narrative caption text
 DEFAULT_CUTS_RANGE = (2, 6)  # camera cuts (seams) per episode
 DEFAULT_CHARACTER_RANGE = (50, 80)  # percent of sequences featuring @character
 
@@ -356,6 +357,8 @@ class SeasonConfig:
     # episode at run time (0-100 percent of cues; 0-10 camera cuts/seams)
     text_share_min: int = DEFAULT_TEXT_SHARE_RANGE[0]
     text_share_max: int = DEFAULT_TEXT_SHARE_RANGE[1]
+    narrative_share_min: int = DEFAULT_NARRATIVE_SHARE_RANGE[0]
+    narrative_share_max: int = DEFAULT_NARRATIVE_SHARE_RANGE[1]
     cuts_min: int = DEFAULT_CUTS_RANGE[0]
     cuts_max: int = DEFAULT_CUTS_RANGE[1]
     character_min: int = DEFAULT_CHARACTER_RANGE[0]
@@ -474,6 +477,8 @@ PROVIDER_DEFAULT_KEYS = (
 TWEAKS_DEFAULT_KEYS = (
     "text_share_min",
     "text_share_max",
+    "narrative_share_min",
+    "narrative_share_max",
     "cuts_min",
     "cuts_max",
     "character_min",
@@ -633,6 +638,8 @@ def _validate_season_fields(path: Path, extra: dict[str, Any]) -> None:
     ranges = (
         ("text_share_min", 100),
         ("text_share_max", 100),
+        ("narrative_share_min", 100),
+        ("narrative_share_max", 100),
         ("cuts_min", 10),
         ("cuts_max", 10),
         ("character_min", 100),

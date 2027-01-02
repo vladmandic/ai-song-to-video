@@ -56,8 +56,6 @@ MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 UPLOAD_CHUNK = 1024 * 1024
 AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".opus", ".webm"}
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
-# viewer-friendly artifact types (PLAN-UI phase 4)
-ARTIFACT_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".json", ".txt", ".mp3", ".wav", ".log"}
 # per-run log capture (PLAN-UI phase 7): server-side tail per finished run
 RUN_LOG_TAIL_BYTES = 256 * 1024
 # season copy (PLAN-UI phase 7): season_dirs keys always copied alongside
@@ -360,7 +358,7 @@ def _character_images(base: Path, root: Path) -> list[Path]:
     first (the account's character pool; the thumbnail serves the head).
 
     Season dirs are any named subdirectory carrying a config.json. Images
-    only: ARTIFACT_SUFFIXES also covers .json/.txt, and a stray
+    only: season dirs also hold .json/.txt artifacts, and a stray
     char-notes.txt must not count as the character image.
     """
 
@@ -996,6 +994,10 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             str(body.text_share_min),
             "--text-share-max",
             str(body.text_share_max),
+            "--narrative-share-min",
+            str(body.narrative_share_min),
+            "--narrative-share-max",
+            str(body.narrative_share_max),
             "--cuts-min",
             str(body.cuts_min),
             "--cuts-max",
@@ -1113,6 +1115,8 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             "prompt_instructions": cfg.prompt_instructions,
             "text_share_min": cfg.text_share_min,
             "text_share_max": cfg.text_share_max,
+            "narrative_share_min": cfg.narrative_share_min,
+            "narrative_share_max": cfg.narrative_share_max,
             "cuts_min": cfg.cuts_min,
             "cuts_max": cfg.cuts_max,
             "character_min": cfg.character_min,
@@ -1954,14 +1958,14 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
 
     @app.get(f"{API_PREFIX}/projects/{{account}}/seasons/{{season}}/artifacts")
     async def list_artifacts(account: str, season: str, request: Request) -> list[dict[str, Any]]:
-        """Season artifact files (PLAN-UI phase 4): viewer-friendly types only."""
+        """Season artifact files (PLAN-UI phase 4): every file of the season
+        except in-flight .part downloads, so the artifacts tab summary
+        reflects real on-disk sizes; the UI only previews known types."""
         dirs = _season_dirs(request, account, season)
         base = dirs["base"]
         out: list[dict[str, Any]] = []
         for path in sorted(base.rglob("*")):
-            if not path.is_file() or path.suffix.lower() not in ARTIFACT_SUFFIXES:
-                continue
-            if path.name.endswith(".part"):
+            if not path.is_file() or path.name.endswith(".part"):
                 continue
             out.append({"path": str(path.relative_to(base)), "size": path.stat().st_size})
         return out
@@ -1971,7 +1975,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         """Serve one artifact file by season-relative path, traversal-guarded."""
         dirs = _season_dirs(request, account, season)
         target = _safe_child(dirs["base"], path)
-        if not target.is_file() or target.suffix.lower() not in ARTIFACT_SUFFIXES:
+        if not target.is_file():
             raise HTTPException(status_code=404, detail="artifact not found")
         media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         # artifacts change when workflows re-run; browsers must not serve a

@@ -444,6 +444,8 @@ export function CreateProjectCard(props: {
   const tweaksDefaultsFromForm = (): Partial<SeasonDefaults> => ({
     text_share_min: form.text_share_min,
     text_share_max: form.text_share_max,
+    narrative_share_min: form.narrative_share_min,
+    narrative_share_max: form.narrative_share_max,
     cuts_min: form.cuts_min,
     cuts_max: form.cuts_max,
     character_min: form.character_min,
@@ -673,6 +675,8 @@ export function CreateProjectCard(props: {
         character_name: form.character_name,
         text_share_min: Math.min(form.text_share_min, form.text_share_max),
         text_share_max: Math.max(form.text_share_min, form.text_share_max),
+        narrative_share_min: Math.min(form.narrative_share_min, form.narrative_share_max),
+        narrative_share_max: Math.max(form.narrative_share_min, form.narrative_share_max),
         cuts_min: Math.min(form.cuts_min, form.cuts_max),
         cuts_max: Math.max(form.cuts_min, form.cuts_max),
         character_min: Math.min(form.character_min, form.character_max),
@@ -1008,13 +1012,13 @@ export function CreateProjectCard(props: {
           </p>
           {story ? null : (
             <div class="tweak-row">
-              <b>text frequency</b>
+              <b>lyrics frequency</b>
               <RangeField
                 label="min"
                 min={0}
                 max={100}
                 value={String(form.text_share_min)}
-                title="lower bound of the percent of lyric cues that may become on-screen text"
+                title="lower bound of the percent of lyric cues that may become on-screen lyrics text"
                 onInput={(v) => set("text_share_min", clampTweak(v, 100))}
               />
               <RangeField
@@ -1022,11 +1026,30 @@ export function CreateProjectCard(props: {
                 min={0}
                 max={100}
                 value={String(form.text_share_max)}
-                title="upper bound of the percent of lyric cues that may become on-screen text"
+                title="upper bound of the percent of lyric cues that may become on-screen lyrics text"
                 onInput={(v) => set("text_share_max", clampTweak(v, 100))}
               />
             </div>
           )}
+          <div class="tweak-row">
+            <b>narrative frequency</b>
+            <RangeField
+              label="min"
+              min={0}
+              max={100}
+              value={String(form.narrative_share_min)}
+              title="lower bound of the percent of beats that may carry narrative caption text"
+              onInput={(v) => set("narrative_share_min", clampTweak(v, 100))}
+            />
+            <RangeField
+              label="max"
+              min={0}
+              max={100}
+              value={String(form.narrative_share_max)}
+              title="upper bound of the percent of beats that may carry narrative caption text"
+              onInput={(v) => set("narrative_share_max", clampTweak(v, 100))}
+            />
+          </div>
           <div class="tweak-row">
             <b>camera cuts</b>
             <RangeField
@@ -1505,6 +1528,8 @@ interface InitForm {
   character_name: string;
   text_share_min: number;
   text_share_max: number;
+  narrative_share_min: number;
+  narrative_share_max: number;
   character_min: number;
   character_max: number;
   cuts_min: number;
@@ -1549,6 +1574,8 @@ function defaultForm(): InitForm {
     character_name: "",
     text_share_min: 40,
     text_share_max: 80,
+    narrative_share_min: 20,
+    narrative_share_max: 50,
     character_min: 50,
     character_max: 80,
     cuts_min: 2,
@@ -1584,6 +1611,8 @@ function applyDefaultsToForm(f: InitForm, d: SeasonDefaults): InitForm {
     tela_extra_args: d.tela_extra_args,
     text_share_min: d.text_share_min,
     text_share_max: d.text_share_max,
+    narrative_share_min: d.narrative_share_min,
+    narrative_share_max: d.narrative_share_max,
     cuts_min: d.cuts_min,
     cuts_max: d.cuts_max,
     character_min: d.character_min,

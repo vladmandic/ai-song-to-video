@@ -75,7 +75,13 @@ DIRECTOR_DIRECTIVES = (
     "uses instead.\n"
     " 4. Do not repeat the same staging device twice inside one episode "
     "(two text reveals, two lip-sync breaks, two mirror gags...); prefer a "
-    "different device for the second occurrence."
+    "different device for the second occurrence.\n"
+    " 5. On-screen text runs on two independent channels with separate "
+    "budgets: lyrics text renders ONLY the decided lyric-cue phrases (the "
+    "'on-screen text' picks), while narrative captions are story narration "
+    "quoted in the sequence prompts themselves, capped by the narrative "
+    "budget stated in this prompt. Never spend one channel's budget on the "
+    "other's text."
 )
 SEASON_SUMMARY_SYSTEM = (
     "You are a music video series producer. Condense the song analysis into a"
@@ -116,9 +122,15 @@ HINTS_DIRECTIVE = (
     " hint and adapt the treatment around it."
 )
 type _WordTiming = tuple[float, float, str]
-# fallback on-screen-text share for callers that do not specify one; each run
-# samples the real per-episode share from the season's text_share range
+# fallback text shares for callers that do not specify one; each run samples
+# the real per-episode shares from the season's text_share / narrative_share
+# ranges
 DEFAULT_TEXT_SHARE_PCT = 33
+DEFAULT_NARRATIVE_SHARE_PCT = 33
+# a caption is a quoted phrase of >= 3 words: beats and sequence prompts use
+# quotes for the text they want rendered in-frame (song titles and single
+# words do not count)
+CAPTION_RE = re.compile(r"'([^']+)'|\"([^\"]+)\"")
 BODY_SEP = "-----8<-----\n"
 SHA_PREFIX = "sha256:"
 TIMECODE_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})(?:\.(\d{2}))?$")
@@ -256,7 +268,7 @@ def _normalize_lyric_use(entry: Any, index: int) -> str:
     raise ValueError(msg)
 
 
-def validate_prompt_plan(data: Any, start: float, end: float, n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT) -> tuple[list[dict[str, Any]], list[str]]:
+def validate_prompt_plan(data: Any, start: float, end: float, n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT, narrative_cap: int | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Validate an episode-plan answer: sequences + per-cue lyric assignments.
 
     Returns (sequences, uses); `uses` is one of LYRIC_USES per numbered cue
@@ -268,6 +280,13 @@ def validate_prompt_plan(data: Any, start: float, end: float, n_cues: int, text_
     list entries. Only a missing/empty or unintelligible array retries.
     """
     sequences = validate_sequences(data, start, end)
+    # the narrative channel: sequence prompts carry story-caption text as
+    # quoted phrases; more captioned sequences than the budget allows retries
+    if narrative_cap is not None:
+        captioned = sum(1 for item in sequences if count_captions(str(item["prompt"])))
+        if captioned > narrative_cap:
+            msg = f"{captioned} sequence prompts carry narrative captions but at most {narrative_cap} allowed; unquote the excess captions"
+            raise ValueError(msg)
     if n_cues == 0:
         return sequences, []
     items = data.get("lyrics") if isinstance(data, dict) else None
@@ -356,6 +375,29 @@ def budget_line(n_cues: int, text_share: int = DEFAULT_TEXT_SHARE_PCT) -> str:
         " spend the full budget on the cues that carry the story; the rest"
         " stay audio, imagery or skipped."
     )
+
+
+def count_captions(text: str) -> int:
+    """Number of caption-like quoted phrases (>= 3 words) in *text*."""
+    count = 0
+    for match in CAPTION_RE.finditer(text):
+        phrase = match.group(1) if match.group(1) is not None else match.group(2)
+        if len(phrase.split()) >= 3:
+            count += 1
+    return count
+
+
+def narrative_budget_line(n_sequences: int, narrative_share: int = DEFAULT_NARRATIVE_SHARE_PCT) -> str:
+    """Narrative-caption budget statement for the director prompt.
+
+    The narrative channel is story narration quoted in the sequence prompts
+    themselves (independent of the lyrics on-screen-text channel): at most
+    *narrative_share* percent of the sequences may carry caption text.
+    """
+    cap = round(n_sequences * narrative_share / 100)
+    if cap <= 0:
+        return " Narrative captions are forbidden on this episode: no quoted story narration in any sequence prompt."
+    return f" Narrative captions: at most {cap} of the {n_sequences} sequence prompts may render story narration as quoted on-screen text; the rest stay wordless."
 
 
 def extract_lyric_hints(aligned: dict[str, Any], start: float, end: float, offset: float = 0.0) -> list[tuple[float, float, str]]:
@@ -495,8 +537,14 @@ def validate_season_summary(data: Any) -> dict[str, Any]:
     return data
 
 
-def validate_episode_summary(data: Any) -> dict[str, Any]:
-    """Validate the LLM episode-summary JSON; chat_json retries on failure."""
+def validate_episode_summary(data: Any, narrative_share: int | None = None) -> dict[str, Any]:
+    """Validate the LLM episode-summary JSON; chat_json retries on failure.
+
+    With *narrative_share* set, beats carrying caption-like quoted phrases
+    are budgeted: more than that percent of the beats quoted means a retry -
+    the storyboard editor's own narrative-caption budget (the lyrics channel
+    is decided later, at the prompts stage).
+    """
     if not isinstance(data, dict):
         msg = "episode summary must be a JSON object"
         raise ValueError(msg)
@@ -504,7 +552,13 @@ def validate_episode_summary(data: Any) -> dict[str, Any]:
     if not isinstance(value, str) or not value.strip():
         msg = "episode summary missing string field 'summary'"
         raise ValueError(msg)
-    _string_list(data, "beats")
+    beats = _string_list(data, "beats")
+    if narrative_share is not None:
+        cap = round(len(beats) * narrative_share / 100)
+        quoted = sum(1 for beat in beats if count_captions(beat))
+        if quoted > cap:
+            msg = f"{quoted} beats carry narrative captions but at most {cap} allowed at {narrative_share}%; re-write the excess beats without quoted captions"
+            raise ValueError(msg)
     return data
 
 
@@ -629,15 +683,22 @@ def generate_episode_summary(
         offset = float(episode["start"])
         cue_lines = [f"  ({item[0] - offset:.1f}s) {item[2]}" for item in hints]
         parts.append("Aligned lyrics on the clip timeline (seconds from clip start):\n" + "\n".join(cue_lines))
+    narrative_share: int | None = None
     if tweaks is not None:
-        # story seasons have no lyric cues: the text-share budget does not
-        # exist there, and stating one floods the guideline with typed text
-        planned = (
-            f"an on-screen-text budget of {tweaks['text_share']}%, about {tweaks['cuts']} camera cuts, and the character in about {tweaks['character_pct']}% of the sequences"
-            if not is_story(cfg)
-            else f"about {tweaks['cuts']} camera cuts and the character in about {tweaks['character_pct']}% of the sequences"
-        )
+        # the narrative-caption budget exists in both modes; the lyrics
+        # text-share budget only where lyric cues do (story seasons have
+        # none, and stating one floods the guideline with typed text)
+        narrative = f"a narrative-caption budget of {tweaks['narrative_share']}% of the beats" if "narrative_share" in tweaks else None
+        if is_story(cfg):
+            planned = f"{narrative}, about {tweaks['cuts']} camera cuts, and the character in about {tweaks['character_pct']}% of the sequences"
+        else:
+            planned = (
+                f"a lyrics on-screen-text budget of {tweaks['text_share']}%"
+                + (f", {narrative}" if narrative else "")
+                + f", about {tweaks['cuts']} camera cuts, and the character in about {tweaks['character_pct']}% of the sequences"
+            )
         parts.append(f"Planned parameters baked into this episode's plan: {planned} - write the beats so these settings make sense.")
+        narrative_share = tweaks.get("narrative_share")
     order = "episode order" if is_story(cfg) else "song order"
     parts.append(f"Summarize what this episode shows within the season arc, with the key visual beats in {order}. JSON only.")
     extra = prompt_text_field(cfg, "prompt_instructions")
@@ -647,7 +708,7 @@ def generate_episode_summary(
         llm,
         _system_prompt(EPISODE_SUMMARY_SYSTEM, cfg),
         "\n".join(parts),
-        validate=validate_episode_summary,
+        validate=lambda raw: validate_episode_summary(raw, narrative_share),
         # keep the request in the audit trail so the UI can show what
         # generated the per-episode guidelines
         capture=prompt_dir,
@@ -841,6 +902,7 @@ def _build_user_prompt(
     position: dict[str, Any] | None = None,
     prior_lines: list[str] | None = None,
     text_share: int = DEFAULT_TEXT_SHARE_PCT,
+    narrative_share: int = DEFAULT_NARRATIVE_SHARE_PCT,
     cuts: int = 4,
     character_pct: int = 65,
 ) -> str:
@@ -908,6 +970,9 @@ def _build_user_prompt(
             "Mix the uses - lip-syncing every line is wrong; instrumentals or"
             " repeated hooks can be imagery or skipped." + budget_line(len(hints), text_share) + " Cues:\n" + "\n".join(cue_lines)
         )
+    # the narrative channel (story-caption text inside the sequence prompts)
+    # is budgeted independently of the lyrics on-screen-text channel above
+    parts.append(narrative_budget_line(max(cuts + 1, 1), narrative_share))
     energy = "sound" if is_story(cfg) else "music-energy"
     parts.append(
         f"Write about {max(cuts + 1, 1)} sequences - about {cuts} camera"
@@ -939,6 +1004,7 @@ def _prompt_for_episode(
     position: dict[str, Any] | None = None,
     prior_lines: list[str] | None = None,
     text_share: int = DEFAULT_TEXT_SHARE_PCT,
+    narrative_share: int = DEFAULT_NARRATIVE_SHARE_PCT,
     cuts: int = 4,
     character_pct: int = 65,
 ) -> str:
@@ -959,6 +1025,7 @@ def _prompt_for_episode(
         position=position,
         prior_lines=prior_lines,
         text_share=text_share,
+        narrative_share=narrative_share,
         cuts=cuts,
         character_pct=character_pct,
     )
@@ -967,8 +1034,16 @@ def _prompt_for_episode(
         _system_prompt(PROMPT_SYSTEM, cfg),
         prompt,
         # each clip has its own timeline: validate [0, duration]; the
-        # director assigns every lyric cue a use we then render verbatim
-        validate=lambda data: validate_prompt_plan(data, 0.0, end - start, len(hints), text_share),
+        # director assigns every lyric cue a use we then render verbatim,
+        # and the narrative-caption budget caps the quoted-text channel
+        validate=lambda data: validate_prompt_plan(
+            data,
+            0.0,
+            end - start,
+            len(hints),
+            text_share,
+            narrative_cap=round(max(cuts + 1, 1) * narrative_share / 100),
+        ),
         capture=capture,
     )
     # warn-only audit of the plan that just passed structural validation:
@@ -991,21 +1066,26 @@ def _prompt_for_episode(
 
 def resolve_tweak_ranges(
     text_range: tuple[int, int] | None,
+    narrative_range: tuple[int, int] | None,
     cuts_range: tuple[int, int] | None,
     character_range: tuple[int, int] | None,
     cfg: Any,
-) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
+) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int], tuple[int, int]]:
     """Resolve per-episode tweak ranges: run overrides win, else season config.
 
-    Returns ((text_share_min, text_share_max), (cuts_min, cuts_max),
-    (character_min, character_max)); raises ConfigError on out-of-bounds
-    values or min > max.
+    Returns ((text_share_min, text_share_max), (narrative_share_min,
+    narrative_share_max), (cuts_min, cuts_max), (character_min,
+    character_max)); raises ConfigError on out-of-bounds values or min > max.
     """
     text = text_range if text_range is not None else (cfg.text_share_min, cfg.text_share_max)
+    narrative = narrative_range if narrative_range is not None else (cfg.narrative_share_min, cfg.narrative_share_max)
     cuts = cuts_range if cuts_range is not None else (cfg.cuts_min, cfg.cuts_max)
     character = character_range if character_range is not None else (cfg.character_min, cfg.character_max)
     if not 0 <= text[0] <= text[1] <= 100:
         msg = f"text share range must be 0-100 with min <= max (got {text})"
+        raise ConfigError(msg)
+    if not 0 <= narrative[0] <= narrative[1] <= 100:
+        msg = f"narrative share range must be 0-100 with min <= max (got {narrative})"
         raise ConfigError(msg)
     if not 0 <= cuts[0] <= cuts[1] <= 10:
         msg = f"cuts range must be 0-10 with min <= max (got {cuts})"
@@ -1013,7 +1093,7 @@ def resolve_tweak_ranges(
     if not 0 <= character[0] <= character[1] <= 100:
         msg = f"character range must be 0-100 with min <= max (got {character})"
         raise ConfigError(msg)
-    return text, cuts, character
+    return text, narrative, cuts, character
 
 
 @dataclass
@@ -1125,29 +1205,39 @@ def load_season_context(root: Path, account: str, season: str, use_lyrics: bool 
 def baked_tweaks(
     guide: dict[str, Any],
     episode_id: str,
-    ranges: tuple[tuple[int, int], tuple[int, int], tuple[int, int]],
-) -> tuple[int, int, int]:
+    ranges: tuple[tuple[int, int], tuple[int, int], tuple[int, int], tuple[int, int]],
+) -> dict[str, int]:
     """Per-episode tweak values from a guideline JSON; roll + warn when absent.
 
-    Guides written before the guides/prompts split carry no "tweaks" field:
-    those seasons keep the old behavior (sample within the season ranges at
-    prompts time) instead of failing, with a log line explaining the gap.
+    Returns one value per knob ({"text_share", "narrative_share", "cuts",
+    "character_pct"}). Guides written before the guides/prompts split (or
+    before the narrative knob) carry no or partial "tweaks": the missing
+    values are sampled within the season ranges at prompts time instead of
+    failing, with a log line explaining the gap. Story guidelines carry no
+    text_share (story seasons have no lyric cues); its default never reaches
+    a prompt there.
     """
+    text, narrative, cuts, character = ranges
     raw = guide.get("tweaks")
+    values = {
+        "text_share": random.randint(*text),
+        "narrative_share": random.randint(*narrative),
+        "cuts": random.randint(*cuts),
+        "character_pct": random.randint(*character),
+    }
     if isinstance(raw, dict):
         try:
-            # story guidelines carry no text_share (story seasons have no
-            # lyric cues); the default never reaches a prompt there
-            share = int(raw["text_share"]) if "text_share" in raw else DEFAULT_TEXT_SHARE_PCT
-            return (share, int(raw["cuts"]), int(raw["character_pct"]))
-        except (KeyError, TypeError, ValueError):
+            for key in ("text_share", "narrative_share", "cuts", "character_pct"):
+                if key in raw:
+                    values[key] = int(raw[key])
+            return values
+        except (TypeError, ValueError):
             log.warning("Prompts: episode='%s' guideline tweaks malformed; resampling within ranges", episode_id)
-    text, cuts, character = ranges
-    values = (random.randint(*text), random.randint(*cuts), random.randint(*character))
+            return {"text_share": random.randint(*text), "narrative_share": random.randint(*narrative), "cuts": random.randint(*cuts), "character_pct": random.randint(*character)}
     log.warning(
-        "Prompts: episode='%s' guideline carries no tweaks; sampled text_share=%d cuts=%d character_pct=%d",
+        "Prompts: episode='%s' guideline carries no tweaks; sampled %s",
         episode_id,
-        *values,
+        " ".join(f"{key}={value}" for key, value in values.items()),
     )
     return values
 
@@ -1167,7 +1257,8 @@ def prompts(
 
     The guides-workflow artifacts must exist (run `socials guides` first):
     the season bible plus one guideline per episode. Every guideline's baked
-    "tweaks" values drive the text-share/cuts/character-presence directives.
+    "tweaks" values drive the lyrics-text/narrative-caption/cuts/
+    character-presence directives.
     """
     ctx = load_season_context(root, account, season, use_lyrics=use_lyrics)
     cfg = ctx.cfg
@@ -1202,7 +1293,7 @@ def prompts(
         msg = f"no episode guides for {', '.join(missing)}; run socials guides first"
         raise ConfigError(msg)
     # only reached for guides written before the guides/prompts split
-    tweak_ranges = resolve_tweak_ranges(None, None, None, cfg)
+    tweak_ranges = resolve_tweak_ranges(None, None, None, None, cfg)
     # an episode filter scopes the LLM calls; episodes outside the filter are
     # skipped but still feed the next episode's prior-arc context
     selected: list[str] | None = parse_episodes_filter(episodes) if episodes else None
@@ -1253,25 +1344,15 @@ def prompts(
                     continue
             position = format_arc(episode_id, ctx.episodes)
             prior_lines = format_prior_arc(prior[:-1]) or None
-            text_share, cuts, character_pct = baked_tweaks(guide, episode_id, tweak_ranges)
+            tweaks = baked_tweaks(guide, episode_id, tweak_ranges)
             # DEBUG only: the guides workflow already stamped these values at
             # INFO when it rolled and baked them; a standalone prompts run on
             # cached guides still leaves a trace here without doubling the log
-            if is_story(cfg):
-                log.debug(
-                    "Prompts: episode='%s' cuts=%d character_pct=%d",
-                    episode_id,
-                    cuts,
-                    character_pct,
-                )
-            else:
-                log.debug(
-                    "Prompts: episode='%s' text_share=%d cuts=%d character_pct=%d",
-                    episode_id,
-                    text_share,
-                    cuts,
-                    character_pct,
-                )
+            log.debug(
+                "Prompts: episode='%s' tweaks=%s",
+                episode_id,
+                " ".join(f"{key}={value}" for key, value in tweaks.items()),
+            )
             text = _prompt_for_episode(
                 cfg,
                 ctx.project.llm,
@@ -1287,9 +1368,10 @@ def prompts(
                 ref_vocals=ref_vocals_on,
                 position=position,
                 prior_lines=prior_lines,
-                text_share=text_share,
-                cuts=cuts,
-                character_pct=character_pct,
+                text_share=tweaks["text_share"],
+                narrative_share=tweaks["narrative_share"],
+                cuts=tweaks["cuts"],
+                character_pct=tweaks["character_pct"],
             )
             did_work = True
             if dry_run:
