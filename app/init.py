@@ -174,9 +174,9 @@ def _place_media(src: Path, dst: Path, convert: Callable[[Path, Path], Path]) ->
     dst.parent.mkdir(parents=True, exist_ok=True)
     if _same_file(src, dst):
         # e.g. a file uploaded straight into its final season location
-        log.info('file="%s" already in place; skipping', dst)
+        log.info("Init: file='%s' in place; skipping", dst)
         return dst, False
-    log.info('converting file="%s" -> file="%s"', src, dst)
+    log.info("Init: converting src='%s' dst='%s'", src, dst)
     convert(src, dst)
     return dst, True
 
@@ -221,7 +221,7 @@ def _place_and_clean(src: Path, image_dir: Path, prefix: str, convert: Callable[
             continue
         if stale.resolve() in keep:
             continue
-        log.info('removing superseded upload file="%s"', stale)
+        log.info("Init: removing superseded upload='%s'", stale)
         stale.unlink()
         removed_stale += 1
     return placed, moved or removed_stale > 0
@@ -305,7 +305,7 @@ def initialize(args: argparse.Namespace) -> int:
                 removed += 1
         did_work = removed > 0
         log.info(
-            "re-initializing %s/%s; removed %d stale episode segment(s)",
+            "Init: reinitialized account='%s' season='%s' removed stale segments=%d",
             account,
             season,
             removed,
@@ -334,7 +334,7 @@ def initialize(args: argparse.Namespace) -> int:
         config.save_config(project_config_path, project.to_dict())
         did_work = True
     project = config.load_project_config(root)
-    log.info('project config: config="%s"', project_config_path)
+    log.info("Init: project config='%s'", project_config_path)
 
     # account config
     account_dir = root / account
@@ -364,7 +364,7 @@ def initialize(args: argparse.Namespace) -> int:
             raise ConfigError(msg)
         video_dst = dirs["audio"] / f"{song_stem}{video_src.suffix.lower()}"
         if not _same_file(video_src, video_dst):
-            log.info('copying video file="%s" -> file="%s"', video_src, video_dst)
+            log.info("Init: copying video src='%s' dst='%s'", video_src, video_dst)
             shutil.copy2(video_src, video_dst)
         # the song normalize always re-encodes: a video-sourced season counts
         # as work on every init run
@@ -397,7 +397,7 @@ def initialize(args: argparse.Namespace) -> int:
             msg = f"story total duration {args.total_duration}s / episode duration {args.episode_duration}s derives {episodes} episodes (> 99)"
             raise ConfigError(msg)
         log.info(
-            "story mode: episodes=%d (total=%.1fs target=%.1fs)",
+            "Init: story mode episodes=%d total=%.1fs target=%.1fs",
             episodes,
             args.total_duration,
             args.episode_duration,
@@ -408,17 +408,17 @@ def initialize(args: argparse.Namespace) -> int:
         episodes = max(1, round(song_duration / args.episode_duration))
         if episodes > 99:
             # episode_id caps at e99; saving 180 here would crash analyze later
-            log.warning("auto episodes %d exceeds the 99 limit; capping to 99", episodes)
+            log.warning("Init: auto episodes=%d exceeds limit; capping to 99", episodes)
             episodes = 99
         log.info(
-            "episodes=auto -> %d (song duration=%.1fs target=%.1fs)",
+            "Init: episodes auto resolved=%d song duration=%.1fs target=%.1fs",
             episodes,
             song_duration,
             args.episode_duration,
         )
         if song_duration < 0.5 * args.episode_duration:
             log.warning(
-                "song much shorter than the episode target: duration=%.1fs target=%.1fs; tiling will produce short segments",
+                "Init: song shorter than episode target duration=%.1fs target=%.1fs; tiling will produce short segments",
                 song_duration,
                 args.episode_duration,
             )
@@ -472,7 +472,7 @@ def initialize(args: argparse.Namespace) -> int:
     config._validate_season_fields(season_config_path, season_cfg.to_dict())
     changed = _write_json_if_changed(season_config_path, season_cfg.to_dict())
     did_work = did_work or changed
-    log.info('season config: config="%s"', season_config_path)
+    log.info("Init: season config='%s'", season_config_path)
 
     if mode == "story":
         # deterministic episode plan: every episode is a fixed-duration window,
@@ -489,12 +489,12 @@ def initialize(args: argparse.Namespace) -> int:
         episodes_path = dirs["analysis"] / "episodes.json"
         changed = _write_json_if_changed(episodes_path, {"version": config.CONFIG_VERSION, "episodes": entries})
         did_work = did_work or changed
-        log.info('story episode plan: episodes="%s" (%d episodes)', episodes_path, episodes)
+        log.info("Init: story episode plan file='%s' episodes=%d", episodes_path, episodes)
 
     # non-fatal endpoint ping
     if not llm_tools.ping(project.llm):
-        log.warning("continuing despite unreachable LLM endpoint; analysis will skip llm steps")
-    log.info("project initialized: %s/%s", account, season)
+        log.warning("Init: llm endpoint unreachable; analysis will skip llm steps")
+    log.info("Init: initialized account='%s' season='%s'", account, season)
     return 0 if did_work else config.EXIT_REUSED
 
 
@@ -591,7 +591,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return initialize(args)
     except (ConfigError, ffmpeg_tools.FfmpegError) as exc:
-        log.error("%s", exc)
+        log.error("Init: %s", exc)
         return 1
 
 

@@ -170,7 +170,7 @@ def run_analysis(song: Path) -> dict[str, Any]:
         drop_time, drop_strength = round(float(drop), 3), round(float(strength), 3)
     except (ValueError, TypeError) as exc:
         # drop detection is best-effort; the rest of the artifact stays useful
-        log.warning("drop detection failed: %s", exc)
+        log.warning("Madmom: drop detection failed error='%s'", exc)
     # metadata carries the summary numbers; beat_grid carries the grids. Guard
     # against a completely empty analysis before building the artifact.
     if not isinstance(meta.get("bpm"), (int, float)) or not beat_grid.get("all_beats"):
@@ -265,7 +265,7 @@ def load_fresh_artifact(path: Path, song: Path) -> dict[str, Any] | None:
         return None
     try:
         if song_sha(song) != _recorded_sha(path, data):
-            log.info('madmom artifact stale for "%s" (song sha differs); ignoring', path.name)
+            log.info("Madmom: artifact='%s' stale song sha differs; ignoring", path.name)
             return None
     except OSError:
         return None
@@ -282,17 +282,17 @@ def madmom(root: Path, account: str, season: str, force: bool) -> int:
     sha = song_sha(song)
     progress.begin(1, "madmom")
     if artifact_is_fresh(path, song, force):
-        log.info('reusing madmom artifact="%s" (song sha matches)', MADMOM_PATH)
+        log.info("Madmom: reusing artifact='%s' song sha matches", MADMOM_PATH)
         progress.report(1, 1, "cached")
         return config.EXIT_REUSED
-    log.info("madmom: song=%s duration-probe skipped (submodule resamples)", song.name)
-    log.info("madmom: analyzing (rnn+dbn beat tracking is the slow path)")
+    log.info("Madmom: song='%s' duration probe skipped (submodule resamples)", song.name)
+    log.info("Madmom: analyzing")
     artifact = run_analysis(song)
     config.save_json(path, artifact)
     (dirs["analysis"] / SONG_SHA_NAME).write_text(sha + "\n", encoding="utf-8")
     progress.report(1, 1, "beat analysis")
     log.info(
-        "madmom: bpm=%s time_signature=%s beats_per_bar=%s beats=%d downbeats=%d drop=%s",
+        "Madmom: bpm=%s time_signature='%s' beats_per_bar=%s beats=%d downbeats=%d drop=%s",
         artifact["bpm"],
         artifact["time_signature"],
         artifact["beats_per_bar"],
@@ -300,7 +300,7 @@ def madmom(root: Path, account: str, season: str, force: bool) -> int:
         len(artifact["downbeats"]),
         artifact["drop_time_sec"],
     )
-    log.info('madmom: saved file="%s" elapsed=%.1fs', path, artifact["elapsed"])
+    log.info("Madmom: saved file='%s' elapsed=%.1fs", path, artifact["elapsed"])
     return 0
 
 
@@ -318,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return madmom(Path(args.project_root), args.account, config.validate_season(args.season), args.force)
     except (ConfigError, MadmomError) as exc:
-        log.error("%s", exc)
+        log.error("Madmom: %s", exc)
         return 1
 
 

@@ -80,7 +80,7 @@ def guides(
                     # a corrupt cache must NOT count as reused: the prompts
                     # stage reads None for the same file and dead-locks the
                     # season until a --force run. Fall through to generation.
-                    log.info('reuse file="%s"', out.name)
+                    log.info("Guides: reuse file='%s'", out.name)
                     prior.append(
                         {
                             "id": episode_id,
@@ -91,7 +91,7 @@ def guides(
                     done += 1
                     progress.report(done, steps, f"{episode_id} reused")
                     continue
-                log.warning('%s: unreadable; regenerating file="%s"', episode_id, out.name)
+                log.warning("Guides: episode='%s' summary unreadable; regenerating file='%s'", episode_id, out.name)
             position = format_arc(episode_id, ctx.episodes)
             prior_lines = format_prior_arc(prior) or None
             start, end = float(episode["start"]), float(episode["end"])
@@ -105,7 +105,7 @@ def guides(
             }
             if is_story(cfg):
                 log.info(
-                    "%s tweaks: ~%d camera cuts, %d%% character presence",
+                    "Guides: episode='%s' cuts=%d character_pct=%d",
                     episode_id,
                     tweaks["cuts"],
                     tweaks["character_pct"],
@@ -113,7 +113,7 @@ def guides(
             else:
                 tweaks["text_share"] = random.randint(*tweak_text)
                 log.info(
-                    "%s tweaks: text share %d%%, ~%d camera cuts, %d%% character presence",
+                    "Guides: episode='%s' text_share=%d cuts=%d character_pct=%d",
                     episode_id,
                     tweaks["text_share"],
                     tweaks["cuts"],
@@ -144,7 +144,7 @@ def guides(
             # never the whole season loop (the caption workflow does the same)
             failures += 1
             label = episode.get("id", "?") if isinstance(episode, dict) else "?"
-            log.error("episode %s: %s", label, exc)
+            log.error("Guides: episode='%s' failed error='%s'", label, exc)
             # no guideline this run: the NEXT episode's prior-episode context
             # skips the failure (the arc has a gap)
             done += 1
@@ -161,19 +161,25 @@ def guides(
                 }
             )
     if failures:
-        msg = f"{failures} episode guideline(s) failed"
+        msg = f"Guides: failed episodes={failures}"
         log.error(msg)
         return 1
-    log.info("guides complete for %s/%s (%d episodes)", account, season, len(ctx.episodes))
+    log.info("Guides: complete episodes=%d", len(ctx.episodes))
     return config.EXIT_REUSED if not did_work else 0
 
 
 def _load_json(path: Path) -> dict[str, Any] | None:
-    """Best-effort JSON dict load of a freshly written guideline file."""
+    """Best-effort JSON dict load of a guideline file.
+
+    A missing file is the normal pre-generation state (new project): a silent
+    cache miss. Only an actually unreadable or corrupt file warns.
+    """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
     except (OSError, json.JSONDecodeError) as exc:
-        log.warning("%s: unreadable (%s)", path.name, exc)
+        log.warning("Guides: file='%s' unreadable error='%s'", path.name, exc)
         return None
     return data if isinstance(data, dict) else None
 
@@ -252,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
             character_range=character_range,
         )
     except (ConfigError, llm_tools.LlmError) as exc:
-        log.error("%s", exc)
+        log.error("Guides: %s", exc)
         return 1
 
 

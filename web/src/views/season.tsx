@@ -102,6 +102,8 @@ export function SeasonView(props: SeasonViewProps) {
   useEffect(() => {
     resetLive();
     reload();
+    // the server logs `View: project=...`; a failed ping never blocks the view
+    api.view(props.account, props.season).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

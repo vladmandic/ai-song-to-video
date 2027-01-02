@@ -274,6 +274,15 @@ html.dark body::before {
   filter: none;
 }
 
+/* Pressed topbar icon toggle (hidden-projects filter): inverted neumorphic
+   shadows read as "pressed in", the accent marks the active state. */
+.iconbtn.active {
+  color: var(--accent);
+  box-shadow:
+    inset 2px 2px 6px var(--shadow-dark),
+    inset -2px -2px 5px var(--shadow-light);
+}
+
 /* status pills in the topbar keep their old hover treatment too */
 .topbar .statuspill:hover {
   color: var(--accent);
@@ -1584,7 +1593,10 @@ p.warn-text {
   margin: 6px 0 18px;
   list-style: none;
   padding: 10px;
-  gap: 64px;
+  /* connector geometry for .step::before; the <720px media query below
+     shrinks this, so both stay in sync from one source */
+  --step-gap: 64px;
+  gap: var(--step-gap);
 }
 
 .step {
@@ -1601,8 +1613,12 @@ p.warn-text {
   content: "";
   position: absolute;
   top: 28px; /* vertically centered on the 44px toggle node */
-  left: calc(-76%);
-  right: calc(64%);
+  /* spans exactly from the previous node's center to this node's center:
+     the gap is fixed px while the step widths flex with the app-width
+     setting, so the connector is built from geometry (left = -gap - W/2)
+     instead of hand-tuned percentages that break at narrow widths */
+  left: calc(-50% - var(--step-gap));
+  right: 50%;
   height: 4px;
   border-radius: 2px;
   background: var(--line);
@@ -3327,7 +3343,7 @@ form.form-stack::before {
   }
 
   .stepper {
-    gap: 4px;
+    --step-gap: 4px;
   }
 
   .step-name {

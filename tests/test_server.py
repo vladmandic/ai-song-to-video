@@ -492,6 +492,43 @@ class TestEndpoints:
         assert [p["account"] for p in visible] == ["acc"]
         shown = TestClient(create_app(project, show_hidden=True)).get("/api/v1/projects").json()
         assert [p["account"] for p in shown] == ["_perfect", "acc"]
+        # the topbar filter toggle overrides the startup default in BOTH
+        # directions: ?show_all=true reveals, ?show_all=false hides
+        forced = TestClient(create_app(project)).get("/api/v1/projects?show_all=true").json()
+        assert [p["account"] for p in forced] == ["_perfect", "acc"]
+        suppressed = TestClient(create_app(project, show_hidden=True)).get("/api/v1/projects?show_all=false").json()
+        assert [p["account"] for p in suppressed] == ["acc"]
+        # health reports the startup default so the toggle's initial pressed
+        # state follows `--all`
+        assert TestClient(create_app(project)).get("/api/v1/health").json()["show_hidden"] is False
+        assert TestClient(create_app(project, show_hidden=True)).get("/api/v1/health").json()["show_hidden"] is True
+        # the same override applies to the character listing and the dashboard
+        characters = TestClient(create_app(project)).get("/api/v1/characters?show_all=true").json()
+        assert all(item["account"] != "_perfect" for item in characters)  # no char images there: empty either way
+        dashboard = TestClient(create_app(project)).get("/api/v1/dashboard?show_all=true").json()
+        assert {row["account"] for row in dashboard} == {"acc", "_perfect"}
+
+    def test_projects_sorted_newest_first(self, project: Path, client: TestClient):
+        # recency = newest mtime among the season folders' entries (the first
+        # two levels of the account directory), NOT the alphabetical order and
+        # NOT deeper: a folder below the season's own entries must not reorder
+        # the card on its own
+        import os
+
+        other = project / "zed"
+        season = other / "s01"
+        (season / "video").mkdir(parents=True)
+        (other / "config.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+        # "zed" sorts after "acc" alphabetically but an entry INSIDE its season
+        # folder is far in the future, so it must come first
+        future = 2_000_000_000
+        os.utime(season / "video", (future, future))
+        # folders one level below the season's entries (third level) do NOT
+        # count: even fresher than zed's, they must not lift acc above it
+        deep = project / "acc" / "s01" / "nested" / "deeper"
+        deep.mkdir(parents=True)
+        os.utime(deep, (future + 500, future + 500))
+        assert [p["account"] for p in client.get("/api/v1/projects").json()] == ["zed", "acc"]
 
     def test_reveal_project_opens_the_dir(self, project: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch):
         # the desktop opener is a detached subprocess: record the command

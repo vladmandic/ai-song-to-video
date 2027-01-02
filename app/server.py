@@ -18,6 +18,7 @@ import logging
 import mimetypes
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
@@ -28,10 +29,10 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile
@@ -107,7 +108,7 @@ def _run_workflow(registry: RunRegistry, request: Request, run: models.RunStatus
     final_status = "failed"  # the end line reports the real outcome even on exceptions
     try:
         log.info(
-            "run start: id=%s workflow=%s account=%s season=%s force=%s",
+            "Run: start id='%s' workflow='%s' account='%s' season='%s' force=%s",
             run.id,
             body.workflow,
             run.account,
@@ -133,15 +134,17 @@ def _run_workflow(registry: RunRegistry, request: Request, run: models.RunStatus
         # workflow errors surface through the run record
         # pylint: disable-next=broad-exception-caught
         except Exception as exc:
-            log.warning("run %s stopped: %s", run.id, exc)
+            log.warning("Run: stopped id='%s' error='%s'", run.id, exc)
             registry.update(run.id, final_status, str(exc))
     finally:
-        log.info("run end: id=%s workflow=%s status=%s", run.id, body.workflow, final_status)
+        # retire the live bar BEFORE the end line: its final paint belongs
+        # right after the last Progress: line, not below Run: end
+        progress.forget(run.id)
+        log.info("Run: end id='%s' workflow='%s' status='%s'", run.id, body.workflow, final_status)
         log.removeHandler(handler)
         handler.close()
         worker.name = original_name
-        # the registry records are terminal by now: drop their progress record
-        progress.forget(run.id)
+        # the registry records are terminal by now: forget() above dropped the progress record
 
 
 def _invoke(workflow: str, root: Path, account: str, season: str, body: models.RunRequest) -> int:
@@ -308,15 +311,26 @@ def _open_in_file_manager(path: Path) -> None:
             start_new_session=True,
         )
     except OSError as exc:
-        log.warning("file manager open failed for %s: %s", path, exc)
+        log.warning("Server: open failed path='%s' error='%s'", path, exc)
 
 
 def _optional_json(path: Path) -> dict[str, Any]:
-    """Best-effort JSON dict load; corrupt/unreadable files degrade to {}."""
+    """Best-effort JSON dict load; corrupt/unreadable files degrade to {}.
+
+    A missing file is the normal pre-step state (e.g. image/analysis has not
+    run yet) and stays silent; only an actually corrupt/unreadable file warns.
+    """
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, OSError) as exc:  # JSONDecodeError and UnicodeDecodeError alike
-        log.warning("%s: unreadable (%s); treating as empty", path.name, exc)
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        log.warning("Server: file='%s' unreadable error='%s'; using empty object", path.name, exc)
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError alike
+        log.warning("Server: file='%s' invalid JSON error='%s'; using empty object", path.name, exc)
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -367,6 +381,35 @@ def _character_image(base: Path, root: Path) -> Path | None:
     """The account's newest `char-*` image (the homepage thumbnail file)."""
     images = _character_images(base, root)
     return images[0] if images else None
+
+
+def _stat_mtime(path: Path) -> float:
+    """st_mtime of *path*, 0.0 when unreadable (gone between listings is a
+    non-signal, not an error)."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _newest_mtime(base: Path) -> float:
+    """Recency of an account workspace: the newest mtime among the entries of
+    its season folders plus the account directory's own entries - the first
+    two levels a plain `ls` walk shows (what the account listing and then a
+    season listing expose). Deeper activity (image/analysis, video/raw) does
+    not reorder the cards on its own. Unreadable entries simply do not count."""
+    newest = _stat_mtime(base)
+    try:
+        entries = list(base.iterdir())
+    except OSError:  # gone between glob and stat: not a recency signal
+        return newest
+    for entry in entries:
+        newest = max(newest, _stat_mtime(entry))
+        if entry.is_dir():
+            with contextlib.suppress(OSError):
+                for child in entry.iterdir():
+                    newest = max(newest, _stat_mtime(child))
+    return newest
 
 
 def _character_tint(path: Path) -> str:
@@ -429,7 +472,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         yield
         aborts = registry.abort_all()
         if aborts:
-            log.info("lifespan: %d in-flight run(s) cancelled at shutdown", aborts)
+            log.info("Server: shutdown cancelled in-flight runs=%d", aborts)
 
     app = FastAPI(title="socials", version=app_version, lifespan=lifespan)
     app.state.project_root = str(project_root)
@@ -472,6 +515,12 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 return JSONResponse({"detail": "missing or invalid bearer token"}, status_code=401)
         return await call_next(request)
 
+    def _hidden_visibility(show_all: bool | None) -> bool:
+        """Hidden (`_`-prefixed) project visibility for one request: the
+        show_all query override (the topbar filter toggle) wins when present,
+        else the server's `--all` startup default applies."""
+        return show_hidden if show_all is None else show_all
+
     @app.get(f"{API_PREFIX}/health", response_model=models.HealthResponse)
     async def health() -> models.HealthResponse:
         llm_ok = False
@@ -480,31 +529,35 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             llm_ok = await asyncio.to_thread(llm_tools.ping, project.llm)
         except (ConfigError, OSError, ValueError):
             pass  # no config, broken config, or broken LLM endpoint: report offline
-        return models.HealthResponse(llm_reachable=llm_ok)
+        return models.HealthResponse(llm_reachable=llm_ok, show_hidden=show_hidden)
 
     @app.get(f"{API_PREFIX}/projects")
-    async def list_projects() -> list[dict[str, Any]]:
+    async def list_projects(show_all: bool | None = Query(default=None)) -> list[dict[str, Any]]:
         root = Path(app.state.project_root)
         bases = []
         for entry in sorted(root.glob("*/config.json")):
             base = entry.parent
-            if base.name.startswith("_") and not show_hidden:
-                continue  # underscore-prefixed accounts are hidden unless serve --all
+            if base.name.startswith("_") and not _hidden_visibility(show_all):
+                continue  # underscore-prefixed accounts follow the filter toggle
             bases.append(base)
 
         # image decoding + video-dir globs are blocking file work: one thread
-        def _meta() -> list[tuple[str, int]]:
+        def _meta() -> list[tuple[str, int, float]]:
             out = []
             for base in bases:
                 image = _character_image(base, root)
                 tint = _character_tint_cached(image) if image else ""
                 # delivered final videos: every mp4 in a season's video/ dir
                 finals = sum(len(list(season.glob("video/*.mp4"))) for season in (b.parent for b in base.glob("*/config.json")))
-                out.append((tint, finals))
+                out.append((tint, finals, _newest_mtime(base)))
             return out
 
         meta = await asyncio.to_thread(_meta)
-        return [
+        # newest first: a project's recency is the newest mtime among its
+        # season folders' entries (the first two levels), so freshly worked-on
+        # projects surface at the top; account name breaks ties deterministically
+        ordered = sorted(zip(bases, meta, strict=True), key=lambda pair: (-pair[1][2], pair[0].name))
+        cards = [
             {
                 "account": base.name,
                 "path": str(base),
@@ -512,8 +565,10 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 "tint": tint,
                 "final_videos": finals,
             }
-            for base, (tint, finals) in zip(bases, meta, strict=True)
+            for base, (tint, finals, _mtime) in ordered
         ]
+        log.info("View: cards=%d", len(cards))
+        return cards
 
     @app.post(f"{API_PREFIX}/projects", response_model=models.MessageResponse)
     async def list_or_create(body: dict[str, Any]) -> models.MessageResponse:
@@ -534,6 +589,18 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         await asyncio.to_thread(_open_in_file_manager, base)
         return models.MessageResponse(message=f"opened {base}")
 
+    @app.post(f"{API_PREFIX}/projects/{{account}}/{{season}}/view", response_model=models.MessageResponse)
+    async def view_season(account: str, season: str) -> models.MessageResponse:
+        """Record that the user opened this season (client pings it when a
+        project opens from the homepage); the run log keeps the trail."""
+        try:
+            account_name = config.validate_name(account, "account")
+            season_name = config.validate_season(season)
+        except ConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        log.info("View: project='%s/%s'", account_name, season_name)
+        return models.MessageResponse(message=f"viewing {account_name}/{season_name}")
+
     @app.get(f"{API_PREFIX}/projects/{{account}}/character")
     async def get_character(account: str) -> FileResponse:
         """Account-level character image: newest `char-*` image across seasons.
@@ -549,7 +616,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         return FileResponse(path)
 
     @app.get(f"{API_PREFIX}/characters", response_model=list[models.CharacterItem])
-    async def list_characters() -> list[models.CharacterItem]:
+    async def list_characters(show_all: bool | None = Query(default=None)) -> list[models.CharacterItem]:
         """Every character artwork across ALL visible accounts, newest first:
         the create form reuses one instead of uploading a new image. A
         character's name comes from its season config (character_name), the
@@ -563,7 +630,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             found: list[tuple[float, models.CharacterItem]] = []
             for entry in sorted(root.glob("*/config.json")):
                 base = entry.parent
-                if base.name.startswith("_") and not show_hidden:
+                if base.name.startswith("_") and not _hidden_visibility(show_all):
                     continue
                 for path in _character_images(base, root):
                     rel = path.relative_to(root)
@@ -809,7 +876,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         )
 
     @app.get(f"{API_PREFIX}/dashboard", response_model=list[models.AccountSummary])
-    async def dashboard() -> list[models.AccountSummary]:
+    async def dashboard(show_all: bool | None = Query(default=None)) -> list[models.AccountSummary]:
         """Aggregate counts across accounts in one call (PLAN-UI phase 7).
 
         Reads manifests/episodes directly instead of per-season /status fan-out.
@@ -818,7 +885,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         root = Path(app.state.project_root)
         for entry in sorted(root.glob("*/config.json")):
             account_name = entry.parent.name
-            if account_name.startswith("_") and not show_hidden:
+            if account_name.startswith("_") and not _hidden_visibility(show_all):
                 continue  # same hidden-account rule as the projects listing
             summary = models.AccountSummary(account=account_name)
             for season_base in sorted(entry.parent.glob("*/config.json")):
@@ -1463,6 +1530,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             raise HTTPException(status_code=409, detail="the queue is already draining")
         if not any(i["status"] == "pending" and (not only or i["id"] == only) for i in app.state.queue):
             raise HTTPException(status_code=409, detail="nothing pending in the queue")
+        log.info("Run: queue drain started only='%s'", only or "all")
         app.state.queue_busy = True
         asyncio.get_running_loop().create_task(_queue_drain(request, only))
 
@@ -1477,9 +1545,10 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
             if item["status"] == "pending" and item["account"] == body.account and item["season"] == body.season and item["workflow"] == body.options.workflow:
                 msg = f"{body.account}/{body.season} {body.options.workflow} is already queued"
                 raise HTTPException(status_code=409, detail=msg)
+        item_id = uuid4().hex[:12]
         app.state.queue.append(
             {
-                "id": uuid4().hex[:12],
+                "id": item_id,
                 "account": body.account,
                 "season": body.season,
                 "workflow": body.options.workflow,
@@ -1490,6 +1559,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
                 "options": body.options.model_dump(),
             }
         )
+        log.info("Run: queued id='%s' account='%s' season='%s' workflow='%s'", item_id, body.account, body.season, body.options.workflow)
         # the queued season counts as busy until it runs or is removed:
         # delete/copy must 409 instead of pulling the config out from under it
         app.state.in_flight.add((body.account, body.season))
@@ -1501,6 +1571,7 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         # worker writes its final outcome (the UI drops it on the next poll)
         cleared = [i for i in app.state.queue if i["status"] != "running"]
         app.state.queue = [i for i in app.state.queue if i["status"] == "running"]
+        log.info("Run: queue cleared items=%d", len(cleared))
         for item in cleared:
             key = (item["account"], item["season"])
             if not _queue_holds(key):
@@ -1515,6 +1586,13 @@ def create_app(project_root: Path, show_hidden: bool = False) -> FastAPI:
         if item["status"] == "running":
             raise HTTPException(status_code=409, detail="this item is running; cancel its run instead")
         app.state.queue.remove(item)
+        log.info(
+            "Run: queue removed id='%s' account='%s' season='%s' workflow='%s'",
+            item["id"],
+            item["account"],
+            item["season"],
+            item["workflow"],
+        )
         key = (item["account"], item["season"])
         if not _queue_holds(key):
             app.state.in_flight.discard(key)
@@ -1913,9 +1991,9 @@ def build_web(dist: Path) -> bool:
     or the build fails and the existing dist is served as-is.
     """
     if not shutil.which("npm"):
-        log.warning("serve: npm not found; serving existing web/dist as-is")
+        log.warning("Server: npm not found; serving existing web build")
         return False
-    log.info("serve: rebuilding web client (npm run build)")
+    log.info("Server: rebuilding web client")
     started = time.monotonic()
     code = subprocess.run(
         ["npm", "run", "build"],
@@ -1926,9 +2004,50 @@ def build_web(dist: Path) -> bool:
     ).returncode
     timing.mark("web-build", time.monotonic() - started)
     if code != 0:
-        log.warning("serve: web build failed (exit %s); serving existing web/dist as-is", code)
+        log.warning("Server: web build failed exit=%s; serving existing web build", code)
         return False
     return True
+
+
+# uvicorn ships sentence-style records ("Started server process [pid]",
+# "Uvicorn running on ... (Press CTRL+C to quit)"); rewrite them into the
+# repo's `Server: key=value` format so every line in the log matches.
+class UvicornFilter(logging.Filter):
+    """Rewrite uvicorn/starlette records to `Server: key=value ...` form."""
+
+    # ordered (fullmatch-style) rewrites: first match wins
+    _REWRITES: ClassVar[list[tuple[re.Pattern[str], str]]] = [
+        (re.compile(r"^Started reloader process \[(\d+)\]$"), r"Server: reloader started pid=\1"),
+        (re.compile(r"^Started server process \[(\d+)\]$"), r"Server: started pid=\1"),
+        (re.compile(r"^Finished server process \[(\d+)\]$"), r"Server: finished pid=\1"),
+        (re.compile(r"^Uvicorn running on (?P<url>\S+) \(Press CTRL\+C to quit\)$"), r"Server: running url='\g<url>'"),
+        (re.compile(r"^Waiting for application startup\.$"), r"Server: waiting for application startup"),
+        (re.compile(r"^Application startup complete\.$"), r"Server: application startup complete"),
+        (re.compile(r"^Waiting for application shutdown\.$"), r"Server: waiting for application shutdown"),
+        (re.compile(r"^Application shutdown complete\.$"), r"Server: application shutdown complete"),
+        (re.compile(r"^Shutting down[,.]?.*$"), r"Server: shutting down"),
+        (
+            re.compile(r'^(?P<client>\S+) - "(?P<method>[A-Z]+) (?P<target>\S+) HTTP/[^"]*" (?P<status>\d+)$'),
+            r"Server: access client='\g<client>' method='\g<method>' path='\g<target>' status=\g<status>",
+        ),
+    ]
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        text = record.getMessage()
+        if not isinstance(text, str):
+            return True
+        for pattern, replacement in UvicornFilter._REWRITES:
+            mapped = pattern.sub(replacement, text, count=1)
+            if mapped != text:
+                record.msg = mapped
+                record.args = ()
+                return True
+        # unrecognized uvicorn line: keep the text but stamp the ACTION tag so
+        # nothing escapes the `Server:` family in the log
+        if not re.match(r"^[A-Z][A-Za-z0-9]*:\s", text):
+            record.msg = f"Server: {text}"
+            record.args = ()
+        return True
 
 
 def _install_access_log() -> None:
@@ -1942,6 +2061,7 @@ def _install_access_log() -> None:
         logger = logging.getLogger(name)
         logger.handlers.clear()
         logger.propagate = True  # records reach socials' handlers via the root logger
+        logger.addFilter(UvicornFilter())  # sentence style -> Server: key=value
         # uvicorn.access INFO logs every HTTP request; warnings/errors only.
         # uvicorn.error/info stay at INFO so the startup banner ("Uvicorn
         # running on ...", "Application startup complete") is visible -

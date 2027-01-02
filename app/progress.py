@@ -167,7 +167,13 @@ def report(done: int, total: int, label: str = "") -> None:
     a skipped action still advances the bar, so the run always reaches total).
     """
     progress = Progress(done=done, total=total, label=label)
-    log.info("progress: %d/%d %s", done, total, label)
+    # a live bar already shows this step on screen: the log line drops to
+    # DEBUG there; without a bar (redirected output, non-terminal contexts)
+    # it stays INFO so the run log keeps the trace
+    if _bars.get(threading.current_thread().name) is not None:
+        log.debug("Progress: done=%d/%d label='%s'", done, total, label)
+    else:
+        log.info("Progress: done=%d/%d label='%s'", done, total, label)
     run_id = _current_run_id()
     if run_id is not None:
         with _lock:

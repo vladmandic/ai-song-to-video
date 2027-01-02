@@ -110,3 +110,24 @@ export function openSettings(): void {
 window.addEventListener("popstate", () => {
   nav.value = parseHash(location.hash);
 });
+
+const SHOW_ALL_KEY = "socials_show_all";
+
+/** Hidden-project filter (the server's `--all`): null = follow the server's
+ * startup default (health reports it), true/false = an explicit user choice
+ * persisted across reloads. The topbar filter button toggles it; the project
+ * listing and the character picker pass it to the API. */
+function readShowAll(): boolean | null {
+  const stored = typeof localStorage !== "undefined" ? localStorage.getItem(SHOW_ALL_KEY) : null;
+  return stored === null ? null : stored === "1";
+}
+
+export const showAll = signal<boolean | null>(readShowAll());
+
+/** Flip the filter relative to the CURRENT effective state (the server
+ * default while no explicit choice exists) and persist the choice. */
+export function toggleShowAll(effective: boolean): void {
+  const next = !effective;
+  showAll.value = next;
+  if (typeof localStorage !== "undefined") localStorage.setItem(SHOW_ALL_KEY, next ? "1" : "0");
+}

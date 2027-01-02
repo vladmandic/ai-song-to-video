@@ -120,7 +120,15 @@ Auto-fixes when needed: `uv run ruff check --fix app` and `uv run ruff format ap
   executable as workflow steps (`python -m app.<name>`) plus orchestrator subcommands.
 - Logging: always use `from app.logger import log` (or `app.logger.init()` once at
   entrypoints). **No `print`, no `assert`** for runtime behavior or validation -
-  raise exceptions or log errors instead.
+  raise exceptions or log errors instead. Message format:
+  `ACTION: key=value ...` - start every message with its module's ACTION tag
+  (`Cli:`, `Audio:`, `Image:`, `Video:`, `Dlss:`, ...), quote string values in
+  single quotes, and log values as key=value pairs (no sentence style); put
+  actionable hints (e.g. `run asr first`) in the same terse style. The
+  `ProjectFilter` in `app/logger.py` stamps `project='<account>/<season>'`
+  right after the ACTION tag automatically: `config.load_season_config` tags
+  the context (via `app.logger.set_project`), so threads that never load a
+  season config (e.g. video pool workers) must tag it themselves.
 - Tests: all tests live under `tests/` and run with pytest; pure logic gets
   unit tests, provider/ffmpeg/network work stays in manual or integration runs.
 - Type everything (ty and pyrefly must pass). Prefer dataclasses + explicit

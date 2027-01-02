@@ -81,7 +81,7 @@ def prepare(tool: str = "") -> Path | None:
     ptxas = find_ptxas()
     if ptxas is None:
         log.warning(
-            "no ptxas found on PATH or in %s; cuda JIT steps of this workflow may fail until the cuda toolkit is installed or CUDA_HOME is set",
+            "Cuda: ptxas not found in PATH or '%s'; cuda JIT steps may fail until the toolkit is installed or CUDA_HOME is set",
             ", ".join(_CUDA_ROOTS),
         )
         return None
@@ -95,7 +95,7 @@ def prepare(tool: str = "") -> Path | None:
     # reason a JIT step picks up the wrong toolchain (or none at all)
     if not path_entries or path_entries[0] != bin_dir:
         os.environ["PATH"] = os.pathsep.join([bin_dir, os.environ.get("PATH", "")])
-    log.info("cuda toolchain for %s: ptxas=%s CUDA_HOME=%s", tool or "gpu", ptxas, toolkit)
+    log.info("Cuda: toolchain target='%s' ptxas='%s' CUDA_HOME='%s'", tool or "gpu", ptxas, toolkit)
     return ptxas
 
 
@@ -116,4 +116,4 @@ def force_eager() -> None:
         # pylint: disable-next=protected-access
         torch._dynamo.config.disable = True
     except Exception as exc:  # pylint: disable=broad-exception-caught
-        log.warning("torch._dynamo could not be disabled (%s); continuing in eager anyway", exc)
+        log.warning("Cuda: torch._dynamo disable failed error='%s'; continuing in eager", exc)

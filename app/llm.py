@@ -29,10 +29,6 @@ from app.config import LlmConfig
 from app.logger import log
 
 MAX_RETRIES = 9
-# INFO-level LLM JSON dumps are truncated to this many characters (the full
-# dump goes to DEBUG and to the capture files); answers routinely run 2k+
-# characters and a whole guideline in one log line is unreadable
-_INFO_DUMP_LIMIT = 400
 # NOT re.MULTILINE: only a fence wrapping the whole output is stripped; an
 # anchored-per-line pattern would also eat fence-looking lines inside strings
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$")
@@ -116,10 +112,10 @@ def unload(llm: LlmConfig) -> bool:
     try:
         with urlopen(request, timeout=UNLOAD_WAIT_SECONDS + 30) as response:
             status = getattr(response, "status", "?")
-            log.info("llm weights released by %s (HTTP %s)", url, status)
+            log.info("Llm: weights released by='%s' http='%s'", url, status)
             return True
     except OSError as exc:  # URLError and HTTPError are both OSError subclasses
-        log.warning("llm unload request to %s failed (%s); the render will contend for memory", url, exc)
+        log.warning("Llm: unload request to='%s' failed error='%s'; the render will contend for memory", url, exc)
         return False
 
 
@@ -134,7 +130,7 @@ def unload_if_local(llm: LlmConfig, step: str = "") -> bool:
     """
     if not is_local_endpoint(llm.base_url):
         return False
-    log.info("gpu contention: releasing the local llm before %s", step or "the next gpu step")
+    log.info("Llm: gpu contention releasing before='%s'", step or "the next gpu step")
     return unload(llm)
 
 
@@ -169,15 +165,15 @@ def log_local_models(llm: LlmConfig) -> None:
     try:
         models = list(build_client(llm).with_options(timeout=15.0, max_retries=0).models.list())
     except Exception as exc:  # pylint: disable=broad-exception-caught  # any endpoint/auth failure just skips the line
-        log.warning("local llm models query against %s failed (%s)", llm.base_url, exc)
+        log.warning("Llm: models query against='%s' failed error='%s'", llm.base_url, exc)
         return
     ids = [model.id for model in models]
     configured = "yes" if llm.model in ids else "NOT LISTED"
     log.info(
-        "local llm %s: %d model(s) [%s]: %s",
+        "Llm: server='%s' models=%d configured=%s available='%s'",
         server_root(llm.base_url),
         len(ids),
-        f"configured model {llm.model}: {configured}",
+        f"{llm.model}={configured}",
         ", ".join(ids) or "(none)",
     )
 
@@ -188,11 +184,13 @@ def chat(
     prompt: str,
     images: list[Path] | None = None,
     capture: Path | None = None,
+    attempt: str = "",
 ) -> str:
     """Single chat completion; images (if given) become vision content parts.
 
     `capture` is a directory for the request-payload JSON audit trail; base64
     image payloads are stubbed with a byte count instead of being stored.
+    `attempt` labels the retry (e.g. '1/9') in the DEBUG request line.
     """
     # a cancelled run submits no new requests; an in-flight one still finishes
     progress.raise_if_cancelled()
@@ -200,10 +198,12 @@ def chat(
     user_content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
     for img in images or []:
         user_content.append({"type": "image_url", "image_url": {"url": image_data_uri(img)}})
+    attempt_field = f" attempt='{attempt}'" if attempt else ""
     log.debug(
-        "llm: model=%s base=%s prompt=%d chars images=%d",
+        "Llm: model='%s' base='%s'%s prompt chars=%d images=%d",
         llm.model,
         llm.base_url,
+        attempt_field,
         len(prompt),
         len(images or []),
     )
@@ -266,10 +266,10 @@ def write_request_capture(directory: Path, llm: LlmConfig, messages: list[dict[s
             ],
         }
         path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        log.debug('llm capture: request="%s"', path.name)
+        log.debug("Llm: capture request='%s'", path.name)
         return path
     except (OSError, KeyError, TypeError) as exc:
-        log.warning("llm capture failed (%s); continuing without it", exc)
+        log.warning("Llm: capture failed error='%s'; continuing without it", exc)
     return None
 
 
@@ -281,10 +281,10 @@ def write_response_capture(directory: Path, llm: LlmConfig, text: str | None) ->
         path = directory / f"llm-response-{stamp}-{os.getpid()}-{next(_LLM_SEQ):03d}.json"
         payload: dict[str, Any] = {"model": llm.model, "raw_text": text}
         path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        log.debug('llm capture: response="%s"', path.name)
+        log.debug("Llm: capture response='%s'", path.name)
         return path
     except (OSError, TypeError) as exc:
-        log.warning("llm capture failed (%s); continuing without it", exc)
+        log.warning("Llm: capture failed error='%s'; continuing without it", exc)
     return None
 
 
@@ -323,15 +323,11 @@ def chat_json(
     transport_failures = 0
     full_prompt = prompt
     for attempt in range(1, MAX_RETRIES + 1):
-        log.debug("llm json: attempt %d/%d", attempt, MAX_RETRIES)
         try:
-            text = chat(llm, system, full_prompt, images, capture=capture)
+            text = chat(llm, system, full_prompt, images, capture=capture, attempt=f"{attempt}/{MAX_RETRIES}")
             data = parse_json(text)
-            if isinstance(data, dict):  # show what was analyzed and to what end
-                dump = json.dumps(data)
-                log.debug("llm json: %s", dump)
-                head = dump if len(dump) <= _INFO_DUMP_LIMIT else f"{dump[:_INFO_DUMP_LIMIT]} ... ({len(dump)} chars)"
-                log.info("llm json: %s", head)
+            if isinstance(data, dict):  # the payload lives in the capture files; INFO stays a marker
+                log.info("Llm: json answer chars=%d", len(json.dumps(data)))
             result = validate(data) if validate is not None else data
         except (
             LlmError,
@@ -349,7 +345,7 @@ def chat_json(
             transport = isinstance(exc, LlmTransportError)
             transport_failures = transport_failures + 1 if transport else 0
             log.warning(
-                "llm json: attempt %d %s (%s), retrying",
+                "Llm: json attempt=%d reason='%s' error='%s'; retrying",
                 attempt,
                 "transport error" if transport else "invalid answer",
                 last_error,
@@ -358,8 +354,8 @@ def chat_json(
                 full_prompt = f"{prompt}\n\nPrevious answer was invalid: {last_error}. Reply again, JSON only."
             continue
         return result
-    kind = "reached the LLM endpoint" if transport_failures else "produced valid JSON"
-    msg = f"LLM {kind} after {MAX_RETRIES} attempts: {last_error}"
+    kind = "endpoint unreachable" if transport_failures else "no valid JSON"
+    msg = f"Llm: {kind} after {MAX_RETRIES} attempts error='{last_error}'"
     log.error(msg)
     raise LlmError(msg)
 

@@ -7,6 +7,15 @@ export const API_PREFIX = "/api/v1";
 export interface HealthResponse {
   status: string;
   llm_reachable: boolean;
+  /** server startup `--all` default for hidden (`_`-prefixed) projects:
+   * the topbar filter toggle starts pressed with this value */
+  show_hidden: boolean;
+}
+
+/** Serialize the hidden-projects filter override: null/undefined = follow
+ * the server's startup default, so the query parameter is omitted. */
+function allQuery(all: boolean | null | undefined): string {
+  return all === null || all === undefined ? "" : `?show_all=${all ? "true" : "false"}`;
 }
 
 export interface Settings {
@@ -482,7 +491,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: (): Promise<HealthResponse> => request("/health"),
 
-  projects: (): Promise<Project[]> => request("/projects"),
+  /** Hidden-projects filter (`all`): null = the server's `--all` default. */
+  projects: (all?: boolean | null): Promise<Project[]> => request(`/projects${allQuery(all)}`),
 
   seasons: (account: string): Promise<SeasonSummary[]> => request(`/projects/${account}/seasons`),
 
@@ -490,11 +500,17 @@ export const api = {
   revealProject: (account: string): Promise<MessageResponse> =>
     request(`/projects/${encodeURIComponent(account)}/reveal`, { method: "post" }),
 
+  /** record that a project was opened: the server logs `View: project=...` */
+  view: (account: string, season: string): Promise<MessageResponse> =>
+    request(`/projects/${encodeURIComponent(account)}/${encodeURIComponent(season)}/view`, {
+      method: "post",
+    }),
+
   /** every character across all accounts (newest first). Tolerates an older
    * server shape (plain root-relative paths) by deriving name/account from
    * the path so the picker never renders blank entries. */
-  characters: async (): Promise<Character[]> => {
-    const raw = (await request<string[] | Character[]>("/characters")) ?? [];
+  characters: async (all?: boolean | null): Promise<Character[]> => {
+    const raw = (await request<string[] | Character[]>(`/characters${allQuery(all)}`)) ?? [];
     return raw.map((entry) => {
       if (typeof entry !== "string") return entry;
       const parts = entry.split("/");
@@ -556,7 +572,7 @@ export const api = {
   /** Clear the queue (pending + finished; an in-flight run keeps going). */
   queueClear: (): Promise<QueueItem[]> => request("/queue", { method: "DELETE" }),
 
-  dashboard: (): Promise<AccountSummary[]> => request("/dashboard"),
+  dashboard: (all?: boolean | null): Promise<AccountSummary[]> => request(`/dashboard${allQuery(all)}`),
 
   promptText: (account: string, season: string, episode: string): Promise<string> =>
     fetchText(`/projects/${account}/seasons/${season}/prompts/${episode}`),

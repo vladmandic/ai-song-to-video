@@ -277,7 +277,7 @@ def validate_prompt_plan(data: Any, start: float, end: float, n_cues: int, text_
     uses = [_normalize_lyric_use(item, index) for index, item in enumerate(items, 1)]
     if len(uses) != n_cues:
         log.warning(
-            "llm answer: lyrics listed %d entries for %d cues; %s to fit",
+            "Prompts: llm answer lyrics listed=%d cues=%d action='%s'",
             len(uses),
             n_cues,
             "truncating" if len(uses) > n_cues else "padding with 'skip'",
@@ -307,8 +307,9 @@ def validate_prompt_output(
     - the clip does not start at 0 or a cut gap opens (the director contract
       is gapless coverage),
     - the last cut ends materially away from the episode duration,
-    - a decided (non-skip) lyric cue lands outside [0, duration] - typically
-      a cue that begins before the episode and renders a negative clip time.
+    - a decided (non-skip) lyric cue lands outside [0, duration] - spanning
+      cues are already clamped into the clip by extract_lyric_hints, so this
+      is a tripwire for cue-time mishaps (offset bugs, bad analysis spans).
     """
     problems: list[str] = []
     if sequences:
@@ -364,6 +365,11 @@ def extract_lyric_hints(aligned: dict[str, Any], start: float, end: float, offse
     text}); returns nothing when the file carries no usable timestamps. When
     *offset* is given it is subtracted from the returned timestamps, mapping
     song-absolute times to clip-relative times (episode start -> 0).
+
+    Spanning cues (a phrase that starts before the episode or runs past its
+    end) are clamped to the overlap with [start, end]: block-shaped ASR
+    timestamps and boundary-crossing merged phrases would otherwise yield cue
+    times outside the clip (-Ns) that no decided use can act on.
     """
     hints: list[tuple[float, float, str]] = []
     for entry in aligned.get("timestamps") or []:
@@ -376,7 +382,9 @@ def extract_lyric_hints(aligned: dict[str, Any], start: float, end: float, offse
         else:
             continue
         if chunk_start < end and chunk_end > start and text.strip():
-            hints.append((chunk_start - offset, chunk_end - offset, text.strip()))
+            lo = max(chunk_start, start)
+            hi = min(chunk_end, end)
+            hints.append((lo - offset, hi - offset, text.strip()))
     return hints
 
 
@@ -540,7 +548,7 @@ def generate_season_summary(
     if out.is_file() and not force:
         cached = _load_optional_json(out)
         if cached:
-            log.info('reuse file="%s"', out.name)
+            log.info("Prompts: reuse file='%s'", out.name)
             return cached
     parts = [
         *hints_directive(cfg),
@@ -563,7 +571,7 @@ def generate_season_summary(
     )
     config.save_json(out, data)
     log.info(
-        "season summary: '%s'",
+        "Prompts: season summary='%s'",
         str(data.get("synopsis", ""))[:120],
     )
     return data
@@ -593,7 +601,7 @@ def generate_episode_summary(
     if out.is_file() and not force:
         cached = _load_optional_json(out)
         if cached:
-            log.info('reuse file="%s"', out.name)
+            log.info("Prompts: reuse file='%s'", out.name)
             return cached
     duration = float(episode["end"]) - float(episode["start"])
     parts = [
@@ -648,7 +656,7 @@ def generate_episode_summary(
         data["tweaks"] = dict(tweaks)
     config.save_json(out, data)
     log.info(
-        "episode id=%s summary='%s'",
+        "Prompts: episode id='%s' summary='%s'",
         episode["id"],
         str(data.get("summary", ""))[:120],
     )
@@ -719,7 +727,7 @@ def _load_optional_json(path: Path) -> dict[str, Any] | None:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        log.warning("%s: invalid JSON (%s); treating as absent", path.name, exc)
+        log.warning("Prompts: file='%s' invalid JSON error='%s'; treating as absent", path.name, exc)
         return None
 
 
@@ -966,7 +974,7 @@ def _prompt_for_episode(
     # warn-only audit of the plan that just passed structural validation:
     # coverage slips and out-of-clip cue decisions go to the run log
     for problem in validate_prompt_output(end - start, sequences, hints, lyric_uses):
-        log.warning("prompt post-check %s: %s", episode["id"], problem)
+        log.warning("Prompts: post-check episode='%s' problem='%s'", episode["id"], problem)
     return render_prompt(
         cfg.account,
         cfg.season,
@@ -1054,7 +1062,7 @@ def load_season_context(root: Path, account: str, season: str, use_lyrics: bool 
             "source": "deterministic madmom analysis (beat/downbeat tracking)",
         }
         log.info(
-            "madmom: bpm=%s drop=%s merged into prompt insights",
+            "Prompts: madmom bpm=%s drop=%s merged into prompt insights",
             madmom_data.get("bpm"),
             madmom_data.get("drop_time_sec"),
         )
@@ -1091,14 +1099,14 @@ def load_season_context(root: Path, account: str, season: str, use_lyrics: bool 
         cues = dedupe_cues(cleaned)
         aligned = {"timestamps": [tuple(c) for c in cues]}
         log.info(
-            'lyrics: file="%s" (%d cues after phrase merging, %d -> %d after cleanup)',
+            "Prompts: lyrics file='%s' cues=%d after merging %d -> %d after cleanup",
             lyrics_path.name,
             len(phrases),
             len(phrases),
             len(cues),
         )
     elif aligned is not None:
-        log.info("lyrics present but use-lyrics is off; ignoring for this run")
+        log.info("Prompts: lyrics present but use-lyrics is off; ignoring for this run")
         aligned = None
     project = config.load_project_config(root)
     return SeasonContext(
@@ -1133,11 +1141,11 @@ def baked_tweaks(
             share = int(raw["text_share"]) if "text_share" in raw else DEFAULT_TEXT_SHARE_PCT
             return (share, int(raw["cuts"]), int(raw["character_pct"]))
         except (KeyError, TypeError, ValueError):
-            log.warning("%s guideline tweaks are malformed; resampling within ranges", episode_id)
+            log.warning("Prompts: episode='%s' guideline tweaks malformed; resampling within ranges", episode_id)
     text, cuts, character = ranges
     values = (random.randint(*text), random.randint(*cuts), random.randint(*character))
     log.warning(
-        "%s guideline carries no tweaks (written before the guides split); sampled text share %d%%, ~%d camera cuts, %d%% character presence",
+        "Prompts: episode='%s' guideline carries no tweaks; sampled text_share=%d cuts=%d character_pct=%d",
         episode_id,
         *values,
     )
@@ -1172,7 +1180,7 @@ def prompts(
         ref_audio_on = False
     ref_vocals_on = ref_vocals and ctx.vocals_path is not None
     if ref_vocals and ctx.vocals_path is None:
-        log.info("ref-vocals requested but no vocals stem exists (run asr first)")
+        log.info("Prompts: ref-vocals requested but no vocals stem exists; run asr first")
     prompt_dir = ctx.dirs["prompt"]
     season_path = prompt_dir / f"{cfg.season}-summary.json"
     season_summary = _load_optional_json(season_path)
@@ -1228,7 +1236,7 @@ def prompts(
                 }
             )
             if selected is not None and episode_id not in selected:
-                log.info("skip outside --episodes filter: %s", episode_id)
+                log.info("Prompts: skipping outside episodes filter episode='%s'", episode_id)
                 done += 1
                 progress.report(done, steps, f"{episode_id} skipped")
                 continue
@@ -1237,25 +1245,28 @@ def prompts(
                 if prompt_is_stale(out, episode):
                     # the file exists but describes an older cut of the song:
                     # regenerate so the prompts never stay coherently stale
-                    log.info('regenerating stale prompt file="%s" (episode moved)', out.name)
+                    log.info("Prompts: regenerating stale prompt file='%s' episode moved", out.name)
                 else:
-                    log.info('skip existing file="%s"', out.name)
+                    log.info("Prompts: skipping existing file='%s'", out.name)
                     done += 1
                     progress.report(done, steps, f"{episode_id} skipped")
                     continue
             position = format_arc(episode_id, ctx.episodes)
             prior_lines = format_prior_arc(prior[:-1]) or None
             text_share, cuts, character_pct = baked_tweaks(guide, episode_id, tweak_ranges)
+            # DEBUG only: the guides workflow already stamped these values at
+            # INFO when it rolled and baked them; a standalone prompts run on
+            # cached guides still leaves a trace here without doubling the log
             if is_story(cfg):
-                log.info(
-                    "%s tweaks: ~%d camera cuts, %d%% character presence",
+                log.debug(
+                    "Prompts: episode='%s' cuts=%d character_pct=%d",
                     episode_id,
                     cuts,
                     character_pct,
                 )
             else:
-                log.info(
-                    "%s tweaks: text share %d%%, ~%d camera cuts, %d%% character presence",
+                log.debug(
+                    "Prompts: episode='%s' text_share=%d cuts=%d character_pct=%d",
                     episode_id,
                     text_share,
                     cuts,
@@ -1282,13 +1293,13 @@ def prompts(
             )
             did_work = True
             if dry_run:
-                log.info('=== "%s" ===\n%s', out.name, text)
+                log.info("Prompts: === '%s' ===\n%s", out.name, text)
                 done += 1
                 progress.report(done, steps, f"{episode_id} prompt")
                 continue
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(text, encoding="utf-8")
-            log.info('prompt saved: file="%s"', out)
+            log.info("Prompts: prompt saved file='%s'", out)
             done += 1
             progress.report(done, steps, f"{episode_id} prompt")
         except (llm_tools.LlmError, ConfigError, KeyError, ValueError, OSError) as exc:
@@ -1296,15 +1307,15 @@ def prompts(
             # never the whole season loop (the caption workflow does the same)
             failures += 1
             label = episode.get("id", "?") if isinstance(episode, dict) else "?"
-            log.error("episode %s: %s", label, exc)
+            log.error("Prompts: episode='%s' failed error='%s'", label, exc)
             done += 1
             progress.report(done, steps, f"{label} failed")
             continue
     if failures:
-        msg = f"{failures} episode prompt(s) failed"
+        msg = f"Prompts: failed episodes={failures}"
         log.error(msg)
         return 1
-    log.info("prompts complete for %s/%s (%d episodes)", account, season, len(ctx.episodes))
+    log.info("Prompts: complete episodes=%d", len(ctx.episodes))
     return config.EXIT_REUSED if not did_work else 0
 
 
@@ -1352,7 +1363,7 @@ def main(argv: list[str] | None = None) -> int:
             episodes=str(args.episodes),
         )
     except (ConfigError, llm_tools.LlmError) as exc:
-        log.error("%s", exc)
+        log.error("Prompts: %s", exc)
         return 1
 
 

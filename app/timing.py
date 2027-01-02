@@ -18,6 +18,6 @@ def mark(name: str, seconds: float) -> None:
 
 
 def log_time(total: float) -> None:
-    """Log ``time: total=<s> <phase>=<s> ...`` for every recorded phase."""
+    """Log ``Timing: total=<s> <phase>=<s> ...`` for every recorded phase."""
     parts = " ".join(f"{name}={seconds:.2f}" for name, seconds in _breakdown.items())
-    log.info("time: total=%.2f%s", total, f" {parts}" if parts else "")
+    log.info("Timing: total=%.2f%s", total, f" {parts}" if parts else "")

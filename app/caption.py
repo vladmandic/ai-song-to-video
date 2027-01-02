@@ -95,7 +95,7 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
         # a cancelled run stops here; no further captions are submitted
         progress.raise_if_cancelled()
         if selected is not None and episode_id not in selected:
-            log.info("skip outside --episodes filter: %s", episode_id)
+            log.info("Caption: skipping outside episodes filter episode='%s'", episode_id)
             done += 1
             progress.report(done, steps, f"{episode_id} skipped")
             continue
@@ -120,14 +120,14 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
             else:
                 stale = prompt_file.stat().st_mtime > out.stat().st_mtime
             if not stale:
-                log.info("skip existing %s", out.name)
+                log.info("Caption: skipping existing file='%s'", out.name)
                 done += 1
                 progress.report(done, steps, f"{episode_id} skipped")
                 continue
-            log.info("prompt changed; regenerating stale caption %s", out.name)
+            log.info("Caption: prompt changed; regenerating stale caption file='%s'", out.name)
         if not prompt_file.is_file():
             failures += 1
-            log.error("episode %s: no prompt file %s (run prompts first)", episode_id, prompt_file.name)
+            log.error("Caption: episode='%s' no prompt file='%s' (run prompts first)", episode_id, prompt_file.name)
             done += 1
             progress.report(done, steps, f"{episode_id} failed")
             continue
@@ -150,15 +150,15 @@ def captions(root: Path, account: str, season: str, force: bool, tags: str = "",
         # episode only; the season continues like the other per-episode paths
         except (llm_tools.LlmError, ValueError, OSError) as exc:
             failures += 1
-            log.error("episode %s: %s", episode_id, exc)
+            log.error("Caption: episode='%s' failed error='%s'", episode_id, exc)
             done += 1
             progress.report(done, steps, f"{episode_id} failed")
             continue
-        log.info("caption %s -> %s: '%s'", episode_id, out.name, text)
+        log.info("Caption: episode='%s' file='%s' text='%s'", episode_id, out.name, text)
         done += 1
         progress.report(done, steps, f"{episode_id} caption")
     if failures:
-        log.error("%d caption(s) failed", failures)
+        log.error("Caption: failed captions=%d", failures)
         return 1
     return config.EXIT_REUSED if not did_work else 0
 
@@ -212,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
             episodes=str(args.episodes),
         )
     except (ConfigError, ValueError, llm_tools.LlmError) as exc:
-        log.error("%s", exc)
+        log.error("Caption: %s", exc)
         return 1
 
 

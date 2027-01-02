@@ -48,12 +48,11 @@ FRAMES_OFFSET = 5
 # --spark / --preview take explicit on/off values
 _ON = "on"
 _OFF = "off"
-# serve-mode HTTP knobs: how long the daemon may take to come up, how often a
-# running job is re-checked, and how often its progress is logged
+# serve-mode HTTP knobs: how long the daemon may take to come up and how
+# often a running job is re-checked
 SERVE_HOST = "127.0.0.1"
 SERVE_READY_TIMEOUT = 300.0
 SERVE_POLL_SECONDS = 2.0
-SERVE_PROGRESS_EVERY = 30.0
 SERVE_JOB_ENDPOINT = "/v1/videos"
 # the UI upscaler toggle maps to this fixed spec when enabled
 UPSCALER_SPEC = "relayvsr:x2:detail=0.5:interval=12"
@@ -120,10 +119,10 @@ def effective_model(cfg: Any) -> str:
 def warn_if_missing(cfg: Any | None = None) -> None:
     """Warn when local mode is selected but a render would fail anyway."""
     if not is_installed():
-        log.warning("video backend is 'local' but no `tela` binary is on PATH; renders will fail until tela is installed")
+        log.warning("Video: backend is 'local' but no tela binary is on PATH; renders will fail until tela is installed")
     models_dir = str(getattr(cfg, "tela_models_dir", "") or "")
     if models_dir and not Path(models_dir).is_dir():
-        log.warning('tela models dir missing dir="%s"; renders will fail until the models are there', models_dir)
+        log.warning("Video: models dir missing dir='%s'; renders will fail until the models are there", models_dir)
 
 
 def calc_frames(duration_seconds: float) -> int:
@@ -216,7 +215,7 @@ def log_binary_once() -> None:
         version = lines[0].strip() if lines else ""
     except (OSError, subprocess.SubprocessError):
         pass
-    log.info("tela located: %s%s", exe, f" | {version}" if version else "")
+    log.info("Video: located path='%s'%s", exe, f" version='{version}'" if version else "")
 
 
 # one GPU per machine: workers=1 only serializes a single season's run, so
@@ -232,7 +231,7 @@ def render(cmd: list[str], episode: str) -> None:
     zero exit with no output file is the caller's problem to detect.
     """
     log_binary_once()
-    log.info("%s: %s", episode, command_text(cmd))
+    log.info("Video: episode='%s' cmd='%s'", episode, command_text(cmd))
     with _RENDER_LOCK:  # never two tela renders on the one GPU at once
         proc = subprocess.run(  # argv is assembled, never a shell string
             cmd,
@@ -388,7 +387,7 @@ class ServeServer:
     def start(self) -> None:
         """_binary_once()
         logBoot the daemon and wait until /health reports it ready."""
-        log.info("%s", command_text(self.command))
+        log.info("Video: serve cmd='%s'", command_text(self.command))
         # the daemon outlives this statement: keep the log file open until close()
         fd, name = tempfile.mkstemp(prefix="tela-serve-", suffix=".log")
         # R1732 suppressed globally; workflow modules intentionally keep log
@@ -417,7 +416,7 @@ class ServeServer:
             except (httpx.HTTPError, ValueError):
                 health = None
             if isinstance(health, dict) and health.get("ready"):
-                log.info("tela serve ready on %s", self.base_url)
+                log.info("Video: serve ready url='%s'", self.base_url)
                 return
             if time.monotonic() > deadline:
                 tail = self._log_tail()
@@ -459,7 +458,7 @@ class ServeServer:
         if self._client is None:
             raise TelaError("tela serve is not started")
         log.info(
-            "%s: POST %s size=%s frames=%s",
+            "Video: episode='%s' POST url='%s' size=%s frames=%s",
             episode,
             self.base_url + SERVE_JOB_ENDPOINT,
             job.payload["size"],
@@ -473,7 +472,7 @@ class ServeServer:
         job_id = str(body.get("id") or "")
         if not job_id:
             raise TelaError(f"tela serve returned no job id: {str(body)[:500]}")
-        log.info("%s: job %s queued", episode, job_id)
+        log.info("Video: episode='%s' job='%s' queued", episode, job_id)
         try:
             self._wait_for(episode, job_id)
             content = self._client.get(f"{SERVE_JOB_ENDPOINT}/{job_id}/content")
@@ -485,14 +484,13 @@ class ServeServer:
             try:
                 self._client.delete(f"{SERVE_JOB_ENDPOINT}/{job_id}")
             except httpx.HTTPError:  # cleanup is best-effort, the render already landed
-                log.warning("%s: could not delete job %s from the server", episode, job_id)
+                log.warning("Video: episode='%s' could not delete job='%s' from the server", episode, job_id)
 
     def _wait_for(self, episode: str, job_id: str) -> None:
         """Poll GET /v1/videos/{id} until the job completes or fails."""
         client = self._client
         if client is None:
             raise TelaError("tela serve is not started")
-        last_report = 0.0
         while True:
             if self._proc is not None and self._proc.poll() is not None:
                 raise TelaError(f"tela serve exited (code {self._proc.returncode}) while {episode} was rendering: {self._log_tail()}")
@@ -514,10 +512,6 @@ class ServeServer:
                 error = data.get("error")
                 detail = error.get("message", "") if isinstance(error, dict) else str(error or "")
                 raise TelaError(f"tela serve job {job_id} {status or 'failed'}: {detail.strip()[-1000:] or 'no error recorded'}")
-            now = time.monotonic()
-            if now - last_report >= SERVE_PROGRESS_EVERY:
-                log.info("%s: job %s %s (progress %s)", episode, job_id, status or "queued", data.get("progress"))
-                last_report = now
             time.sleep(SERVE_POLL_SECONDS)
 
     def _log_tail(self) -> str:

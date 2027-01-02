@@ -67,7 +67,7 @@ def finalize_episode(
         elif not muxed.is_file():
             entry.compress = "failed"
             entry.compress_error = f"raw file missing for {episode}: {raw.name}"
-            log.error('episode=%s raw="%s" missing', episode, raw.name)
+            log.error("Finalize: episode='%s' raw='%s' missing", episode, raw.name)
             return
         if no_compress:
             entry.compress = "skipped"
@@ -85,7 +85,7 @@ def finalize_episode(
         except ffmpeg_tools.FfmpegError as exc:
             entry.compress = "failed"
             entry.compress_error = str(exc)
-            log.error("%s: compression failed: %s", episode, exc)
+            log.error("Finalize: episode='%s' compression failed error='%s'", episode, exc)
         return
     segment_audio = video_tools.find_segment(dirs["audio"], episode, episodes)
     if segment_audio is None:
@@ -95,11 +95,11 @@ def finalize_episode(
             entry.file = name
             entry.compress = "pending"  # retry when the segment appears later
             entry.compress_error = f"no audio segment for {episode}"
-            log.warning("episode=%s: %s (retry once the segment exists)", episode, entry.compress_error)
+            log.warning("Finalize: episode='%s' error='%s' (retry once the segment exists)", episode, entry.compress_error)
         else:
             entry.compress = "failed"
             entry.compress_error = f"no audio segment and no raw file for {episode}"
-            log.error("%s: %s", episode, entry.compress_error)
+            log.error("Finalize: episode='%s' error='%s'", episode, entry.compress_error)
         return
     muxed = dirs["video"] / name
     if not raw.is_file():
@@ -110,7 +110,7 @@ def finalize_episode(
         if not muxed.is_file():
             entry.compress = "failed"
             entry.compress_error = f"raw file missing for {episode}: {raw.name}"
-            log.error('episode=%s raw="%s" missing', episode, entry.compress_error)
+            log.error("Finalize: episode='%s' raw='%s' missing error='%s'", episode, raw.name, entry.compress_error)
             return
         entry.file = name
         if no_compress:
@@ -121,7 +121,7 @@ def finalize_episode(
             entry.compress_error = ""
             return
         log.info(
-            'episode=%s raw="%s" pruned; continuing from the delivered file',
+            "Finalize: episode='%s' raw='%s' pruned; continuing from the delivered file",
             episode,
             raw.name,
         )
@@ -133,7 +133,7 @@ def finalize_episode(
         except ffmpeg_tools.FfmpegError as exc:
             entry.compress = "failed"
             entry.compress_error = str(exc)
-            log.error("%s: audio re-mux failed: %s", episode, exc)
+            log.error("Finalize: episode='%s' audio re-mux failed error='%s'", episode, exc)
             return
     else:
         try:
@@ -146,7 +146,7 @@ def finalize_episode(
         except ffmpeg_tools.FfmpegError as exc:
             entry.compress = "failed"
             entry.compress_error = str(exc)
-            log.error("%s: audio mux failed: %s", episode, exc)
+            log.error("Finalize: episode='%s' audio mux failed error='%s'", episode, exc)
             return
     if no_compress:
         entry.compress = "skipped"
@@ -160,7 +160,7 @@ def finalize_episode(
     except ffmpeg_tools.FfmpegError as exc:
         entry.compress = "failed"
         entry.compress_error = str(exc)
-        log.error("%s: compression failed: %s", episode, exc)
+        log.error("Finalize: episode='%s' compression failed error='%s'", episode, exc)
 
 
 def finalize(
@@ -227,16 +227,16 @@ def finalize(
             # entry keeps its current state and the finalize plan below
             # decides what (if anything) to redo
             except OSError as exc:
-                log.error("%s: watermark step failed: %s", episode, exc)
+                log.error("Finalize: episode='%s' watermark step failed error='%s'", episode, exc)
     todo: list[tuple[str, video_tools.EpisodeEntry]] = []
     for episode in targets:
         entry = manifest.entries.get(episode)
         if entry is None or entry.status != "completed":
-            log.warning("%s: not generated yet (run video first); skipping", episode)
+            log.warning("Finalize: episode='%s' not generated yet (run video first); skipping", episode)
             continue
         finished = dirs["video"] / entry.file if entry.file else dirs["video"] / video_tools.video_name(cfg, episode)
         if not needs_finalize(entry, finished, force):
-            log.info("%s: already finalized (skip)", episode)
+            log.info("Finalize: episode='%s' already finalized (skip)", episode)
             continue
         todo.append((episode, entry))
 
@@ -248,7 +248,7 @@ def finalize(
     failures = 0
     for done, (episode, entry) in enumerate(todo, start=1):
         if run_id is not None and progress.cancelled(run_id):
-            log.info("finalize run cancelled; stopping before the full-video step")
+            log.info("Finalize: run cancelled; stopping before the full-video step")
             return 0
         try:
             finalize_episode(cfg, dirs, entry, episode, episodes, no_compress)
@@ -258,7 +258,7 @@ def finalize(
         except Exception as exc:
             entry.compress = "failed"
             entry.compress_error = str(exc)
-            log.error("%s: unexpected failure: %s", episode, exc, exc_info=True)
+            log.error("Finalize: episode='%s' unexpected failure error='%s'", episode, exc, exc_info=True)
         video_tools.save_manifest(dirs, manifest)
         # only a recorded completion counts: needs_compress() ignores an entry
         # with no artifact at all, so a "failed" compress on a file-less entry
@@ -271,7 +271,7 @@ def finalize(
         progress.report(done, steps, f"{episode} {'done' if ok else 'failed'}")
     if failures:
         log.error(
-            "%d of %d episode(s) failed; skipping the full-video step",
+            "Finalize: failed episodes=%d/%d; skipping the full-video step",
             failures,
             len(todo),
         )
@@ -307,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
             bool(args.no_compress),
         )
     except (ConfigError, ffmpeg_tools.FfmpegError, ValueError) as exc:
-        log.error("%s", exc)
+        log.error("Finalize: %s", exc)
         return 1
 
 

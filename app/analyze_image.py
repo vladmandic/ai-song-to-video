@@ -183,7 +183,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     progress.begin(steps, "image analysis")
     fresh = not force and analysis_is_fresh(character_path, char_images)
     if fresh:
-        log.info("reusing %s", character_path.name)
+        log.info("Image: reusing file='%s'", character_path.name)
         done += 1
         progress.report(done, steps, "character reused")
     else:
@@ -201,7 +201,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
             character["name"] = cfg.character_name
         config.save_json(character_path, character)
         record_sources(character_path, char_images)
-        log.info('character saved: file="%s"', character_path)
+        log.info("Image: character saved file='%s'", character_path)
         did_work = True
         done += 1
         progress.report(done, steps, "character analysis")
@@ -213,13 +213,13 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
             character["name"] = cfg.character_name
             config.save_json(character_path, character)
             did_work = True
-            log.info('character name from config: name="%s"', cfg.character_name)
+            log.info("Image: character name from config='%s'", cfg.character_name)
 
     # safety check over every season image: scores the set 0-100 and rates it
     # safe/suggestive/nsfw for the social delivery target
     fresh_safety = not force and analysis_is_fresh(safety_path, all_images)
     if fresh_safety:
-        log.info("reusing %s", safety_path.name)
+        log.info("Image: reusing file='%s'", safety_path.name)
         done += 1
         progress.report(done, steps, "safety reused")
     else:
@@ -234,20 +234,20 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
         config.save_json(safety_path, safety)
         record_sources(safety_path, all_images)
         rating = safety["safety"]["rating"]
-        log.info('safety saved: rating="%s" file="%s"', rating, safety_path)
+        log.info("Image: safety saved rating='%s' file='%s'", rating, safety_path)
         did_work = True
         done += 1
         progress.report(done, steps, "safety analysis")
 
     style_path = dirs["image_analysis"] / "style.json"
     if not style_images:
-        log.info("no style images (style-*); skipping style analysis")
+        log.info("Image: no style images (style-*); skipping style analysis")
         # the bar always reaches its total: report the skipped style step
         progress.report(steps, steps, "style skipped")
         return config.EXIT_REUSED if not did_work else 0
     fresh_style = not force and analysis_is_fresh(style_path, style_images)
     if fresh_style:
-        log.info("reusing %s", style_path.name)
+        log.info("Image: reusing file='%s'", style_path.name)
         done += 1
         progress.report(done, steps, "style reused")
         return config.EXIT_REUSED if not did_work else 0
@@ -261,7 +261,7 @@ def analyze_image(root: Path, account: str, season: str, force: bool) -> int:
     )
     config.save_json(style_path, style)
     record_sources(style_path, style_images)
-    log.info('style saved: file="%s"', style_path)
+    log.info("Image: style saved file='%s'", style_path)
     did_work = True
     done += 1
     progress.report(done, steps, "style analysis")
@@ -282,7 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return analyze_image(Path(args.project_root), args.account, config.validate_season(args.season), args.force)
     except (ConfigError, llm_tools.LlmError) as exc:
-        log.error("%s", exc)
+        log.error("Image: %s", exc)
         return 1
 
 

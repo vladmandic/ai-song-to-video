@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     # every invocation announces the app banner before anything else runs
     from app import APP_NAME, __version__
 
-    log.info("%s %s", APP_NAME, __version__)
+    log.info("Cli: name='%s' version='%s'", APP_NAME, __version__)
     commands = _dispatch()
     if not argv or argv[0] in ("-h", "--help", "help"):
         sys.stdout.write(HELP)  # no logger for the top-level banner; plain output is fine
@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     command, rest = argv[0], argv[1:]
     handler = commands.get(command)
     if handler is None:
-        log.error("unknown command '%s'; expected one of: %s", command, ", ".join(commands))
+        log.error("Cli: unknown command='%s' expected one of '%s'", command, ", ".join(commands))
         return 2
     from app import timing
 

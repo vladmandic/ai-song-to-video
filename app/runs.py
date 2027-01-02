@@ -45,23 +45,23 @@ class RunRegistry:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, OSError) as exc:  # JSONDecodeError and UnicodeDecodeError alike
-            log.warning("%s: unreadable (%s); starting empty", RUNS_FILE, exc)
+            log.warning("Runs: file='%s' unreadable error='%s'; starting empty", RUNS_FILE, exc)
             return
         if not isinstance(data, dict):  # valid JSON, wrong shape: degrade, don't crash startup
-            log.warning("%s: not a JSON object; starting empty", RUNS_FILE)
+            log.warning("Runs: file='%s' not a JSON object; starting empty", RUNS_FILE)
             return
         records = data.get("runs", [])
         if not isinstance(records, list):
-            log.warning("%s: 'runs' is not a list; starting empty", RUNS_FILE)
+            log.warning("Runs: file='%s' runs is not a list; starting empty", RUNS_FILE)
             return
         for item in records:
             if not isinstance(item, dict):
-                log.warning("%s: skipping non-object run record %r", RUNS_FILE, item)
+                log.warning("Runs: file='%s' skipping non-object run record '%s'", RUNS_FILE, item)
                 continue
             try:
                 run = models.RunStatus(**item)
             except (TypeError, ValueError) as exc:  # malformed record: drop, don't block startup
-                log.warning("%s: skipping malformed run record (%s)", RUNS_FILE, exc)
+                log.warning("Runs: file='%s' skipping malformed run record error='%s'", RUNS_FILE, exc)
                 continue
             if run.status in ("running", "queued"):
                 run.status = "lost"  # in-flight at restart; re-trigger to resume

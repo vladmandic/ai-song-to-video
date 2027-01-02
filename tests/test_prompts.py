@@ -104,6 +104,18 @@ class TestLyricHints:
         aligned = {"timestamps": [{"start": 152.0, "end": 154.0, "text": "hey"}]}
         assert extract_lyric_hints(aligned, 151.0, 166.0) == [(152.0, 154.0, "hey")]
 
+    def test_spanning_cue_is_clamped_to_the_episode(self):
+        # a phrase straddling the episode start clamps to clip time 0; one
+        # running past the episode end clamps to the clip duration
+        aligned = {
+            "timestamps": [
+                [148.0, 153.0, "early phrase"],
+                [163.0, 170.0, "late phrase"],
+            ]
+        }
+        hints = extract_lyric_hints(aligned, 151.0, 166.0, offset=151.0)
+        assert hints == [(0.0, 2.0, "early phrase"), (12.0, 15.0, "late phrase")]
+
     def test_empty_and_garbage(self):
         assert not extract_lyric_hints({}, 0.0, 10.0)
         assert not extract_lyric_hints({"timestamps": [42, None]}, 0.0, 10.0)

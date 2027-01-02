@@ -1,5 +1,7 @@
+import contextvars
 import json
 import logging
+import re
 import socket
 import time
 from pathlib import Path
@@ -8,6 +10,48 @@ from rich.console import Console
 from rich.theme import Theme
 
 log = logging.getLogger("socials")
+
+# the project (account/season) the current execution context works on.
+# Workflows get it set for free by config.load_season_config(); pool worker
+# threads do NOT inherit it and must call set_project() themselves.
+# ProjectFilter stamps every record with it right after the leading ACTION
+# prefix, so log lines read `ACTION: project='<account>/<season>' key=value ...
+_project = contextvars.ContextVar("socials_project", default="")
+
+# a leading "Image:"-style ACTION prefix the project tag is inserted after
+_ACTION_PREFIX = re.compile(r"^([A-Z][A-Za-z0-9]*):\s*")
+
+
+def set_project(label: str) -> None:
+    """Tag the current context with the project label (account/season)."""
+    _project.set(label)
+
+
+def get_project() -> str:
+    return _project.get()
+
+
+class ProjectFilter(logging.Filter):
+    """Stamp every record with the current project: `ACTION: project='<label>' ...`.
+
+    Messages are expected to start with an ACTION prefix ("Image: ..."); the
+    tag is inserted right after it. A message without an ACTION prefix simply
+    gets the tag prepended.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        label = _project.get()
+        if not label or not isinstance(record.msg, str):
+            return True
+        tag = f"project='{label}' "
+        match = _ACTION_PREFIX.match(record.msg)
+        if match:
+            record.msg = f"{match.group(1)}: {tag}{record.msg[match.end() :]}"
+        else:
+            record.msg = f"{tag}{record.msg}"
+        return True
+
+
 hostname = socket.gethostname()
 # the repo (app) root: every logged path is reported relative to it
 APP_ROOT = Path(__file__).resolve().parents[1]
@@ -205,6 +249,10 @@ def init(log_file: str = "socials.log"):
 
     log_filter = LogFilter()
     rel_filter = RelPathFilter()
+    # a logger-level filter (records pass it before any handler): re-install a
+    # single project filter - init() re-enters from standalone workflow mains
+    log.filters = [f for f in log.filters if not isinstance(f, ProjectFilter)]
+    log.addFilter(ProjectFilter())
     # handlers
     rh = RichHandler(
         show_time=True,

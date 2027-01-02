@@ -967,7 +967,7 @@ class TestRefAudio:
         lengths[str(sound)] = 35.0
         with caplog.at_level(logging.WARNING, logger="socials"):
             refs = video_module.build_audio_references(sound, None)
-        assert any("@sound is 35.0s" in record.getMessage() for record in caplog.records)
+        assert any("reference='sound' duration=35.0s" in record.getMessage() for record in caplog.records)
         assert [r["ref_name"] for r in refs] == ["sound"]
         # both fitting under the total: both sent, no warning
         lengths[str(sound)] = 12.0

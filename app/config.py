@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from app.logger import set_project
+
 CONFIG_VERSION = 1
 # workflow exit codes: 0 = did work, EXIT_REUSED = everything was already done
 # (nothing generated - the server records the run as succeeded with a
@@ -419,6 +421,10 @@ def load_season_config(root: Path, account: str, season: str) -> SeasonConfig:
     # validating here covers every workflow and server call site at once
     validate_name(account, "account")
     validate_season(season)
+    # everything logged from here on belongs to this project: the label rides
+    # on every record via the logger's ProjectFilter, so episode lines always
+    # say which project they belong to
+    set_project(f"{account}/{season}")
     path = root / account / season / "config.json"
     data = load_json(path)
     _check_version(data, path)

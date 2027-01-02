@@ -333,7 +333,10 @@ uv run socials serve          # open http://127.0.0.1:8000
 ```
 
 Accounts (project directories) whose name starts with `_` are hidden from the
-UI; start the server with `uv run socials serve --all` to show them too.
+UI. The topbar's hidden-projects filter button (next to the theme button)
+toggles them on or off at any time; its initial state follows the server's
+`uv run socials serve --all` startup flag, and an explicit toggle is
+remembered across reloads.
 
 All workspace runs go through a global work queue shared across every
 project, so run staging lives with the season while run execution lives in a

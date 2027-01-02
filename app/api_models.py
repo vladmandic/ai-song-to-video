@@ -209,6 +209,10 @@ class SeasonStatus(BaseModel):
 class HealthResponse(BaseModel):
     status: str = "ok"
     llm_reachable: bool = False
+    # the server's startup `--all` default for hidden (`_`-prefixed) projects:
+    # the topbar filter toggle starts pressed with this value; each listing
+    # request can override it per-request via its show_all query parameter
+    show_hidden: bool = False
 
 
 class MessageResponse(BaseModel):

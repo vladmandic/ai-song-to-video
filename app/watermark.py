@@ -202,7 +202,7 @@ def watermark_episode(
         return False
     image = dirs["base"] / cfg.watermark_image
     if not image.is_file():
-        log.warning("%s: watermark image missing: %s", episode, cfg.watermark_image)
+        log.warning("Watermark: episode='%s' watermark image missing file='%s'", episode, cfg.watermark_image)
         return False
     options = watermark_options(cfg)
     if not force and episode_watermarked(dirs, options, name):
@@ -218,7 +218,7 @@ def watermark_episode(
         # survives, the backup is the untouched source - copying the marked
         # raw would bake the current mark into the "original"
         if record and raw_sha == record.get("output_sha256") and premark.is_file():
-            log.warning("%s: provider backup missing; restoring it from the premark", episode)
+            log.warning("Watermark: episode='%s' provider backup missing; restoring it from the premark", episode)
             shutil.copyfile(premark, provider)
         else:
             shutil.copyfile(raw, provider)
@@ -263,10 +263,10 @@ def watermark_episode(
             + "\n",
             encoding="utf-8",
         )
-        log.info("%s: watermark burned from %s", episode, source.name)
+        log.info("Watermark: episode='%s' burned from='%s'", episode, source.name)
         return True
     except ffmpeg_tools.FfmpegError as exc:
-        log.error("%s: watermark burn failed: %s", episode, exc)
+        log.error("Watermark: episode='%s' burn failed error='%s'", episode, exc)
         return False
 
 
@@ -288,10 +288,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_season_config(Path(args.project_root), args.account, args.season)
     except ConfigError as exc:
-        log.error("%s", exc)
+        log.error("Watermark: %s", exc)
         return 1
     if not cfg.watermark_enabled:
-        log.info("watermark disabled for %s/%s; nothing to do", args.account, args.season)
+        log.info("Watermark: disabled; nothing to do")
         return 0
     dirs = season_dirs(Path(args.project_root), args.account, args.season)
     # the project-level ffmpeg path + codec settings apply process-wide, exactly
@@ -316,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     for episode in selected:
         if watermark_episode(cfg, dirs, episode, args.force):
             done += 1
-    log.info("watermarked %d episode(s)", done)
+    log.info("Watermark: watermarked episodes=%d", done)
     return 0
 
 

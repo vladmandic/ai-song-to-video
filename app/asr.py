@@ -48,16 +48,16 @@ def load_insight_genre(analysis_dir: Path) -> str:
     """Best-guess genre from insights.json; 'auto' when absent or unset."""
     path = analysis_dir / "insights.json"
     if not path.is_file():
-        log.info('no insights.json in dir="%s"; using genre "auto"', analysis_dir)
+        log.info("Asr: no insights.json in dir='%s'; using genre='auto'", analysis_dir)
         return "auto"
     try:
         insights = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
         # a corrupt/unreadable insights file must not abort the ASR workflow
-        log.warning('%s: invalid JSON (%s); using genre "auto"', path.name, exc)
+        log.warning("Asr: file='%s' invalid JSON error='%s'; using genre='auto'", path.name, exc)
         return "auto"
     if not isinstance(insights, dict):
-        log.warning('%s: not a JSON object; using genre "auto"', path.name)
+        log.warning("Asr: file='%s' not a JSON object; using genre='auto'", path.name)
         return "auto"
     genre = str(insights.get("genre", "") or "auto")
     return genre
@@ -118,10 +118,10 @@ def separate_stems(
     out_dir.mkdir(parents=True, exist_ok=True)
     todo = list(STEM_TYPES) if redo else missing_stems(out_dir, stem_name)
     if not todo:
-        log.info('skip stem separation (all stems exist): dir="%s"', out_dir)
+        log.info("Asr: skipping stem separation all stems exist dir='%s'", out_dir)
         return {stem: stem_path(out_dir, stem_name, stem) for stem in STEM_TYPES}
     log.info(
-        "demucs separating stems %s (device=%s, model first init may download weights)...",
+        "Asr: demucs separating stems='%s' device='%s'",
         ", ".join(todo),
         device,
     )
@@ -142,7 +142,7 @@ def separate_stems(
         target = stem_path(out_dir, stem_name, name)
         splitter.save(str(target), waveform, sr, mode=STEM_FORMAT)
         saved[name] = target
-        log.info('stem saved: file="%s" sample_rate=%d', target, sr)
+        log.info("Asr: stem saved file='%s' sample_rate=%d", target, sr)
     if not saved.get("vocals", Path()).is_file():
         msg = f"demucs produced no vocals stem; got {[s['type'] for s in result]}"
         raise ConfigError(msg)
@@ -267,7 +267,7 @@ def ensure_stem_waveforms(out_dir: Path, stem_name: str, stems: dict[str, Path])
         try:
             stem_waveform_png(wav, png, STEM_WAVEFORM_COLORS.get(name, "00e5ff"))
         except ffmpeg_tools.FfmpegError as exc:
-            log.warning('stem waveform failed: stem="%s" error=%s', name, exc)
+            log.warning("Asr: stem waveform failed stem='%s' error='%s'", name, exc)
 
 
 def transcribe(vocals: Path, output: Path, genre: str, device: str) -> dict[str, Any]:
@@ -276,14 +276,14 @@ def transcribe(vocals: Path, output: Path, genre: str, device: str) -> dict[str,
     from src.lyrics import LyricsExtract
 
     log.info(
-        "qwen3-asr transcribing (genre='%s'); first run downloads %s (~GBs)...",
+        "Asr: qwen3-asr transcribing genre='%s' model='%s'",
         genre,
         LyricsExtract.REPO_ASR,
     )
     extractor = LyricsExtract(device=torch.device(device), dtype=torch.float32)
     result = extractor(str(vocals), genre=genre)
     extractor.save(str(output), result)
-    log.info('lyrics saved: file="%s"', output)
+    log.info("Asr: lyrics saved file='%s'", output)
     return result
 
 
@@ -295,7 +295,7 @@ def align(vocals: Path, lyrics: Path, output: Path, device: str) -> Path:
     aligner = LyricsAlign(device=torch.device(device), dtype=torch.float32)
     result = aligner(str(vocals), str(lyrics))
     aligner.save(str(output), result)
-    log.info('aligned lyrics saved: file="%s"', output)
+    log.info("Asr: aligned lyrics saved file='%s'", output)
     return output
 
 
@@ -310,7 +310,7 @@ def release_local_llm(root: Path, step: str) -> None:
     try:
         project_cfg = config.load_project_config(root)
     except (ConfigError, OSError, ValueError) as exc:
-        log.warning("project config unreadable (%s); skipping the llm unload", exc)
+        log.warning("Asr: project config unreadable error='%s'; skipping the llm unload", exc)
         return
     llm_tools.unload_if_local(project_cfg.llm, step)
 
@@ -341,7 +341,7 @@ def run_asr(args: argparse.Namespace) -> int:
     # unresolvable ptxas surfaces as a bare "Cannot find ptxas" mid-inference
     cuda_tools.prepare("asr")
     device = detect_device(args.device)
-    log.info("asr device: %s", device)
+    log.info("Asr: device='%s'", device)
 
     try:
         # fail fast with a friendly message, not a traceback
@@ -376,7 +376,7 @@ def run_asr(args: argparse.Namespace) -> int:
         release_local_llm(root, "the asr step")
     if not lyrics.is_file() or args.force or not fresh:
         if lyrics.is_file() and not fresh:
-            log.info("song changed since the cached asr run; re-running")
+            log.info("Asr: song changed since the cached asr run; re-running")
         did_work = True
         # a swapped song must re-separate even when every stem name still
         # exists: otherwise the OLD song's stems would be transcribed and
@@ -397,7 +397,7 @@ def run_asr(args: argparse.Namespace) -> int:
         progress.report(done, steps, "lyrics")
         (dirs["asr"] / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
     else:
-        log.info('skip asr (lyrics exist): file="%s"', lyrics)
+        log.info("Asr: skipping asr lyrics exist file='%s'", lyrics)
         done += 2
         progress.report(done, steps, "asr cached")
         vocals = stems["vocals"] if stems else stem_path(dirs["asr"], stem, "vocals")
@@ -421,7 +421,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run_asr(args)
     except (ConfigError, ffmpeg_tools.FfmpegError) as exc:
-        log.error("%s", exc)
+        log.error("Asr: %s", exc)
         return 1
 
 

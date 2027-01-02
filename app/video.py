@@ -35,7 +35,7 @@ from app import ffmpeg as ffmpeg_tools
 from app import llm as llm_tools
 from app.analyze_image import find_char_images
 from app.config import ConfigError, load_season_config, season_dirs
-from app.logger import log
+from app.logger import log, set_project
 
 PREVIEW_EPISODE = "e01"
 PREVIEW_QUALITY = "480p"
@@ -174,7 +174,7 @@ def clamp_duration(episode_duration: float) -> int:
         # silent truncation used to strand the tail of long episodes without a
         # trace: surface the cap whenever it actually bites
         log.info(
-            "episode duration clamped: %ds -> %ds (supported %d..%ds)",
+            "Video: episode duration clamped requested=%ds clamped=%ds supported=%d..%ds",
             requested,
             clamped,
             DURATION_MIN,
@@ -308,7 +308,7 @@ def build_audio_references(
     for ref_name, _path, duration in clips:
         if duration > AUDIO_TOTAL_MAX_SECONDS:
             log.warning(
-                "audio reference @%s is %.1fs; the provider caps every audio reference clip at %.0fs (attempting anyway)",
+                "Video: audio reference='%s' duration=%.1fs provider cap=%.0fs attempting anyway",
                 ref_name,
                 duration,
                 AUDIO_TOTAL_MAX_SECONDS,
@@ -317,10 +317,7 @@ def build_audio_references(
     if total > AUDIO_TOTAL_MAX_SECONDS:
         detail = ", ".join(f"@{name} {duration:.1f}s" for name, _path, duration in clips)
         log.warning(
-            "audio references total %.1fs (%s); the provider caps all audio "
-            "references at %.0fs combined - attempting anyway; the provider may "
-            "reject with 400017 (use shorter episodes or drop "
-            "--ref-vocals/--ref-audio if it does)",
+            "Video: audio references total=%.1fs detail='%s' provider cap=%.0fs attempting anyway",
             total,
             detail,
             AUDIO_TOTAL_MAX_SECONDS,
@@ -592,7 +589,7 @@ def backfill_wire_responses(dirs: dict[str, Path], season: str) -> Manifest:
         config.save_json(path, payload)
         entry.wire_response = name
         changed = True
-        log.info("%s: backfilled wire response %s", episode, name)
+        log.info("Video: episode='%s' backfilled wire response='%s'", episode, name)
     if changed:
         save_manifest(dirs, manifest)
     return manifest
@@ -757,7 +754,7 @@ def _submit_with_refs(
                 raise
             wait = min(delay, SUBMIT_RETRY_MAX_DELAY) + random.uniform(0.0, delay * 0.25)
             log.warning(
-                "provider busy (%.100s); waiting %.0fs before retry (%d/%d)",
+                "Video: provider busy error='%.100s' waiting=%.0fs attempt=%d/%d",
                 exc,
                 wait,
                 attempt,
@@ -808,7 +805,7 @@ def submit_episode(
         # provider errors can embed the whole request (the base64 data URI is
         # megabytes); keep only the error type and message head.
         log.warning(
-            "data-URI reference rejected (%s: %.120s); retrying with an uploaded reference",
+            "Video: data-URI reference rejected error='%s: %.120s'; retrying with uploaded reference",
             type(exc).__name__,
             str(exc),
         )
@@ -838,7 +835,7 @@ def find_segment(audio_dir: Path, episode: str, episodes: list[dict[str, Any]]) 
             candidate = audio_dir / name
             if candidate.is_file():
                 return candidate
-            log.warning('episode=%s segment missing: file="%s"', episode, candidate)
+            log.warning("Video: episode='%s' segment missing file='%s'", episode, candidate)
             return None
     # fall back to the eNN- prefix glob when episodes.json lacks the file
     matches = sorted(audio_dir.glob(f"{episode}-*.mp3"))
@@ -882,7 +879,7 @@ def plan_jobs(
         sha_source = prompt_dir / f"{cfg.season}-{episode}.txt"
         if not sha_source.is_file():
             failures += 1
-            log.error("%s: no prompt file %s", episode, sha_source.name)
+            log.error("Video: episode='%s' no prompt file='%s'", episode, sha_source.name)
             continue
         sha = prompt_sha256(sha_source)
         # a 480p preview doesn't count as the final render; regenerate on the
@@ -892,7 +889,7 @@ def plan_jobs(
         # empty) must also regenerate, not skip
         missing_render = entry.status == "completed" and not entry_is_current(entry, sha, dirs)
         if not force and not preview_stale and not missing_render and (entry_is_current(entry, sha, dirs) or not needs_generation(entry, sha)):
-            log.info("%s: up to date (skip)", episode)
+            log.info("Video: episode='%s' up to date (skip)", episode)
             continue
         jobs.append(EpisodeJob(episode, sha_source, force=force or preview_stale or missing_render))
     return jobs, failures
@@ -956,7 +953,7 @@ def run_episode(
                 dirs["asr"],
             )
         else:
-            log.warning("%s: no numeric start/end; using the full vocals stem", episode)
+            log.warning("Video: episode='%s' no numeric start/end; using the full vocals stem", episode)
             vocal_clip = vocals
 
     # an earlier run may have generated this episode but died before marking
@@ -968,7 +965,7 @@ def run_episode(
         entry.file = raw_path.name
         entry.status = "completed"
         entry.finished_at = _iso_now()
-        log.info("%s: adopting raw render from an interrupted run", episode)
+        log.info("Video: episode='%s' adopting raw render from an interrupted run", episode)
 
     if (force or stale) and not adopt_raw:
         entry.status = "pending"
@@ -977,7 +974,7 @@ def run_episode(
         # gracefully.
         ref_path = segment if ref_audio else None
         if ref_audio and ref_path is None:
-            log.warning("%s: ref audio requested but no segment exists", episode)
+            log.warning("Video: episode='%s' ref audio requested but no segment exists", episode)
         try:
             # capture first so the manifest names the request even on failure;
             # it shares build_audio_references, so an over-budget audio
@@ -995,13 +992,14 @@ def run_episode(
                 ref_path,
                 vocal_clip,
             )
+            generation_start = time.monotonic()
             response = submit_episode(adapter, cfg, body, char_image, duration, quality, ref_path, vocal_clip)
         # provider exceptions are per-episode failures
         # pylint: disable-next=broad-exception-caught
         except Exception as exc:
             entry.status = "failed"
             entry.error = str(exc)
-            log.error("%s: generation failed: %s", episode, exc)
+            log.error("Video: episode='%s' generation failed error='%s'", episode, exc)
             save_manifest(dirs, manifest)
             return False
         entry.request_id = response.request_id
@@ -1014,7 +1012,7 @@ def run_episode(
         if response.status != "completed" or not response.bytes:
             entry.status = "failed"
             entry.error = response.error_summary() if not response.bytes else "provider status: " + str(response.status)
-            log.error("%s: %s", episode, entry.error)
+            log.error("Video: episode='%s' error='%s'", episode, entry.error)
             save_manifest(dirs, manifest)
             return False
         raw_name = video_name(cfg, episode)
@@ -1024,8 +1022,9 @@ def run_episode(
         entry.finished_at = _iso_now()
         entry.preview = preview  # reflect the quality mode used for this render
         log.info(
-            "%s: generated (id=%s credits=%s estimate=%.0f); ref strategy=%s",
+            "Video: episode='%s' time=%.3f generated id='%s' credits=%s estimate=%.0f ref strategy='%s'",
             episode,
+            time.monotonic() - generation_start,
             entry.request_id,
             entry.credits,
             entry.credits if entry.credits is not None else 1.0,
@@ -1090,7 +1089,7 @@ def run_local_episode(
         entry.file = raw_path.name
         entry.status = "completed"
         entry.finished_at = _iso_now()
-        log.info("%s: adopting raw render from an interrupted run", episode)
+        log.info("Video: episode='%s' adopting raw render from an interrupted run", episode)
         save_manifest(dirs, manifest)
         return True
 
@@ -1106,6 +1105,7 @@ def run_local_episode(
         entry.wire_response = ""
         entry.wire_request = f"{cfg.season}-{episode}.request.json"
         request_path = dirs["video"] / entry.wire_request
+        generation_start = time.monotonic()
         try:
             if serve is not None:
                 # serve sub-mode: submit this episode as an HTTP job
@@ -1124,20 +1124,20 @@ def run_local_episode(
         except Exception as exc:
             entry.status = "failed"
             entry.error = str(exc)
-            log.error("%s: local render failed: %s", episode, exc)
+            log.error("Video: episode='%s' local render failed error='%s'", episode, exc)
             save_manifest(dirs, manifest)
             return False
         if not raw_path.is_file():
             entry.status = "failed"
             entry.error = f"tela exited 0 but wrote no output: {raw_path.name}"
-            log.error("%s: %s", episode, entry.error)
+            log.error("Video: episode='%s' error='%s'", episode, entry.error)
             save_manifest(dirs, manifest)
             return False
         entry.file = raw_path.name
         entry.status = "completed"
         entry.finished_at = _iso_now()
         entry.preview = preview
-        log.info("%s: generated locally (tela)", episode)
+        log.info("Video: episode='%s' time=%.3f generated locally (tela)", episode, time.monotonic() - generation_start)
     save_manifest(dirs, manifest)
     return entry.status == "completed"
 
@@ -1210,7 +1210,7 @@ def video(
     if preview and selected:
         raise ConfigError("--preview and --episodes conflict (preview always targets e01)")
     if preview:
-        log.info("preview mode: %s only at %s", PREVIEW_EPISODE, PREVIEW_QUALITY)
+        log.info("Video: preview mode episode='%s' quality='%s'", PREVIEW_EPISODE, PREVIEW_QUALITY)
         targets = [PREVIEW_EPISODE]
 
     # one progress step per target episode; up-to-date skips and failures
@@ -1224,11 +1224,11 @@ def video(
     manifest = load_manifest(dirs)
     vocals = None if (story or local) else (find_vocals_stem(dirs, Path(cfg.song_file).stem) if ref_vocals else None)
     if ref_vocals and not story and not local and vocals is None:
-        log.info("ref-vocals requested but no vocals stem found (run asr first); skipping")
+        log.info("Video: ref-vocals requested but no vocals stem found; run asr first; skipping")
     if local and ref_audio_on:
         # ref-vocals defaults on, so keying this off it would log on every
         # single local run regardless of what the user asked for
-        log.info("local backend: reference-audio options do not apply (tela generates its own audio); ignored")
+        log.info("Video: local backend reference-audio options do not apply; ignored")
 
     client_pkg: Any = None
     if not local:
@@ -1272,13 +1272,12 @@ def video(
         # local backend renders on a single GPU: one episode at a time
         workers = 1 if local else min(MAX_WORKERS, len(jobs))
         if local:
-            log.info("rendering %d episode(s) locally with tela (serial)", len(jobs))
+            log.info("Video: rendering episodes=%d locally with tela (serial)", len(jobs))
         else:
             log.info(
-                "generating %d episode(s) in parallel (%d worker%s)",
+                "Video: generating episodes=%d in parallel workers=%d",
                 len(jobs),
                 workers,
-                "" if workers == 1 else "s",
             )
 
         # serve sub-mode (the local default): boot one `tela serve` daemon for
@@ -1305,6 +1304,9 @@ def video(
             # reached the UI - the bar sat at 0/N for the whole video workflow.
             if run_id is not None:
                 threading.current_thread().name = f"run-{run_id}"
+            # pool threads start with a fresh context: re-tag the project so
+            # every log line from this worker says which project it renders
+            set_project(f"{cfg.account}/{cfg.season}")
             # cancelled run: skip the generator call, count the episode as done
             if _aborting():
                 with done_lock:
@@ -1359,7 +1361,7 @@ def video(
             # pylint: disable-next=broad-exception-caught
             except Exception as exc:
                 manifest.entry(job.episode).error = str(exc)
-                log.error("%s: unexpected failure: %s", job.episode, exc, exc_info=True)
+                log.error("Video: episode='%s' unexpected failure error='%s'", job.episode, exc, exc_info=True)
                 save_manifest(dirs, manifest)
             finally:
                 with done_lock:
@@ -1379,15 +1381,15 @@ def video(
     if _aborting():
         # an aborted run is not a failure: the server already recorded the
         # cancellation, and the provider work stopped at the next checkpoint
-        log.info("video run cancelled; generation stopped")
+        log.info("Video: run cancelled; generation stopped")
         return 0
     if failures:
-        log.error("%d of %d episode(s) failed", failures, len(targets))
+        log.error("Video: failed episodes=%d/%d", failures, len(targets))
         return 1
     if not jobs:
         # every episode was already up to date: nothing was rendered
         return config.EXIT_REUSED
-    log.info("generation done; run the finalize step to mux/compress/concat")
+    log.info("Video: generation done; run finalize to mux/compress/concat")
     return 0
 
 
@@ -1425,12 +1427,12 @@ def maybe_concat_full(
         if part.is_file():
             parts.append(part)
         else:
-            log.warning('skip concat: episode=%s missing video="%s"', ep, name)
+            log.warning("Video: skipping concat episode='%s' missing video='%s'", ep, name)
     if len(parts) < len(episodes):
         return False
     fresh_sources = [*parts, song] if song is not None and song.is_file() else parts
     if full.is_file() and not force and full.stat().st_mtime >= _latest_mtime(fresh_sources):
-        log.info('full video up to date: video="%s" (skip)', full.name)
+        log.info("Video: full video up to date video='%s'", full.name)
         return False
     try:
         ffmpeg_tools.concat_videos(parts, full)
@@ -1440,7 +1442,7 @@ def maybe_concat_full(
         # a fresh-but-unoverlaid full would pass the next run's mtime freshness
         # check, so the failed song overlay would never be retried
         full.unlink(missing_ok=True)
-        log.warning('full video build failed: video="%s" error=%s', full.name, exc)
+        log.warning("Video: full video build failed video='%s' error='%s'", full.name, exc)
     return True
 
 
@@ -1451,12 +1453,12 @@ def overlay_song_audio(full: Path, song: Path) -> None:
     to the video length (episode videos are provider-capped, shorter than the song).
     """
     if not song.is_file():
-        log.warning('full video keeps episode audio: song missing,"%s"', song.name)
+        log.warning("Video: full video keeps episode audio song missing file='%s'", song.name)
         return
     tmp = full.with_name(full.name + ".song.mp4")
     ffmpeg_tools.mux_audio(full, song, tmp)
     tmp.replace(full)
-    log.info('full video audio: video="%s" song="%s"', full.name, song.name)
+    log.info("Video: full video audio video='%s' song='%s'", full.name, song.name)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1496,7 +1498,7 @@ def main(argv: list[str] | None = None) -> int:
             ref_vocals=bool(args.ref_vocals),
         )
     except (ConfigError, ffmpeg_tools.FfmpegError, ValueError) as exc:
-        log.error("%s", exc)
+        log.error("Video: %s", exc)
         return 1
 
 

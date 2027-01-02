@@ -202,7 +202,7 @@ def _measured_section(analysis_dir: Path, song: Path, total: float, tags: dict[s
     try:
         cuts = detect_audio_cuts(song)
     except subprocess.SubprocessError as exc:
-        log.warning('onset detection failed: audio="%s" error=%s', song.name, exc)
+        log.warning("Audio: onset detection failed audio='%s' error='%s'", song.name, exc)
         cuts = []
     if cuts and total > 0:
         measured["onsets"] = {
@@ -213,7 +213,7 @@ def _measured_section(analysis_dir: Path, song: Path, total: float, tags: dict[s
     try:
         music_data = music.analyze_song(song)
     except (subprocess.SubprocessError, ValueError) as exc:
-        log.warning('music analysis failed: audio="%s" error=%s', song.name, exc)
+        log.warning("Audio: music analysis failed audio='%s' error='%s'", song.name, exc)
         music_data = None
     if music_data:
         measured["music"] = music_data
@@ -239,7 +239,7 @@ def _log_insights(insights: dict[str, Any]) -> None:
     """Log what the LLM concluded from the audio so the run stays transparent."""
     # long free-text values go in quotes so field boundaries are unambiguous
     log.info(
-        "insights: genre='%s' mood='%s' key='%s' tempo=%sbpm energy=%s",
+        "Audio: insights genre='%s' mood='%s' key='%s' tempo=%sbpm energy='%s'",
         insights.get("genre", "?"),
         insights.get("mood", "?"),
         insights.get("key", "?"),
@@ -249,7 +249,7 @@ def _log_insights(insights: dict[str, Any]) -> None:
     vocals = insights.get("vocals")
     if isinstance(vocals, dict):
         log.info(
-            'insights: vocals present=%s style="%s" time_signature="%s" mix="%s"',
+            "Audio: insights vocals present=%s style='%s' time_signature='%s' mix='%s'",
             vocals.get("present"),
             vocals.get("style", ""),
             insights.get("time_signature", "?"),
@@ -257,18 +257,18 @@ def _log_insights(insights: dict[str, Any]) -> None:
         )
     instrumentation = insights.get("instrumentation")
     if isinstance(instrumentation, list) and instrumentation:
-        log.info("insights: instrumentation: %s", ", ".join(instrumentation))
+        log.info("Audio: insights instrumentation='%s'", ", ".join(instrumentation))
     measured = insights.get("measured")
     if isinstance(measured, dict):
         onsets = measured.get("onsets")
         if isinstance(onsets, dict):
-            log.info("measured: onsets=%s (%s/min)", onsets.get("count"), onsets.get("per_minute"))
+            log.info("Audio: measured onsets=%s per_minute=%s", onsets.get("count"), onsets.get("per_minute"))
         music_data = measured.get("music")
         if isinstance(music_data, dict):
             key = music_data.get("key")
             if isinstance(key, dict):
                 log.info(
-                    "measured: key=%s %s (salience %s; runner-up '%s' %s)",
+                    "Audio: measured key='%s' scale='%s' salience=%s runner_up='%s' runner_up_salience=%s",
                     key.get("note"),
                     key.get("scale"),
                     key.get("salience"),
@@ -278,13 +278,13 @@ def _log_insights(insights: dict[str, Any]) -> None:
             bass = music_data.get("bass")
             if isinstance(bass, list) and bass:
                 pcs = sorted({str(item.get("pitch_class")) for item in bass if isinstance(item, dict)})
-                log.info("measured: bass pitch classes: %s", ", ".join(pcs))
+                log.info("Audio: measured bass pitch classes='%s'", ", ".join(pcs))
     sections = insights.get("sections")
     if isinstance(sections, list):
         for section in sections:
             if isinstance(section, dict):
                 log.info(
-                    'section start=%s end=%s label="%s"',
+                    "Audio: section start=%s end=%s label='%s'",
                     _fmt_mmss(section.get("start")),
                     _fmt_mmss(section.get("end")),
                     section.get("label", "?"),
@@ -440,13 +440,13 @@ def _cut_points(cfg: Any, dirs: dict[str, Path], song: Path, video_only: bool = 
             # Exception, not a SubprocessError), and the docstring promises an
             # undecodable video degrades instead of killing the whole run
             log.warning(
-                'scene detection failed: video="%s" error=%s stderr="%s"',
+                "Audio: scene detection failed video='%s' error='%s' stderr='%s'",
                 video_src.name,
                 exc,
                 (getattr(exc, "stderr", "") or "").strip()[-200:],
             )
         if cuts:
-            log.info('scene cuts detected: video="%s" count=%d', video_src.name, len(cuts))
+            log.info("Audio: scene cuts detected video='%s' count=%d", video_src.name, len(cuts))
     if not video_only:
         try:
             # merge with audio onsets: scene cuts stay sparse, onsets supply the
@@ -454,7 +454,7 @@ def _cut_points(cfg: Any, dirs: dict[str, Path], song: Path, video_only: bool = 
             cuts.extend(sorted(set(detect_audio_cuts(song))))
         except subprocess.SubprocessError as exc:
             log.warning(
-                'onset detection failed: audio="%s" error=%s stderr="%s"',
+                "Audio: onset detection failed audio='%s' error='%s' stderr='%s'",
                 song.name,
                 exc,
                 (getattr(exc, "stderr", "") or "").strip()[-200:],
@@ -466,9 +466,9 @@ def _cut_points(cfg: Any, dirs: dict[str, Path], song: Path, video_only: bool = 
         if grid:
             beats = [float(b) for b in (grid.get("beats") or [])]
             cuts.extend(beats)
-            log.info("madmom: merged %d beats into cut points", len(beats))
+            log.info("Audio: madmom merged beats=%d into cut points", len(beats))
     cuts = sorted(set(cuts))
-    log.info("cut points: count=%d", len(cuts))
+    log.info("Audio: cut points count=%d", len(cuts))
     return cuts
 
 
@@ -489,11 +489,11 @@ def _open_first_episode(cut_points: list[float], spans: list[tuple[float, float]
         return
     if end - 0.0 > 1.5 * target_duration:
         log.info(
-            "first episode kept start=%s: opening at 0 would exceed duration tolerance",
+            "Audio: first episode kept start='%s' opening at 0 would exceed duration tolerance",
             _fmt_mmss(start),
         )
         return
-    log.info("first episode extended to track start: start=%s -> 00:00.00", _fmt_mmss(start))
+    log.info("Audio: first episode extended start='%s' to 00:00.00", _fmt_mmss(start))
     spans[0] = (0.0, end)
 
 
@@ -538,7 +538,7 @@ def tile_episodes(cut_points: list[float], count: int, target_duration: float, t
         else:
             # per-boundary chatter stays at DEBUG: with ~20+ episodes it is a
             # wall of near-identical lines; the saved episodes.json is the record
-            log.debug("snapped boundary=%s -> %s (cut point)", _fmt_mmss(ideal), _fmt_mmss(cut))
+            log.debug("Audio: snapped boundary='%s' to='%s' kind='cut point'", _fmt_mmss(ideal), _fmt_mmss(cut))
             bounds.append(cut)
         prev = bounds[-1]
     return [(0.0, bounds[0]), *itertools.pairwise(bounds), (bounds[-1], total)]
@@ -581,7 +581,7 @@ def snap_to_beats(
             prev_end = end
             continue
         log.debug(
-            "snapped start=%s -> %s (%s)",
+            "Audio: snapped start='%s' to='%s' kind='%s'",
             _fmt_mmss(start),
             _fmt_mmss(cut),
             "bar boundary" if use_bars and bars else "beat",
@@ -604,7 +604,7 @@ def load_madmom_beats(dirs: dict[str, Path], song: Path) -> dict[str, Any]:
         return {}
     data = _madmom_load(path)
     if data is None:
-        log.warning('madmom artifact "%s" failed validation; ignoring', path.name)
+        log.warning("Audio: madmom artifact='%s' failed validation; ignoring", path.name)
         return {}
     return data
 
@@ -634,7 +634,7 @@ def snap_to_cuts(cut_points: list[float], spans: list[tuple[float, float]], targ
             if cut is None or abs(candidate - start) < abs(cut - start):
                 cut = candidate
         if cut is not None:
-            log.debug("snapped start=%s -> %s (cut point)", _fmt_mmss(start), _fmt_mmss(cut))
+            log.debug("Audio: snapped start='%s' to='%s' kind='cut point'", _fmt_mmss(start), _fmt_mmss(cut))
         result.append((cut if cut is not None else start, end))
         prev_end = end
     return result
@@ -671,10 +671,10 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     project = config.load_project_config(root)
     llm = project.llm
     total = ffmpeg_tools.probe_duration(media)
-    log.info('song: audio="%s" duration=%.1fs', media.name, total)
+    log.info("Audio: song file='%s' duration=%.1fs", media.name, total)
     tags = ffmpeg_tools.probe_tags(song)
     if tags:
-        log.info("song tags: %s", ", ".join(f"{k}='{v}'" for k, v in tags.items()))
+        log.info("Audio: song tags='%s'", ", ".join(f"{k}='{v}'" for k, v in tags.items()))
 
     insights_path = dirs["analysis"] / "insights.json"
     fresh = _analysis_is_fresh(dirs["analysis"], song, force)
@@ -685,7 +685,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
     progress.begin(steps, "song analysis")
 
     if fresh:
-        log.info('reusing insights="%s" (song sha matches)', insights_path.name)
+        log.info("Audio: reusing insights='%s' song sha matches", insights_path.name)
         insights = _load_json_object(insights_path)
         done += 1
         progress.report(done, steps, "measurements cached")
@@ -693,24 +693,24 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
             insights["measured"] = _measured_section(dirs["analysis"], song, total, tags)
             config.save_json(insights_path, insights)
             did_work = True
-            log.info('backfilled measured section into "%s"', insights_path.name)
+            log.info("Audio: backfilled measured section into='%s'", insights_path.name)
         measured = insights.get("measured")
         if isinstance(measured, dict) and "music" not in measured:
             try:
                 music_data = music.analyze_song(song)
             except (subprocess.SubprocessError, ValueError) as exc:
-                log.warning('music analysis failed: audio="%s" error=%s', song.name, exc)
+                log.warning("Audio: music analysis failed audio='%s' error='%s'", song.name, exc)
                 music_data = None
             if music_data:
                 measured["music"] = music_data
                 config.save_json(insights_path, insights)
                 did_work = True
-                log.info('backfilled measured.music into "%s"', insights_path.name)
+                log.info("Audio: backfilled measured.music into='%s'", insights_path.name)
         _log_insights(insights)
     else:
         did_work = True
         if not _analysis_is_fresh(dirs["analysis"], song, force=False) and (dirs["analysis"] / "insights.json").is_file():
-            log.info("song changed since last analysis; regenerating")
+            log.info("Audio: song changed since last analysis; regenerating")
         analysis = dirs["analysis"]
         ffmpeg_tools.spectrogram(song, analysis / "spec_full.png")
         ffmpeg_tools.waveform(song, analysis / "wave.png")
@@ -766,7 +766,7 @@ def analyze(root: Path, account: str, season: str, force: bool) -> int:
         insights["measured"] = _measured_section(analysis, song, total, tags)
         config.save_json(insights_path, insights)
         (dirs["analysis"] / SONG_SHA_NAME).write_text(song_sha(song) + "\n", encoding="utf-8")
-        log.info('insights saved: file="%s"', insights_path)
+        log.info("Audio: insights saved file='%s'", insights_path)
         _log_insights(insights)
     done += 1
     progress.report(done, steps, "insights")
@@ -816,7 +816,7 @@ def _beat_snap(cfg: Any, spans: list[tuple[float, float]], grid: dict[str, Any])
     usable_bars = len(bars) >= 4 and beats_per_bar in (2, 3, 4, 6, 9, 12) and bar_length > 0 and expected_bar > 0 and abs(bar_length - expected_bar) <= 0.05 and len(bars) < len(beats)
     spans, snaps = snap_to_beats(spans, cfg.episode_duration, beats, bars, use_bars=usable_bars)
     if snaps:
-        log.info("madmom: snapped %d episode start(s) onto the beat grid", snaps)
+        log.info("Audio: madmom snapped episode starts=%d onto the beat grid", snaps)
     return spans
 
 
@@ -855,7 +855,7 @@ def _load_or_request_episodes(
     (re-tiled, re-snapped, or LLM-selected - a pure reuse returns False)."""
     episodes_path = dirs["analysis"] / "episodes.json"
     if fresh and episodes_path.is_file() and not force:
-        log.info('reusing episodes="%s"', episodes_path.name)
+        log.info("Audio: reusing episodes='%s'", episodes_path.name)
         existing = _load_json_object(episodes_path).get("episodes")
         if isinstance(existing, list) and existing and all(isinstance(entry, dict) and _usable_episode(entry) for entry in existing):
             # every stored entry carries a valid id + numeric span, so the
@@ -894,14 +894,14 @@ def _load_or_request_episodes(
             for entry in existing:
                 if isinstance(entry, dict):
                     log.info(
-                        'segment id=%s start=%s end=%s file="%s"',
+                        "Audio: segment id='%s' start=%s end=%s file='%s'",
                         entry.get("id", "?"),
                         _fmt_mmss(entry.get("start", 0.0)),
                         _fmt_mmss(entry.get("end", 0.0)),
                         entry.get("file", "?"),
                     )
             return existing, changed
-        log.warning("%s: unusable entries; re-requesting", episodes_path.name)
+        log.warning("Audio: file='%s' unusable entries; re-requesting", episodes_path.name)
     if getattr(cfg, "auto_episodes", False):
         # auto seasons tile the whole track deterministically: no LLM episode
         # selection, boundaries snapped to cut points, full start-to-end coverage
@@ -945,7 +945,7 @@ def _entries_from_spans(dirs: dict[str, Path], spans: list[tuple[float, float]],
         entry = {"id": ep, "start": start, "end": end, "file": out.name, "timecode": tc}
         entries.append(entry)
         log.info(
-            'segment id=%s start=%s end=%s file="%s" timecode=%s',
+            "Audio: segment id='%s' start=%s end=%s file='%s' timecode='%s'",
             ep,
             _fmt_mmss(start),
             _fmt_mmss(end),
@@ -957,7 +957,7 @@ def _entries_from_spans(dirs: dict[str, Path], spans: list[tuple[float, float]],
     # copy); includes the video counterparts cut alongside the audio segments
     config.save_json(episodes_path, {"version": config.CONFIG_VERSION, "episodes": entries})
     _prune_stale_segments(dirs, entries)
-    log.info('episodes saved: file="%s"', episodes_path)
+    log.info("Audio: episodes saved file='%s'", episodes_path)
     return entries
 
 
@@ -971,7 +971,7 @@ def _prune_stale_segments(dirs: dict[str, Path], entries: list[dict[str, Any]]) 
         for stale in dirs["audio"].glob(pattern):
             if stale.name not in keep:
                 stale.unlink()
-                log.info('pruned stale segment file="%s"', stale.name)
+                log.info("Audio: pruned stale segment='%s'", stale.name)
 
 
 def _resnap_cleanup(cfg: Any, dirs: dict[str, Path], song: Path, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -984,9 +984,9 @@ def _resnap_cleanup(cfg: Any, dirs: dict[str, Path], song: Path, entries: list[d
             continue
         try:
             ffmpeg_tools.extract_segment(song, out, start, end)
-            log.info('extracted file="%s" duration=%.1fs', out.name, end - start)
+            log.info("Audio: extracted file='%s' duration=%.1fs", out.name, end - start)
         except (ffmpeg_tools.FfmpegError, OSError) as exc:
-            log.warning('extract failed file="%s" error=%s', out.name, exc)
+            log.warning("Audio: extract failed file='%s' error='%s'", out.name, exc)
     video_src = dirs["audio"] / cfg.video_file if getattr(cfg, "video_file", "") else None
     if video_src is not None and video_src.is_file():
         for entry in entries:
@@ -996,9 +996,9 @@ def _resnap_cleanup(cfg: Any, dirs: dict[str, Path], song: Path, entries: list[d
                 continue
             try:
                 ffmpeg_tools.extract_video_segment(video_src, video_out, start, end)
-                log.info('extracted video file="%s"', video_out.name)
+                log.info("Audio: extracted video file='%s'", video_out.name)
             except (ffmpeg_tools.FfmpegError, OSError) as exc:
-                log.warning('video extract failed file="%s" error=%s', video_out.name, exc)
+                log.warning("Audio: video extract failed file='%s' error='%s'", video_out.name, exc)
     _prune_stale_segments(dirs, entries)
     return entries
 
@@ -1009,34 +1009,34 @@ def _extract_episodes(cfg: Any, dirs: dict[str, Path], song: Path, entries: list
     # alongside the audio segments (same spans, same eNN-... name, .mp4)
     video_src = dirs["audio"] / cfg.video_file if getattr(cfg, "video_file", "") else None
     if video_src is not None and not video_src.is_file():
-        log.warning('episode video missing: video="%s"; skipping video segments', video_src)
+        log.warning("Audio: episode video missing video='%s'; skipping video segments", video_src)
         video_src = None
     extracted = 0
     for entry in entries:
         start, end = float(entry["start"]), float(entry["end"])
         out = dirs["audio"] / entry["file"]
         if out.is_file():
-            log.info('skip existing file="%s"', out.name)
+            log.info("Audio: skipping existing file='%s'", out.name)
         else:
             ffmpeg_tools.extract_segment(song, out, start, end)
             actual = ffmpeg_tools.probe_duration(out)
             if abs(actual - (end - start)) > DRIFT_WARN_SECONDS:
                 log.warning(
-                    'file="%s": stream-copy drift: actual=%.1fs requested=%.1fs',
+                    "Audio: file='%s' stream-copy drift actual=%.1fs requested=%.1fs",
                     out.name,
                     actual,
                     end - start,
                 )
-            log.info('extracted file="%s" duration=%.1fs', out.name, actual)
+            log.info("Audio: extracted file='%s' duration=%.1fs", out.name, actual)
             extracted += 1
         if video_src is None:
             continue
         video_out = out.with_suffix(".mp4")
         if video_out.is_file():
-            log.info('skip existing file="%s"', video_out.name)
+            log.info("Audio: skipping existing file='%s'", video_out.name)
             continue
         ffmpeg_tools.extract_video_segment(video_src, video_out, start, end)
-        log.info('extracted video file="%s"', video_out.name)
+        log.info("Audio: extracted video file='%s'", video_out.name)
         extracted += 1
     return extracted
 
@@ -1055,7 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return analyze(Path(args.project_root), args.account, config.validate_season(args.season), args.force)
     except (ConfigError, ffmpeg_tools.FfmpegError, llm_tools.LlmError) as exc:
-        log.error("%s", exc)
+        log.error("Audio: %s", exc)
         return 1
 
 

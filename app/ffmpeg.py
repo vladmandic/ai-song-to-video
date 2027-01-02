@@ -87,7 +87,7 @@ def set_tool_path(path: str) -> None:
     _FFMPEG_PATH = None
     _FFPROBE_PATH = None
     _ENCODER_CACHE.clear()  # the new binary may carry different encoders
-    log.info("ffmpeg override: %s", _TOOL_OVERRIDE or "(none, PATH lookup)")
+    log.info("FFmpeg: override='%s'", _TOOL_OVERRIDE or "(none, PATH lookup)")
 
 
 def reset_tool_cache() -> None:
@@ -125,7 +125,7 @@ def _ffmpeg() -> str:
         raise FfmpegError(f"ffmpeg binary not found: {found}")
     _FFMPEG_PATH = found
     banner = _version_line(found)
-    log.info("ffmpeg located: %s%s", _FFMPEG_PATH, f" | {banner}" if banner else "")
+    log.info("FFmpeg: located path='%s'%s", _FFMPEG_PATH, f" version='{banner}'" if banner else "")
     return _FFMPEG_PATH
 
 
@@ -187,7 +187,7 @@ def run_full(
     if proc.returncode != 0:
         if proc.stderr and not quiet:
             log.error(
-                "ffmpeg failed: '%s'\n%s",
+                "FFmpeg: command failed cmd='%s'\n%s",
                 _log_cmd(args),
                 proc.stderr.strip(),
             )
@@ -196,7 +196,7 @@ def run_full(
     # no-summary callers emit a single result line themselves after parsing;
     # only the command fallback would double-log here
     if summary:
-        log.info("ffmpeg: %s", summary)
+        log.info("FFmpeg: %s", summary)
     return proc
 
 
@@ -238,7 +238,7 @@ def detect_crop(src: Path, filterchain: str, fallback: str, limit: int = 24) -> 
     proc = run_full(args, summary=f"cropdetect pass on {src.name}")
     matches = _CROPDETECT_RE.findall(proc.stderr)
     if not matches:
-        log.warning('cropdetect found no region for "%s"; using fallback', src.name)
+        log.warning("FFmpeg: cropdetect found no region for='%s'; using fallback", src.name)
         return fallback
     w, h, x, y = matches[-1]
     return f"{w}:{h}:{x}:{y}"
@@ -264,7 +264,7 @@ def probe_duration(path: Path) -> float:
     except (KeyError, ValueError) as exc:
         msg = f"could not read duration of {path}: {exc}"
         raise FfmpegError(msg) from exc
-    log.info('ffmpeg: probe duration audio="%s" duration=%.3fs', path.name, duration)
+    log.info("FFmpeg: probe duration file='%s' duration=%.3fs", path.name, duration)
     return duration
 
 
@@ -287,9 +287,9 @@ def probe_video_codec(path: Path) -> str:
     try:
         codec = str(json.loads(out)["streams"][0]["codec_name"])
     except (KeyError, IndexError, ValueError, TypeError):
-        log.info('ffmpeg: probe codec video="%s" (no video stream)', path.name)
+        log.info("FFmpeg: probe codec file='%s' video=none", path.name)
         return ""
-    log.info('ffmpeg: probe codec video="%s" codec=%s', path.name, codec)
+    log.info("FFmpeg: probe codec file='%s' codec='%s'", path.name, codec)
     return codec
 
 
@@ -313,11 +313,11 @@ def probe_frame_rate(path: Path) -> float:
         numerator, _, denominator = json.loads(out)["streams"][0]["r_frame_rate"].partition("/")
         rate = float(numerator) / float(denominator or 1)
     except (KeyError, IndexError, ValueError, ZeroDivisionError):
-        log.info('ffmpeg: probe frame rate video="%s" (none found)', path.name)
+        log.info("FFmpeg: probe frame rate file='%s' fps=none", path.name)
         return 0.0
     if rate <= 0:
         rate = 0.0
-    log.info('ffmpeg: probe frame rate video="%s" fps=%.3f', path.name, rate)
+    log.info("FFmpeg: probe frame rate file='%s' fps=%.3f", path.name, rate)
     return rate
 
 
@@ -340,9 +340,9 @@ def probe_sample_rate(path: Path) -> int:
     try:
         rate = int(json.loads(out)["streams"][0]["sample_rate"])
     except (KeyError, IndexError, ValueError):
-        log.info('ffmpeg: probe sample rate audio="%s" (no audio stream)', path.name)
+        log.info("FFmpeg: probe sample rate file='%s' rate=none", path.name)
         return 0
-    log.info('ffmpeg: probe sample rate audio="%s" rate=%dHz', path.name, rate)
+    log.info("FFmpeg: probe sample rate file='%s' rate=%dHz", path.name, rate)
     return rate
 
 
@@ -395,7 +395,7 @@ def probe_info(path: Path) -> dict[str, Any]:
     if bitrate is not None:
         info["bit_rate"] = bitrate
     log.info(
-        'ffmpeg: probe info audio="%s" codec=%s duration=%s sample_rate=%sHz',
+        "FFmpeg: probe info file='%s' codec='%s' duration=%s sample_rate=%sHz",
         path.name,
         info.get("codec_name", "?"),
         info.get("duration", "?"),
@@ -417,7 +417,7 @@ def probe_video_info(path: Path) -> dict[str, Any]:
             "-v",
             "error",
             "-show_entries",
-            "stream=index,codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
+            "stream=index,codec_type,codec_name,width,height,r_frame_rate,nb_frames,sample_rate,channels",
             "-show_entries",
             "format=format_name,duration,size,bit_rate",
             "-of",
@@ -435,7 +435,7 @@ def probe_video_info(path: Path) -> dict[str, Any]:
     video = next((s for s in streams if s.get("codec_type") == "video"), {})
     audio = next((s for s in streams if s.get("codec_type") == "audio"), {})
     info: dict[str, Any] = {key: fmt[key] for key in ("format_name", "duration", "size", "bit_rate") if fmt.get(key) is not None}
-    for key in ("codec_name", "width", "height", "r_frame_rate"):
+    for key in ("codec_name", "width", "height", "r_frame_rate", "nb_frames"):
         if video.get(key) is not None:
             info[f"video_{key}"] = video[key]
     # r_frame_rate like "24000/1001" -> usable float fps
@@ -451,13 +451,15 @@ def probe_video_info(path: Path) -> dict[str, Any]:
         if audio.get(key) is not None:
             info[f"audio_{key}"] = audio[key]
     log.info(
-        'ffmpeg: probe info video="%s" codec=%s %sx%s fps=%s duration=%s',
+        "FFmpeg: probe info file='%s' video codec='%s' width=%s height=%s fps=%s duration=%s size=%s frames=%s",
         path.name,
         info.get("video_codec_name", "?"),
         info.get("video_width", "?"),
         info.get("video_height", "?"),
         info.get("video_fps", "?"),
         info.get("duration", "?"),
+        info.get("size", "?"),
+        info.get("video_nb_frames", "?"),
     )
     return info
 
@@ -478,7 +480,7 @@ def extract_artwork(path: Path, dst: Path) -> bool:
     probe = _has_cover_stream(path)
     if probe is not True:
         if probe is False:
-            log.info('no embedded artwork in audio="%s"', path.name)
+            log.info("FFmpeg: no embedded artwork in file='%s'", path.name)
         return False
     try:
         run(
@@ -502,7 +504,7 @@ def extract_artwork(path: Path, dst: Path) -> bool:
     except FfmpegError:
         # a cover codec the .jpg muxer rejects (png/webp with -c copy) fails
         # here as usual; artwork is optional, so degrade instead of raising
-        log.info('artwork copy failed (codec not muxable into jpg) audio="%s"', path.name)
+        log.info("FFmpeg: artwork copy failed codec not muxable into jpg file='%s'", path.name)
         return False
     return dst.is_file() and dst.stat().st_size > 0
 
@@ -641,7 +643,7 @@ def normalize_song(src: Path, dst: Path) -> Path:
     """Convert src to 44.1 kHz mp3; stream-copy when it already matches."""
     ensure_available()
     if src.suffix.lower() == ".mp3" and probe_sample_rate(src) == _SONG_SAMPLE_RATE:
-        log.info('audio="%s" is already 44.1 kHz mp3; copying as-is', src)
+        log.info("FFmpeg: file='%s' already 44.1 kHz mp3; copying as-is", src)
         shutil.copy2(src, dst)
         return dst
     run(
@@ -760,7 +762,7 @@ def aphasemeter(src: Path) -> str:
         ]
     )
     result = _aggregate_phases(proc.stdout + "\n" + proc.stderr)
-    log.info("ffmpeg: phase correlation telemetry: %s", result)
+    log.info("FFmpeg: phase correlation telemetry='%s'", result)
     return result
 
 
@@ -812,7 +814,7 @@ def astats_summary(src: Path) -> str:
         picks[key] = matches[-1] if matches else "?"
     lines = [f"{k.lower()}: {v}" for k, v in picks.items()]
     log.info(
-        "ffmpeg: astats time-domain: rms=%s peak=%s crest=%s flat=%s",
+        "FFmpeg: astats time-domain rms=%s peak=%s crest=%s flat=%s",
         picks["RMS_level"],
         picks["Peak_level"],
         picks["Crest_factor"],
@@ -856,7 +858,7 @@ def spectral_stats(src: Path) -> str:
         else:
             lines.append(f"{key}: n/a")
             parts.append(f"{key} n/a")
-    log.info("ffmpeg: aspectralstats spectral: %s", ", ".join(parts))
+    log.info("FFmpeg: aspectralstats spectral='%s'", ", ".join(parts))
     return "\n".join(lines) + "\n"
 
 
@@ -911,7 +913,7 @@ def loudnorm(src: Path) -> dict[str, Any]:
     except json.JSONDecodeError as exc:
         msg = f"loudnorm JSON parse failed for {src}: {exc}"
         raise FfmpegError(msg) from exc
-    log.info("loudnorm measurement: %s", data)
+    log.info("FFmpeg: loudnorm measurement=%s", data)
     return data
 
 
@@ -971,7 +973,7 @@ def extract_metadata(text: str) -> dict[str, Any]:
     data["raw"] = text
     if len(data) > 1:  # more than just the empty "raw" key
         log.info(
-            "ebur128: %s",
+            "FFmpeg: ebur128 %s",
             ", ".join(f"{k}={v}" for k, v in data.items() if k != "raw"),
         )
     return data
@@ -1052,17 +1054,17 @@ def concat_videos(paths: list[Path], out: Path) -> Path:
         try:
             run(
                 [*base, "-c", "copy", str(out)],
-                summary=f'concat videos parts={len(paths)} -> video="{out.name}"',
+                summary=f"concat videos parts={len(paths)} video='{out.name}'",
             )
         except FfmpegError:
-            log.info("concat stream-copy failed; re-encoding instead")
+            log.info("FFmpeg: concat stream-copy failed; re-encoding")
             run(
                 [*base, "-c:v", "libx264", "-crf", "20", "-c:a", "aac", str(out)],
-                summary=f'concat videos parts={len(paths)} -> video="{out.name}" (re-encoded)',
+                summary=f"concat videos parts={len(paths)} video='{out.name}' re-encoded",
             )
     finally:
         list_file.unlink(missing_ok=True)
-    log.info("concat video=%s parts=%d", out.name, len(paths))
+    # the run() summaries above already logged the outcome once; no second line
     return out
 
 
@@ -1134,7 +1136,7 @@ def encoder_for(codec: str) -> str:
     for candidate in candidates:
         if re.search(rf"^ V[^ ]* {candidate}", listing, re.MULTILINE):
             _ENCODER_CACHE[cache_key] = candidate
-            log.info("encoder=%s (%s)", candidate, "hw" if candidate == hw_encoder else "software")
+            log.info("FFmpeg: encoder='%s' mode='%s'", candidate, "hw" if candidate == hw_encoder else "software")
             return candidate
     msg = f"no encoder found for {codec} (tried {', '.join(candidates)})"
     raise FfmpegError(msg)

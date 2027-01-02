@@ -18,7 +18,7 @@ import {
 } from "../components";
 import { Ico, type IcoGlyph } from "../icons";
 import { PROVIDER_CATALOG, findModel, findProvider, snapMedia, snapSelection } from "../providers";
-import { openSeason } from "../store";
+import { openSeason, showAll } from "../store";
 import type { ComponentChildren } from "preact";
 
 /** Native select wrapped in the shared field label layout. */
@@ -74,6 +74,10 @@ export function ProjectsView() {
   // accounts whose character thumbnail is missing/failed: renders the card
   // without the thumb column so content can stretch
   const [thumbMissing, setThumbMissing] = useState<Record<string, boolean>>({});
+  // reading the signal in render subscribes this component, so flipping the
+  // topbar hidden-projects filter re-fetches immediately (null = follow the
+  // server's --all default; the API call then omits the override)
+  const allFilter = showAll.value;
   // the creation panel is opt-in: opened by the hero CTA (or shown by default
   // when there is nothing else to do) so the homepage stays uncluttered
   const [showCreate, setShowCreate] = useState(false);
@@ -98,7 +102,7 @@ export function ProjectsView() {
     // a retried/refreshed fetch re-checks every thumbnail from scratch
     setThumbMissing({});
     api
-      .projects()
+      .projects(allFilter)
       .then(async (list) => {
         if (cancelled) return;
         setAccounts(list);
@@ -126,8 +130,9 @@ export function ProjectsView() {
     return () => {
       cancelled = true;
     };
-    // apiKey re-triggers so a corrected key recovers from 401s without reload
-  }, [reloadTick, apiKey]);
+    // apiKey re-triggers so a corrected key recovers from 401s without reload;
+    // allFilter re-triggers so toggling the hidden-projects filter reloads
+  }, [reloadTick, apiKey, allFilter]);
 
   return (
     <>
@@ -445,10 +450,12 @@ export function CreateProjectCard(props: {
     character_max: form.character_max,
   });
 
+  // the character picker follows the same hidden-projects filter as the grid
+  const allFilter = showAll.value;
   useEffect(() => {
     let cancelled = false;
     api
-      .characters()
+      .characters(allFilter)
       .then((list) => {
         if (!cancelled) setCharacters(list);
       })
@@ -458,7 +465,7 @@ export function CreateProjectCard(props: {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [allFilter]);
 
   function set<K extends keyof InitForm>(key: K, value: InitForm[K]) {
     setForm({ ...form, [key]: value });

@@ -7,7 +7,7 @@ import { api, setApiKey } from "./api";
 import { Icon } from "./components";
 import { RunDock, RunIndicator } from "./dock";
 import { Ico } from "./icons";
-import { nav, openProjects, openSettings } from "./store";
+import { nav, openProjects, openSettings, showAll, toggleShowAll } from "./store";
 import { cycleTheme, theme } from "./theme";
 import { ProjectsView } from "./views/projects";
 import { SeasonView } from "./views/season";
@@ -49,6 +49,9 @@ class ErrorBoundary extends Component<{ children?: ComponentChildren; resetKey?:
 
 export function App() {
   const [llmOk, setLlmOk] = useState<boolean | null>(null);
+  // the server's startup `--all` default for hidden projects: the filter
+  // toggle's initial pressed state until the user makes an explicit choice
+  const [hiddenDefault, setHiddenDefault] = useState(false);
   // request sequence guard: a focus-triggered fetch racing the 10s poll must
   // not resolve out of order (an older response overwriting a newer one)
   const healthSeqRef = useRef(0);
@@ -60,7 +63,10 @@ export function App() {
     api
       .health()
       .then((h) => {
-        if (healthSeqRef.current === my) setLlmOk(h.llm_reachable);
+        if (healthSeqRef.current === my) {
+          setLlmOk(h.llm_reachable);
+          setHiddenDefault(h.show_hidden === true);
+        }
       })
       .catch(() => {
         if (healthSeqRef.current === my) setLlmOk(false);
@@ -98,6 +104,9 @@ export function App() {
   );
 
   const llmLabel = llmOk === null ? "checking llm…" : llmOk ? "llm online" : "llm offline";
+  // the filter's effective state: the user's persisted choice when made,
+  // else the server's `--all` default reported by health
+  const showHidden = showAll.value ?? hiddenDefault;
 
   return (
     <>
@@ -135,6 +144,16 @@ export function App() {
           </button>
         ) : null}
         <span class="spacer" />
+        <button
+          type="button"
+          class={`iconbtn${showHidden ? " active" : ""}`}
+          onClick={() => toggleShowAll(showHidden)}
+          title="show hidden projects"
+          aria-label="show hidden projects"
+          aria-pressed={showHidden}
+        >
+          <Icon glyph={showHidden ? Ico.eye : Ico.eyeOff} />
+        </button>
         <button
           type="button"
           class="iconbtn"

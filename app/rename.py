@@ -46,7 +46,7 @@ def _rename_files(base: Path, old: str, new: str) -> list[Path]:
             continue
         target = path.with_name(path.name.replace(src_tok, dst_tok, 1))
         if target.exists():
-            log.warning("skip rename (target exists): %s -> %s", path.name, target.name)
+            log.warning("Rename: skipped target exists src='%s' dst='%s'", path.name, target.name)
             continue
         path.rename(target)
         renamed.append(target)
@@ -106,11 +106,11 @@ def remap_season(root: Path, account: str, old: str, new: str, moved: bool = Fal
             msg = f"season {account}/{new} already exists: {dst}"
             raise ConfigError(msg)
         shutil.move(str(src), str(dst))
-        log.info("moved season dir: %s -> %s", src, dst)
+        log.info("Rename: moved season dir src='%s' dst='%s'", src, dst)
 
     renamed = _rename_files(dst, old, new)
     for path in renamed:
-        log.info("renamed file: %s", path.name)
+        log.info("Rename: renamed file='%s'", path.name)
 
     # season config: identity + song_file embed the old id
     cfg_path = dst / "config.json"
@@ -124,7 +124,7 @@ def remap_season(root: Path, account: str, old: str, new: str, moved: bool = Fal
         changed = True
     if data.get("season") == new or changed:
         config.save_config(cfg_path, data)
-        log.info('season config remapped: season="%s" song_file="%s"', new, data.get("song_file"))
+        log.info("Rename: season config remapped season='%s' song_file='%s'", new, data.get("song_file"))
     # validate against the real on-disk layout the workflows will resolve
     season_dirs(root, account, new)
 
@@ -135,9 +135,9 @@ def remap_season(root: Path, account: str, old: str, new: str, moved: bool = Fal
         remapped, changed = _remap_json_strings(raw, old, new)
         if changed and isinstance(remapped, dict):
             config.save_json(manifest_path, remapped)
-            log.info("video manifest remapped: %s", manifest_path.name)
+            log.info("Rename: video manifest remapped='%s'", manifest_path.name)
 
-    log.info("season renamed: %s/%s -> %s/%s", account, old, account, new)
+    log.info("Rename: season renamed account='%s' from='%s' to='%s'", account, old, new)
     return dst
 
 
@@ -163,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         remap_season(Path(args.project_root), args.account, args.old, args.new, moved=args.moved)
     except ConfigError as exc:
-        log.error("%s", exc)
+        log.error("Rename: %s", exc)
         return 1
     return 0
 

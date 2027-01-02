@@ -193,12 +193,12 @@ def dlss_episode(
     sidecar = dirs[video_tools.RAW_DIR] / (name + SIDECAR_SUFFIX)
     options = dlss_options(cfg)
     if not raw.is_file():
-        log.warning("%s: no raw render to enhance (run video first); skipping", episode)
+        log.warning("Dlss: episode='%s' no raw render to enhance (run video first); skipping", episode)
         return False
     record = _read_sidecar(sidecar)
     raw_sha = file_sha256(raw)
     if not force and record.get("options") == options and raw_sha == record.get("output_sha256"):
-        log.info("%s: already enhanced (skip)", episode)
+        log.info("Dlss: episode='%s' already enhanced (skip)", episode)
         return True
     # a render that changed under a record was replaced by a provider
     # re-render: the new bytes are the provider original now
@@ -211,20 +211,20 @@ def dlss_episode(
             # with the marked raw would bake the mark into the enhancement and
             # the later finalize re-burn would double-mark the result, so the
             # backup stays the source and the mark simply gets re-burned after.
-            log.info("%s: raw carries the watermark; enhancing the untouched backup", episode)
+            log.info("Dlss: episode='%s' raw carries the watermark; enhancing the untouched backup", episode)
             replaced = False
     if not provider.is_file():
         if record:
             log.warning(
-                "%s: provider backup missing; using the current raw render as the source",
+                "Dlss: episode='%s' provider backup missing; using the current raw render as the source",
                 episode,
             )
         shutil.copyfile(raw, provider)
     elif replaced:
-        log.info("%s: raw render replaced; it becomes the new provider original", episode)
+        log.info("Dlss: episode='%s' raw render replaced; becomes the new provider original", episode)
         shutil.copyfile(raw, provider)
     provider_sha = file_sha256(provider)
-    log.info("%s: enhancing %s (ops=%s device=%s)", episode, name, options["ops"], device)
+    log.info("Dlss: episode='%s' enhancing file='%s' ops='%s' device='%s'", episode, name, options["ops"], device)
     tmp = dirs[video_tools.RAW_DIR] / (name + TMP_SUFFIX)
     # clear any stale tmp first (an interrupted run leaves one behind):
     # the raw render itself stays untouched until the replace below
@@ -254,7 +254,7 @@ def dlss_workflow(
     cfg = load_season_config(root, account, config.validate_season(season))
     options = dlss_options(cfg)
     if not options["ops"]:
-        log.info("dlss_ops is empty; the dlss step is disabled, nothing to do")
+        log.info("Dlss: dlss_ops empty; step disabled, nothing to do")
         return config.EXIT_REUSED
     project_cfg = config.load_project_config(root)
     device = resolve_device(project_cfg.device)
@@ -278,7 +278,7 @@ def dlss_workflow(
     for episode in targets:
         entry = manifest.entries.get(episode)
         if entry is None or entry.status != "completed":
-            log.warning("%s: not generated yet (run video first); skipping", episode)
+            log.warning("Dlss: episode='%s' not generated yet (run video first); skipping", episode)
             continue
         todo.append(episode)
 
@@ -293,13 +293,13 @@ def dlss_workflow(
         llm_tools.unload_if_local(project_cfg.llm, "the dlss step")
     for done, episode in enumerate(todo, start=1):
         if run_id is not None and progress.cancelled(run_id):
-            log.info("dlss run cancelled; stopping")
+            log.info("Dlss: run cancelled; stopping")
             return 0
         # a fresh sidecar certifies the raw render: short-circuit here so the
         # workflow can tell reuse apart from work (dlss_episode's own skip
         # branch stays for direct callers)
         if not force and episode_enhanced(dirs, options, video_tools.video_name(cfg, episode)):
-            log.info("%s: already enhanced (skip)", episode)
+            log.info("Dlss: episode='%s' already enhanced (skip)", episode)
             progress.report(done, len(todo), f"{episode} skipped")
             continue
         try:
@@ -308,7 +308,7 @@ def dlss_workflow(
         # logged and counted like the per-episode failure paths
         # pylint: disable-next=broad-exception-caught
         except Exception as exc:
-            log.error("%s: dlss failed: %s", episode, exc, exc_info=True)
+            log.error("Dlss: episode='%s' failed error='%s'", episode, exc, exc_info=True)
             failures += 1
             progress.report(done, len(todo), f"{episode} failed")
             continue
@@ -320,7 +320,7 @@ def dlss_workflow(
         else:
             did_work = True
     if failures:
-        log.error("%d of %d episode(s) failed", failures, len(todo))
+        log.error("Dlss: failed episodes=%d/%d", failures, len(todo))
         return 1
     return config.EXIT_REUSED if not did_work else 0
 
@@ -349,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
             str(args.episodes),
         )
     except (ConfigError, ValueError) as exc:
-        log.error("%s", exc)
+        log.error("Dlss: %s", exc)
         return 1
 
 
